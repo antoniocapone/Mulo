@@ -3,79 +3,132 @@
 //! It uses mDNS, the way computers find printers, because firewalls usually
 //! let it through. What a node announces here proves nothing: it only becomes
 //! certain when a connection is made and its key is checked.
+//!
+//! iroh can find nodes too, but it does not follow a laptop to another network,
+//! and now and then it announced a node without its name.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use anyhow::{Context, Result};
-use futures_util::StreamExt;
-use iroh::address_lookup::{AddrFilter, UserData};
-use iroh::{Endpoint, TransportAddr};
-use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
+use anyhow::Result;
+use swarm_discovery::{Discoverer, Peer};
+use tokio::runtime::Handle;
+use tokio::time::sleep;
+use tracing::warn;
 
-use super::NodeId;
+use super::{NodeId, fingerprint};
 use crate::runner::printable;
 
+/// What tells our announcements from those of printers and televisions.
 const SERVICE: &str = "mulo";
+const NAME: &str = "name";
 const LONGEST_NAME: usize = 40;
+/// Where announcements go. All computers use this address for mDNS.
+const EVERYONE: (Ipv4Addr, u16) = (Ipv4Addr::new(224, 0, 0, 251), 5353);
+const TIME_BETWEEN_CHECKS: Duration = Duration::from_secs(2);
 
-/// The nodes around us, with the names they claim to have.
+/// What a node nearby says about itself.
+#[derive(Clone)]
+pub struct Neighbour {
+    pub name: String,
+    pub addresses: Vec<SocketAddr>,
+}
+
+/// The nodes around us.
 #[derive(Clone, Default)]
-pub struct Neighbours(Arc<Mutex<BTreeMap<NodeId, String>>>);
+pub struct Neighbours(Arc<Mutex<BTreeMap<NodeId, Neighbour>>>);
 
 impl Neighbours {
-    pub fn list(&self) -> BTreeMap<NodeId, String> {
+    pub fn list(&self) -> BTreeMap<NodeId, Neighbour> {
         self.0.lock().unwrap().clone()
     }
 
-    /// Announces this node, and keeps watching for others in the background.
-    pub async fn watch(endpoint: &Endpoint, own_name: &str) -> Result<Neighbours> {
-        let announced_name: UserData = short_name(own_name).parse()?;
-        endpoint.set_user_data_for_address_lookup(Some(announced_name));
-        let mdns = MdnsAddressLookup::builder()
-            .service_name(SERVICE)
-            .addr_filter(AddrFilter::new(|addresses| {
-                Cow::Owned(addresses.iter().filter(|address| is_local(address)).cloned().collect())
-            }))
-            .build(endpoint.id())
-            .context("cannot look for other nodes on this network")?;
-        endpoint.address_lookup()?.add(mdns.clone());
-
-        let neighbours = Neighbours::default();
-        let found = neighbours.clone();
-        let mut events = mdns.subscribe().await;
-        tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let mut neighbours = found.0.lock().unwrap();
-                match event {
-                    DiscoveryEvent::Discovered { endpoint_info, .. } => {
-                        let name = endpoint_info.user_data().map(|name| short_name(name.as_ref()));
-                        neighbours.insert(endpoint_info.endpoint_id, name.unwrap_or_default());
-                    }
-                    DiscoveryEvent::Expired { endpoint_id } => {
-                        neighbours.remove(&endpoint_id);
-                    }
-                    _ => {}
+    /// Announces this node and listens to the others, for as long as it runs.
+    ///
+    /// mDNS only works on the network that is there when it starts. So it has
+    /// to start again whenever a laptop joins a network or moves to another.
+    pub async fn watch(self, own_id: NodeId, own_name: String, port: u16) {
+        loop {
+            if let Some(address) = own_address() {
+                let result = self.watch_from(address, own_id, &own_name, port).await;
+                self.0.lock().unwrap().clear();
+                if let Err(error) = result {
+                    warn!("cannot look for other nodes: {error:#}");
                 }
             }
-        });
-        Ok(neighbours)
+            sleep(TIME_BETWEEN_CHECKS).await;
+        }
+    }
+
+    /// Goes on until this machine no longer has this address.
+    async fn watch_from(&self, address: IpAddr, id: NodeId, name: &str, port: u16) -> Result<()> {
+        let neighbours = self.clone();
+        let _runs_until_dropped = Discoverer::new_interactive(SERVICE.into(), id.to_z32())
+            .with_addrs(port, [address])
+            .with_txt_attributes([(NAME.into(), Some(short_name(name)))])?
+            .with_callback(move |other, heard| match NodeId::from_z32(other) {
+                Ok(other) if other != id => neighbours.update(other, heard),
+                _ => {}
+            })
+            .spawn(&Handle::current())?;
+
+        while own_address() == Some(address) {
+            sleep(TIME_BETWEEN_CHECKS).await;
+        }
+        Ok(())
+    }
+
+    fn update(&self, id: NodeId, heard: &Peer) {
+        let mut neighbours = self.0.lock().unwrap();
+        if heard.is_expiry() {
+            neighbours.remove(&id);
+            return;
+        }
+        let name = heard.txt_attribute(NAME).flatten().unwrap_or_default();
+        let addresses = heard.addrs().iter().copied().map(SocketAddr::from).collect();
+        neighbours.insert(id, Neighbour { name: name_or_fingerprint(name, id), addresses });
     }
 }
 
-/// Names are chosen by other people, so they may hold anything.
-fn short_name(name: &str) -> String {
-    printable(name).chars().take(LONGEST_NAME).collect()
+/// The address of this machine on its local network, if it is on one.
+fn own_address() -> Option<IpAddr> {
+    // This sends nothing: the system just picks the network it would use.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(EVERYONE).ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    is_local(address).then_some(address)
 }
 
-/// Whether an address belongs to a local network. Others are not announced.
-fn is_local(address: &TransportAddr) -> bool {
+fn is_local(address: IpAddr) -> bool {
     match address {
-        TransportAddr::Ip(address) => match address.ip() {
-            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
-            std::net::IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
-        },
-        _ => false,
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+/// Names are chosen by other people, so they may hold anything, or nothing.
+fn name_or_fingerprint(name: &str, id: NodeId) -> String {
+    match short_name(name) {
+        name if name.is_empty() => fingerprint(id),
+        name => name,
+    }
+}
+
+fn short_name(name: &str) -> String {
+    printable(name).trim().chars().take(LONGEST_NAME).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_without_a_name_is_called_by_its_fingerprint() {
+        let id = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        assert_eq!(name_or_fingerprint("laptop", id), "laptop");
+        assert_eq!(name_or_fingerprint("", id), fingerprint(id));
+        assert_eq!(name_or_fingerprint(" \n ", id), fingerprint(id));
     }
 }

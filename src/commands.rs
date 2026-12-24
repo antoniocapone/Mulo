@@ -74,8 +74,8 @@ fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
         };
         show(&other.name, other.id, &(state + &wrong_results));
     }
-    for (id, name) in &neighbours {
-        show(name, *id, "not trusted");
+    for (id, neighbour) in &neighbours {
+        show(&neighbour.name, *id, "not trusted");
     }
     if !neighbours.is_empty() {
         reply.tell(
@@ -99,7 +99,7 @@ fn trust(node: &Node, other: &str, address: Option<SocketAddr>, reply: &Progress
     let neighbours = node.network.neighbours.list();
     let id = net::find(other, neighbours.keys().copied())?;
     ensure!(id != node.id, "this is the fingerprint of this node itself");
-    let name = neighbours.get(&id).cloned().unwrap_or_else(|| fingerprint(id));
+    let name = neighbours.get(&id).map_or_else(|| fingerprint(id), |other| other.name.clone());
     node.ledger.trust(&TrustedNode { id, name: name.clone(), address })?;
     node.network.trust_has_changed();
     reply.tell(format!(

@@ -14,7 +14,7 @@ use futures_util::future::join_all;
 use iroh::endpoint::{
     Connection, ConnectionError, Incoming, PortmapperConfig, QuicTransportConfig, VarInt, presets,
 };
-use iroh::{Endpoint, EndpointAddr, SecretKey};
+use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use tokio::sync::{Notify, watch};
 use tracing::{debug, info};
 
@@ -95,18 +95,19 @@ impl Network {
             .with_context(|| {
                 format!("cannot use the UDP port {}: choose another with --port", options.port)
             })?;
-        let neighbours = match options.discover {
-            true => Neighbours::watch(&endpoint, name).await?,
-            false => Neighbours::default(),
-        };
-        Ok(Network {
+        let network = Network {
             endpoint,
-            neighbours,
+            neighbours: Neighbours::default(),
             connections: Mutex::default(),
             problems: Mutex::default(),
             changes: watch::Sender::new(()),
             trust_changed: Notify::new(),
-        })
+        };
+        if options.discover {
+            let (neighbours, own_id) = (network.neighbours.clone(), network.endpoint.id());
+            tokio::spawn(neighbours.watch(own_id, name.to_owned(), network.port()));
+        }
+        Ok(network)
     }
 
     pub fn port(&self) -> u16 {
@@ -160,10 +161,8 @@ impl Network {
     /// Connects to a node that we trust. It fails if that node does not trust
     /// us in return.
     async fn connect(&self, other: &TrustedNode) -> Result<Connection> {
-        let mut address = EndpointAddr::new(other.id);
-        if let Some(known) = other.address {
-            address = address.with_ip_addr(known);
-        }
+        let addresses = self.addresses_of(other).into_iter().map(TransportAddr::Ip);
+        let address = EndpointAddr::from_parts(other.id, addresses);
         let connection = self.endpoint.connect(address, PROTOCOL).await?;
         // The other node looks us up, and opens a stream if it trusts us.
         match connection.accept_uni().await {
@@ -174,6 +173,14 @@ impl Network {
             }
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Where to look for a node: what it announces, and what our owner told us.
+    fn addresses_of(&self, other: &TrustedNode) -> Vec<SocketAddr> {
+        let announced = self.neighbours.list().remove(&other.id);
+        let mut addresses = announced.map_or_else(Vec::new, |neighbour| neighbour.addresses);
+        addresses.extend(other.address);
+        addresses
     }
 
     async fn accept(&self, incoming: Incoming, node: &Node) -> Result<Connection> {
@@ -246,10 +253,8 @@ async fn keep_connected(node: &Arc<Node>) -> Result<()> {
         node.network.close_untrusted(&trusted);
 
         let connected = node.network.connected();
-        let neighbours = node.network.neighbours.list();
         let missing = trusted.into_iter().filter(|other| {
-            let can_be_found = neighbours.contains_key(&other.id) || other.address.is_some();
-            can_be_found && !connected.contains(&other.id)
+            !connected.contains(&other.id) && !node.network.addresses_of(other).is_empty()
         });
         join_all(missing.map(|other| try_to_reach(node, other))).await;
 

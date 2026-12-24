@@ -1,0 +1,132 @@
+# The plan
+
+What we are building, why it is built this way, and what we measured on the
+way. [architecture.md](architecture.md) describes the code itself.
+
+## The goal
+
+eMule let people share files, and gave more to those who shared more. Mulo does
+the same with computing power for neural networks:
+
+- there is no central server;
+- each owner decides how much of their machine to lend;
+- jobs get computing power in proportion to the work their owner has done for
+  others;
+- lending a machine is safe, even though it runs other people's code.
+
+The first version works on a local network only. Nodes find each other without
+any configuration, as LocalSend does.
+
+**What not to expect.** Splitting *one* training between a fast GPU and a slow
+laptop does not make it faster. The gain is using the GPU from any machine, and
+spreading work that is independent.
+
+## Decisions
+
+| Decision | Reason |
+|---|---|
+| The node is written in Rust | One fast program with no runtime to install |
+| A job is a set of scripts run in a container | Any network and any library works, not only language models |
+| Training and inference from the start | Both are the same thing: work units that read files and write files |
+| The requester coordinates its own job | No central server, and nobody else has to be trusted with it |
+| `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
+| mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
+| Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
+
+## One building block: the work unit
+
+A work unit is a container that reads files and writes files.
+
+| Inside the container | Content |
+|---|---|
+| `/job` (read only) | The job's scripts |
+| `/in` (read only) | Its inputs, and the state left by the previous round |
+| `/out` | Where results go |
+| `MULO_UNIT`, `MULO_UNITS`, `MULO_ROUND`, `MULO_SEED`, `MULO_DEVICE` | Which piece to do, and whether on `cpu` or `cuda` |
+
+Two kinds of job cover everything we need:
+
+- **`map`**: independent units. Inference on many pictures, or trying several
+  settings.
+- **`rounds`**: every unit of a round starts from the same state, trains for a
+  while, and the results are averaged into the state of the next round. With
+  one unit per round this is ordinary training with checkpoints.
+
+## Safety
+
+Nodes run other people's code, so:
+
+- **Only trusted nodes.** Everyone is refused until the owner runs
+  `mulo trust`, after comparing fingerprints.
+- **A closed container.** No network, read-only files, no root, no
+  capabilities, and limits on processors, memory, processes, time and disk.
+- **Only images the owner has approved.** A job cannot bring its own.
+- **Results are data, never code.** Only `safetensors`, `json`, `csv`, `npy`
+  and `png` files are accepted, and never pickle.
+- **No GPU with an old NVIDIA toolkit.** Before 1.17.8 a container could take
+  over the machine (CVE-2025-23266).
+
+What this does not solve: a container with a GPU is not an absolute barrier,
+and whoever lends a machine can read the scripts and data they receive. That is
+why this version works only between nodes that trust each other.
+
+## Merit
+
+- **Credit for verified work only.** The requester records what it received and
+  gives the worker a signed receipt.
+- **Work is paid, not time.** All units of a job are worth the same: the median
+  of their duration multiplied by the speed of the machine. Being slow does not
+  pay more.
+- **A proportional queue.** A busy machine is shared in proportion to what its
+  owner still owes each requester, with a small share for newcomers.
+
+eMule's own formula stops growing at ten times the normal priority, so it is
+not proportional. We simulated a machine wanted by three requesters who had
+given it 300, 100 and 0 units of work, over the first 40 turns:
+
+| Rule | 300 | 100 | 0 |
+|---|---|---|---|
+| eMule's formula | 48% | 48% | 5% |
+| **Proportional queue** | **72%** | **25%** | **2%** |
+
+## What we measured
+
+All on the same laptop (Intel i5-13420H), with the U-Net in `examples/unet`.
+
+**Starting a container costs 0.2 seconds, or 1.3 with PyTorch.** A work unit
+should last at least half a minute, so that this stays below 5%.
+
+**Training on two different machines gives different weights.** The table shows
+how far apart two results are, compared to how much the training changed the
+weights:
+
+| Steps | Same machine | 3 or 2 threads | AVX2 or generic instructions |
+|---|---|---|---|
+| 1 | 0 | 0.000002 | 0.00002 |
+| 10 | 0 | 0.0003 | 0.0004 |
+| 100 | 0 | 0.50 | 0.67 |
+
+Processors round numbers slightly differently and training amplifies the
+difference. The trained networks are equally good (0.842 against 0.849
+overlap), but their weights cannot be compared. The same machine, instead,
+repeats its result bit by bit.
+
+**Inference on different machines gives the same result**: not one pixel in a
+million changed.
+
+So results are verified in three ways:
+
+1. machines of the same kind must agree exactly;
+2. machines of different kinds are compared within a tolerance, but only for
+   `map` jobs;
+3. otherwise the job's own check decides, for example by measuring the quality
+   of the network on pictures it has never seen.
+
+`scripts/compare-machines.sh` repeats the measurement, also between a processor
+and a GPU.
+
+## Not in this version
+
+The Internet, unknown nodes (they need stronger isolation, such as gVisor),
+credit shared between more than two nodes, a graphical interface, Windows and
+macOS, images brought by jobs, and networks split across machines.

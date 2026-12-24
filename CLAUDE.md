@@ -1,0 +1,45 @@
+# Working on Mulo
+
+Mulo lets machines on a local network share computing power for neural
+networks. Read `docs/architecture.md` first: it follows one job through the
+code. `docs/plan.md` explains what we are building and why.
+
+## Language
+
+Everything in this repository is in English: code, comments, messages, tests,
+commits and documentation.
+
+## Code a person can read
+
+Being easy to understand matters as much as being correct.
+
+- **One file, one responsibility.** Each module opens with a few lines saying
+  what it does and why it exists.
+- **The same words everywhere.** A *requester* sends a *job*. A *worker* lends
+  its machine. A job is split into *work units*, sometimes repeated in
+  *rounds*. Verified work earns *credit*, recorded in a *receipt*. No
+  abbreviations.
+- **Plain Rust and Python.** Short functions, no macros of our own, no
+  abstraction before it has two real uses.
+- **Comments say why**, not what.
+- **Tests read like sentences**, for example
+  `a_newcomer_is_served_even_when_others_have_more_credit`.
+- **Errors help.** They say what happened and what to do about it.
+
+Before finishing a change, reread it as someone seeing it for the first time.
+If a part would need explaining, rewrite it.
+
+## Rules that keep nodes safe
+
+- The node must never know or care what a job computes. Any program that reads
+  `/in` and writes `/out` is a valid job.
+- Work units run other people's code. Never loosen the container restrictions
+  in `src/runner/docker.rs` to make a job work.
+- Results are data. Never load a format that can carry code, such as pickle.
+
+## Checks
+
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test                              # fast, needs nothing installed
+    cargo test --test local -- --ignored    # needs Docker and the torch image

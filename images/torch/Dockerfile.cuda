@@ -1,0 +1,20 @@
+# The "torch" image for machines with an NVIDIA GPU.
+#
+# See Dockerfile.cpu for why everything is installed here and why the versions
+# must match.
+#
+# CUDA 13 dropped the GTX 10 series and older cards. For those, build with:
+#   --build-arg BASE=pytorch/pytorch:2.14.1-cuda12.6-cudnn9-runtime
+
+ARG BASE=pytorch/pytorch:2.16.0-cuda13.2-cudnn9-runtime
+FROM ${BASE}
+
+RUN pip install --no-cache-dir numpy==2.5.5 pillow==13.0.0 safetensors==0.8.0
+
+# Units run as "nobody" (65534) and may write only to /out and /tmp.
+RUN install --directory --owner=65534 --group=65534 /out
+USER 65534:65534
+ENV HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+
+# CUDA repeats its results exactly only when this is set.
+ENV CUBLAS_WORKSPACE_CONFIG=:4096:8

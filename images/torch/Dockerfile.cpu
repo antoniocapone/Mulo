@@ -1,0 +1,15 @@
+# The "torch" image for machines without an NVIDIA GPU.
+#
+# Work units run with no network, so everything a job may import must already
+# be installed here. Keep the versions equal to those in Dockerfile.cuda: two
+# nodes can only compare their results if they run the same PyTorch.
+
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.16.0
+RUN pip install --no-cache-dir numpy==2.5.5 pillow==13.0.0 safetensors==0.8.0
+
+# Units run as "nobody" (65534) and may write only to /out and /tmp.
+RUN install --directory --owner=65534 --group=65534 /out
+USER 65534:65534
+ENV HOME=/tmp PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1

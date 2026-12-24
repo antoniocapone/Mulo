@@ -1,0 +1,22 @@
+# Trains the U-Net with four learning rates, to see which works best. Each
+# unit tries one, and writes how it went to metrics.json.
+
+[job]
+name = "unet-sweep"
+image = "torch"
+code = "code"
+run = ["python", "/job/train.py", "--steps", "200", "--learning-rates", "0.001", "0.003", "0.01", "0.03"]
+seed = 1
+
+[inputs]
+data = "data/unit-0"
+
+[work]
+kind = "map"
+units = 4
+
+[limits]
+gpu = "preferred"
+cpus = 2
+memory = "2GB"
+timeout = "10m"

@@ -1,0 +1,22 @@
+# Finds the ellipses in pictures that the network has never seen. Four units
+# share the pictures. It uses the checkpoint saved by train.toml.
+
+[job]
+name = "unet-infer"
+image = "torch"
+code = "code"
+run = ["python", "/job/infer.py"]
+
+[inputs]
+data = "data/unit-0"
+weights = "../../results/unet-train/state"
+
+[work]
+kind = "map"
+units = 4
+
+[limits]
+gpu = "preferred"
+cpus = 2
+memory = "2GB"
+timeout = "5m"

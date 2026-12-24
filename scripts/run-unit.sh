@@ -7,7 +7,7 @@
 #
 #   scripts/run-unit.sh /tmp/trained \
 #       --volume "$PWD/examples/unet/code:/job:ro" \
-#       --volume "$PWD/examples/unet/data:/in/data:ro" \
+#       --volume "$PWD/examples/unet/data/unit-0:/in/data:ro" \
 #       -- python /job/train.py --steps 100
 #
 # Settings: IMAGE, CPUS, MEMORY, TIMEOUT. On a machine with an NVIDIA GPU, set

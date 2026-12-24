@@ -1,0 +1,33 @@
+[package]
+name = "mulo"
+version = "0.1.0"
+edition = "2024"
+description = "Share computing power for neural networks with the machines around you"
+
+[dependencies]
+anyhow = "1.0.105"
+async-trait = "0.1.92"
+blake3 = "1"
+bollard = "0.22"
+clap = { version = "4.6", features = ["derive"] }
+futures-util = "0.3.34"
+iroh = "1.7"
+rand = "0.10.5"
+safetensors = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tar = "0.4.47"
+tempfile = "3.27"
+tokio = { version = "1.55", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io", "io-util"] }
+toml = "0.9.8"
+tracing = "0.1"
+tracing-subscriber = "0.3.24"
+
+# Debug information for hundreds of libraries would fill gigabytes of disk.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1

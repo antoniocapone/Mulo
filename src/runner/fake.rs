@@ -1,0 +1,179 @@
+//! Pretends to run work units, for tests that need neither Docker nor PyTorch.
+//!
+//! Its training moves a few numbers towards a hidden target. It behaves like a
+//! real one where it matters: a round continues from the previous one, more
+//! steps give a better result, and different kinds of machine disagree.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
+use safetensors::{Dtype, SafeTensors, tensor::TensorView};
+use tokio::sync::mpsc;
+
+use crate::job::{UnitFile, WorkUnit};
+use crate::machine::Device;
+use crate::runner::{MachineInfo, Outcome, Runner};
+use crate::store::Store;
+
+/// The result that holds the state of the fake training.
+pub const STATE: &str = "state.safetensors";
+const WEIGHTS: usize = 32;
+
+/// What a worker does with the units it receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Behaviour {
+    Honest,
+    /// Sends random numbers without training.
+    InventsTheResult,
+    /// Sends back the state it received.
+    SkipsTheWork,
+    /// Stops after half of the steps.
+    DoesHalfTheWork,
+    /// Trains, and then spoils the result a little.
+    AddsNoise,
+}
+
+pub struct FakeRunner {
+    pub store: Arc<Store>,
+    pub behaviour: Behaviour,
+    pub kind: String,
+    /// A step of the fake training is worth one credit.
+    pub speed: f64,
+}
+
+#[async_trait]
+impl Runner for FakeRunner {
+    async fn run(
+        &self,
+        unit: &WorkUnit,
+        _device: Device,
+        output: mpsc::Sender<String>,
+    ) -> Result<Outcome> {
+        let program = unit.run.first().context("no program to run")?;
+        let steps = unit.run.get(1).map_or(Ok(0), |steps| steps.parse::<u32>())?;
+        let limits = &unit.limits;
+        let _ = output.try_send(format!("{program}: {steps} steps"));
+
+        let time_needed = Duration::from_secs_f64(f64::from(steps) / self.speed);
+        if time_needed > limits.timeout.as_duration() {
+            tokio::time::sleep(limits.timeout.as_duration()).await;
+            return Ok(Outcome::Failed { reason: format!("it took over {}", limits.timeout) });
+        }
+        tokio::time::sleep(time_needed).await;
+
+        let (name, content) = match program.as_str() {
+            "train" => (STATE, self.train(unit, steps)?),
+            "infer" => ("answers.json", self.infer(unit)?),
+            "check" => ("verdict.json", check_that_training_helped(&self.store, unit)?),
+            _ => {
+                return Ok(Outcome::Failed {
+                    reason: format!("there is no program \"{program}\""),
+                });
+            }
+        };
+        let (hash, size) = self.store.add(content.as_slice())?;
+        let results = vec![UnitFile { path: name.into(), hash, size }];
+        Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64() })
+    }
+
+    fn describe(&self, _image: &str, device: Device, _cpus: u32) -> Result<MachineInfo> {
+        Ok(MachineInfo { device, kind: self.kind.clone(), speed: self.speed })
+    }
+
+    async fn stop_everything(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl FakeRunner {
+    fn train(&self, unit: &WorkUnit, steps: u32) -> Result<Vec<u8>> {
+        let start =
+            read_state(&self.store, &unit.files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
+        let mut weights = start.clone();
+        let steps = if self.behaviour == Behaviour::DoesHalfTheWork { steps / 2 } else { steps };
+
+        let mut noise = random(&format!("{} {} {}", unit.seed, unit.round, unit.unit));
+        let target = target();
+        for _ in 0..steps {
+            for (weight, target) in weights.iter_mut().zip(&target) {
+                *weight += 0.02 * (target - *weight) + noise.random_range(-0.003..0.003);
+            }
+        }
+        let mut rounding = random(&self.kind);
+        weights.iter_mut().for_each(|weight| *weight += rounding.random_range(-0.01..0.01));
+
+        match self.behaviour {
+            Behaviour::SkipsTheWork => weights = start,
+            Behaviour::InventsTheResult => {
+                weights.fill_with(|| rand::rng().random_range(-1.0..1.0));
+            }
+            Behaviour::AddsNoise => {
+                weights.iter_mut().for_each(|w| *w += rand::rng().random_range(-0.05..0.05));
+            }
+            Behaviour::Honest | Behaviour::DoesHalfTheWork => {}
+        }
+        write_state(&weights)
+    }
+
+    /// Answers differ a little between kinds of machine, as in real inference.
+    fn infer(&self, unit: &WorkUnit) -> Result<Vec<u8>> {
+        let mut rounding = random(&self.kind);
+        let error = match self.behaviour {
+            Behaviour::Honest => rounding.random_range(-1e-6..1e-6),
+            _ => rand::rng().random_range(0.5..1.0),
+        };
+        let answers: Vec<f64> = (0..10).map(|n| f64::from(unit.unit * 10 + n) + error).collect();
+        Ok(serde_json::to_vec(&HashMap::from([("answers", answers)]))?)
+    }
+}
+
+/// Fails unless the result is closer to the target than the starting state.
+fn check_that_training_helped(store: &Store, unit: &WorkUnit) -> Result<Vec<u8>> {
+    let before = read_state(store, &unit.files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
+    let after = read_state(store, &unit.files, "in/result/")?.context("there is no result")?;
+    if distance_from_target(&after) >= distance_from_target(&before) {
+        bail!("training did not help");
+    }
+    Ok(b"{}".to_vec())
+}
+
+/// The numbers that the fake training looks for.
+fn target() -> Vec<f32> {
+    let mut random = random("target");
+    (0..WEIGHTS).map(|_| random.random_range(-1.0..1.0)).collect()
+}
+
+/// How good a trained state is: 0 is perfect.
+pub fn distance_from_target(weights: &[f32]) -> f32 {
+    let squares = weights.iter().zip(target()).map(|(weight, target)| (weight - target).powi(2));
+    squares.sum::<f32>().sqrt()
+}
+
+/// The same text always gives the same random numbers.
+fn random(text: &str) -> StdRng {
+    StdRng::from_seed(*blake3::hash(text.as_bytes()).as_bytes())
+}
+
+pub fn read_weights(content: &[u8]) -> Result<Vec<f32>> {
+    let tensors = SafeTensors::deserialize(content)?;
+    let numbers = tensors.tensor("weights")?.data().as_chunks::<4>().0;
+    Ok(numbers.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect())
+}
+
+fn read_state(store: &Store, files: &[UnitFile], folder: &str) -> Result<Option<Vec<f32>>> {
+    let Some(file) = files.iter().find(|file| file.path.starts_with(folder)) else {
+        return Ok(None);
+    };
+    read_weights(&store.read(file.hash)?).map(Some)
+}
+
+fn write_state(weights: &[f32]) -> Result<Vec<u8>> {
+    let bytes: Vec<u8> = weights.iter().flat_map(|weight| weight.to_le_bytes()).collect();
+    let tensor = TensorView::new(Dtype::F32, vec![weights.len()], &bytes)?;
+    Ok(safetensors::serialize([("weights", tensor)], None)?)
+}

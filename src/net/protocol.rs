@@ -1,0 +1,168 @@
+//! What a requester and a worker say to each other about one work unit.
+//!
+//! `docs/protocol.md` shows a whole conversation. A message is JSON preceded by
+//! its length. Files follow the message that asks for them, as they are.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::job::{Limits, UnitFile, WorkUnit};
+use crate::runner::{MachineInfo, Outcome};
+use crate::store::{FileHash, Store};
+
+/// Enough for a unit with a hundred thousand files.
+const LONGEST_MESSAGE: usize = 16 << 20;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Message {
+    /// Requester: I have a unit that needs this. Tell me when it is my turn.
+    AskForTurn { image: String, limits: Limits },
+    /// Worker: this machine cannot help you.
+    Refuse { reason: String },
+    /// Worker: it is your turn, on this machine.
+    YourTurn(MachineInfo),
+    /// Requester: run this.
+    Run(Box<WorkUnit>),
+    /// Whoever was just told about some files: I do not have these.
+    SendFiles(Vec<FileHash>),
+    /// Worker: the unit printed this line.
+    Output(String),
+    /// Worker: the unit ended, and this is how.
+    Ended(Outcome),
+}
+
+/// One side of a conversation. When either side drops its own, the other side
+/// notices, whatever it was doing.
+pub struct Conversation {
+    from: Box<dyn AsyncRead + Send + Unpin>,
+    to: Box<dyn AsyncWrite + Send + Unpin>,
+}
+
+impl Conversation {
+    pub fn new(
+        from: impl AsyncRead + Send + Unpin + 'static,
+        to: impl AsyncWrite + Send + Unpin + 'static,
+    ) -> Conversation {
+        Conversation { from: Box::new(from), to: Box::new(to) }
+    }
+
+    /// Both sides of a conversation that never leaves this computer.
+    pub fn within_this_node() -> (Conversation, Conversation) {
+        let (one, other) = tokio::io::duplex(64 * 1024);
+        let (from, to) = tokio::io::split(one);
+        let (other_from, other_to) = tokio::io::split(other);
+        (Conversation::new(from, to), Conversation::new(other_from, other_to))
+    }
+
+    pub async fn say(&mut self, message: &Message) -> Result<()> {
+        let text = serde_json::to_vec(message)?;
+        ensure!(text.len() <= LONGEST_MESSAGE, "this unit has too many files to describe");
+        self.to.write_u32(text.len() as u32).await?;
+        self.to.write_all(&text).await?;
+        self.to.flush().await?;
+        Ok(())
+    }
+
+    pub async fn hear(&mut self) -> Result<Message> {
+        let length = self.from.read_u32().await.context("the other node is gone")? as usize;
+        ensure!(length <= LONGEST_MESSAGE, "the other node sent a message that is too long");
+        let mut text = vec![0; length];
+        self.from.read_exact(&mut text).await.context("the other node is gone")?;
+        serde_json::from_slice(&text).context("the other node speaks another version of Mulo")
+    }
+
+    /// Returns when the other side leaves. To be used only while it has
+    /// nothing to say: anything it says counts as leaving.
+    pub async fn other_side_left(&mut self) {
+        let _ = self.from.read(&mut [0]).await;
+    }
+
+    /// Asks for the files that this node does not have yet.
+    pub async fn fetch_missing(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
+        let mut seen = HashSet::new();
+        let missing: Vec<&UnitFile> =
+            files.iter().filter(|file| !store.has(file.hash) && seen.insert(file.hash)).collect();
+        let hashes = missing.iter().map(|file| file.hash).collect();
+        self.say(&Message::SendFiles(hashes)).await?;
+        for file in missing {
+            store.receive(&mut self.from, file.hash, file.size).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends the files that the other side is missing, but only if they belong
+    /// to the unit we are talking about.
+    pub async fn hand_over(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
+        let Message::SendFiles(missing) = self.hear().await? else {
+            bail!("the other node did not say which files it needs");
+        };
+        let offered: HashSet<FileHash> = files.iter().map(|file| file.hash).collect();
+        for hash in missing {
+            ensure!(offered.contains(&hash), "the other node asked for a file of something else");
+            let mut file = tokio::fs::File::open(store.path(hash)).await?;
+            tokio::io::copy(&mut file, &mut self.to).await?;
+        }
+        self.to.flush().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::quantity::Size;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().into(), Size::gigabytes(1)).unwrap();
+        (folder, store)
+    }
+
+    fn file(store: &Store, content: &[u8]) -> UnitFile {
+        let (hash, size) = store.add(content).unwrap();
+        UnitFile { path: "in/file".into(), hash, size }
+    }
+
+    #[tokio::test]
+    async fn only_the_missing_files_are_sent() {
+        let ((_a, sender), (_b, receiver)) = (store(), store());
+        let files = [file(&sender, b"known"), file(&sender, b"new"), file(&sender, b"new")];
+        file(&receiver, b"known");
+
+        let (mut one, mut other) = Conversation::within_this_node();
+        let (fetched, handed_over) =
+            tokio::join!(one.fetch_missing(&files, &receiver), other.hand_over(&files, &sender));
+        fetched.unwrap();
+        handed_over.unwrap();
+        assert_eq!(receiver.read(files[1].hash).unwrap(), b"new");
+    }
+
+    #[tokio::test]
+    async fn a_node_cannot_ask_for_files_of_something_else() {
+        let ((_a, sender), (_b, receiver)) = (store(), store());
+        let (offered, secret) = (file(&sender, b"offered"), file(&sender, b"secret"));
+
+        let (mut one, mut other) = Conversation::within_this_node();
+        let request = async {
+            let _ = one.fetch_missing(&[secret], &receiver).await;
+            drop(one);
+        };
+        let (_, handed_over) = tokio::join!(request, async {
+            let result = other.hand_over(&[offered], &sender).await;
+            drop(other);
+            result
+        });
+        assert!(handed_over.is_err());
+    }
+
+    #[tokio::test]
+    async fn leaving_a_conversation_is_noticed() {
+        let (one, mut other) = Conversation::within_this_node();
+        drop(one);
+        other.other_side_left().await;
+        assert!(other.hear().await.is_err());
+    }
+}

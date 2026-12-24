@@ -1,0 +1,222 @@
+//! Runs real jobs in real containers, on this machine only.
+//!
+//! These tests need Docker and the "torch" image, so they run on request:
+//!
+//!     cargo test --test local -- --ignored
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mulo::node::Node;
+use mulo::progress::Progress;
+use mulo::scheduler::run_job;
+use tempfile::TempDir;
+
+const ENDLESS: &str = "while True: pass";
+
+struct TestNode {
+    folder: TempDir,
+    node: Arc<Node>,
+}
+
+impl TestNode {
+    async fn start() -> TestNode {
+        let folder = tempfile::tempdir().unwrap();
+        let node = Node::start(&folder.path().join("node")).await.unwrap();
+        TestNode { folder, node }
+    }
+
+    /// Runs a Python program as a job with a single unit. Returns the folder
+    /// with its results, or why it failed.
+    async fn run_script(&self, name: &str, script: &str, limits: &str) -> Result<PathBuf, String> {
+        let manifest = write_job(self.folder.path(), name, script, limits);
+        let results = manifest.with_file_name("results");
+        self.run(&manifest, &results).await?;
+        Ok(results.join("unit-0"))
+    }
+
+    async fn run(&self, manifest: &Path, results: &Path) -> Result<(), String> {
+        let (progress, _lines) = Progress::new();
+        run_job(self.node.clone(), manifest, results, progress)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    }
+}
+
+/// Writes a job with a single unit that runs a Python program.
+fn write_job(folder: &Path, name: &str, script: &str, limits: &str) -> PathBuf {
+    let job = folder.join(name);
+    fs::create_dir_all(job.join("code")).unwrap();
+    fs::write(job.join("code/script.py"), script).unwrap();
+    let manifest = format!(
+        "[job]\nname = \"{name}\"\nimage = \"torch\"\ncode = \"code\"\n\
+         run = [\"python\", \"/job/script.py\"]\n\
+         [work]\nkind = \"map\"\nunits = 1\n\
+         [limits]\ngpu = \"never\"\ncpus = 1\n{limits}"
+    );
+    fs::write(job.join("job.toml"), manifest).unwrap();
+    job.join("job.toml")
+}
+
+fn containers_of(folder: &Path) -> usize {
+    let filter = format!("label=mulo.node={}", folder.join("node/units").display());
+    let output = Command::new("docker").args(["ps", "-aq", "--filter", &filter]).output();
+    String::from_utf8(output.unwrap().stdout).unwrap().lines().count()
+}
+
+/// Waits until the node in this folder has this many containers.
+async fn wait_for_containers(folder: &Path, count: usize) {
+    for _ in 0..100 {
+        if containers_of(folder) == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("expected {count} containers, but there are {}", containers_of(folder));
+}
+
+fn overlap(metrics: &Path) -> f64 {
+    let metrics: serde_json::Value = serde_json::from_slice(&fs::read(metrics).unwrap()).unwrap();
+    metrics["overlap"].as_f64().unwrap()
+}
+
+/// Copies the example, so that its results do not end up in the repository.
+fn copy_of_the_unet_example(folder: &Path) -> PathBuf {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/unet");
+    let copy = folder.join("examples/unet");
+    fs::create_dir_all(copy.join("code")).unwrap();
+    for part in ["", "code"] {
+        for entry in fs::read_dir(example.join(part)).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                fs::copy(entry.path(), copy.join(part).join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    copy
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unet_is_trained_and_then_used() {
+    let test = TestNode::start().await;
+    let example = copy_of_the_unet_example(test.folder.path());
+    let results = test.folder.path().join("results");
+
+    test.run(&example.join("draw.toml"), &example.join("data")).await.unwrap();
+
+    // Two units per round, so that this also tries averaging.
+    let train = fs::read_to_string(example.join("train.toml")).unwrap();
+    let train = train.replace("rounds = 5", "rounds = 3").replace("units = 1", "units = 2");
+    fs::write(example.join("train.toml"), train.replace("cpus = 4", "cpus = 2")).unwrap();
+    test.run(&example.join("train.toml"), &results.join("unet-train")).await.unwrap();
+
+    test.run(&example.join("infer.toml"), &results.join("unet-infer")).await.unwrap();
+    for unit in 0..4 {
+        let overlap = overlap(&results.join(format!("unet-infer/unit-{unit}/metrics.json")));
+        assert!(overlap > 0.8, "unit {unit} only reached {overlap}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unit_is_locked_in() {
+    let test = TestNode::start().await;
+    let script = r#"
+import json, os, pathlib, socket
+
+def can(action):
+    try:
+        action()
+        return True
+    except OSError:
+        return False
+
+json.dump({
+    "reach the network": can(lambda: socket.create_connection(("1.1.1.1", 53), timeout=2)),
+    "write its own code": can(lambda: pathlib.Path("/job/x").write_text("x")),
+    "write its inputs": can(lambda: pathlib.Path("/in/x").write_text("x")),
+    "write the system": can(lambda: pathlib.Path("/usr/x").write_text("x")),
+    "become root": can(lambda: os.setuid(0)),
+    "see Docker": os.path.exists("/var/run/docker.sock"),
+    "be the owner": os.getuid() == 0,
+}, open("/out/allowed.json", "w"))
+"#;
+    let results = test.run_script("locked", script, "").await.unwrap();
+    let allowed = fs::read_to_string(results.join("allowed.json")).unwrap();
+    assert!(!allowed.contains("true"), "{allowed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unit_that_breaks_a_limit_is_stopped() {
+    let test = TestNode::start().await;
+    let too_long = test.run_script("slow", "import time; time.sleep(60)", "timeout = \"2s\"");
+    let too_big = test.run_script("big", "x = b'1' * (1 << 30)", "memory = \"256MB\"");
+    let too_much = test.run_script(
+        "much",
+        "import time\nfor n in range(40):\n    open(f'/out/{n}.npy', 'wb').write(b'1' * 10**7)\n    time.sleep(0.5)",
+        "results = \"20MB\"",
+    );
+    let crash = test.run_script("crash", "print('hello'); 1 / 0", "");
+    let code = test.run_script("code", "open('/out/model.pkl', 'w').write('x')", "");
+    let (too_long, too_big, too_much, crash, code) =
+        tokio::join!(too_long, too_big, too_much, crash, code);
+
+    for (result, explanation) in [
+        (too_long, "stopped after 2s"),
+        (too_big, "using more memory"),
+        (too_much, "wrote more than 20MB"),
+        (crash, "ZeroDivisionError"),
+        (code, "\"model.pkl\" is refused"),
+    ] {
+        let error = result.unwrap_err();
+        assert!(error.contains(explanation), "expected \"{explanation}\" in: {error}");
+    }
+    wait_for_containers(test.folder.path(), 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn cancelling_a_job_stops_its_units() {
+    let test = TestNode::start().await;
+    let folder = test.folder.path();
+    {
+        let job = test.run_script("endless", ENDLESS, "");
+        tokio::select! {
+            result = job => panic!("an endless unit cannot end: {result:?}"),
+            () = wait_for_containers(folder, 1) => {}
+        }
+        // Leaving this block drops the job.
+    }
+    wait_for_containers(folder, 0).await;
+}
+
+/// This one uses the real commands, and stops the node as a system would.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn stopping_the_node_stops_its_units() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path().join("node");
+    let mulo = || {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_mulo"));
+        command.arg("--home").arg(&home).kill_on_drop(true);
+        command
+    };
+    let mut node = mulo().arg("start").spawn().unwrap();
+    while !home.join("control.sock").exists() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let manifest = write_job(folder.path(), "endless", ENDLESS, "");
+    let results = folder.path().join("results");
+    let mut job = mulo().arg("submit").arg(manifest).arg("--results").arg(results).spawn().unwrap();
+    wait_for_containers(folder.path(), 1).await;
+
+    Command::new("kill").arg(node.id().unwrap().to_string()).status().unwrap();
+    assert!(node.wait().await.unwrap().success());
+    assert!(!job.wait().await.unwrap().success(), "the job cannot have ended well");
+    assert_eq!(containers_of(folder.path()), 0);
+}

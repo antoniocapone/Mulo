@@ -6,7 +6,8 @@
 # Processors round numbers differently, and training amplifies the difference.
 # This tells how strictly two nodes' results can be compared.
 #
-# On a machine with an NVIDIA GPU, compare its processor with its GPU:
+# Draw the pictures first, as explained in the README. On a machine with an
+# NVIDIA GPU, compare its processor with its GPU:
 #
 #   IMAGE=mulo/torch:cuda scripts/compare-machines.sh "" "--gpus all --env MULO_DEVICE=cuda"
 set -euo pipefail
@@ -18,7 +19,7 @@ trap 'rm -r "$work_folder"' EXIT
 train() { # train STEPS NAME DOCKER_OPTIONS...
     scripts/run-unit.sh "$work_folder/$1/$2" \
         --volume "$PWD/examples/unet/code:/job:ro" \
-        --volume "$PWD/examples/unet/data:/in/data:ro" \
+        --volume "$PWD/examples/unet/data/unit-0:/in/data:ro" \
         "${@:3}" -- python /job/train.py --steps "$1" >/dev/null
 }
 

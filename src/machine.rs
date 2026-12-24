@@ -1,0 +1,114 @@
+//! What this computer has: processors, memory and possibly a GPU.
+
+use std::fs;
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::quantity::Size;
+
+/// The part of a machine that does the calculations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Device {
+    Cpu,
+    Cuda,
+}
+
+#[derive(Debug)]
+pub struct Machine {
+    pub processor: String,
+    pub cpus: u32,
+    pub memory: Size,
+    /// The name of the GPU, or the reason why there is none to lend.
+    pub gpu: Result<String>,
+}
+
+/// Before this version, a container could take over the machine through the
+/// GPU driver (CVE-2025-23266).
+const SAFE_TOOLKIT: [u32; 3] = [1, 17, 8];
+
+impl Device {
+    /// The name that scripts read in `MULO_DEVICE`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Device::Cpu => "cpu",
+            Device::Cuda => "cuda",
+        }
+    }
+}
+
+impl Machine {
+    pub fn inspect() -> Machine {
+        Machine {
+            processor: value_in("/proc/cpuinfo", "model name").unwrap_or("unknown".into()),
+            cpus: std::thread::available_parallelism().map_or(1, |count| count.get() as u32),
+            memory: total_memory().unwrap_or(Size::gigabytes(4)),
+            gpu: find_gpu(),
+        }
+    }
+}
+
+/// Finds a line such as `model name : Intel Core i5` and returns its value.
+fn value_in(file: &str, name: &str) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let line = text.lines().find(|line| line.starts_with(name))?;
+    Some(line.split_once(':')?.1.trim().to_owned())
+}
+
+fn total_memory() -> Option<Size> {
+    let kilobytes = value_in("/proc/meminfo", "MemTotal")?;
+    kilobytes.to_uppercase().parse().ok()
+}
+
+fn find_gpu() -> Result<String> {
+    let names = output_of("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
+        .context("no NVIDIA GPU found")?;
+    let name = names.lines().next().context("no NVIDIA GPU found")?.trim().to_owned();
+
+    let toolkit = output_of("nvidia-ctk", &["--version"])
+        .context("containers cannot use the GPU: install nvidia-container-toolkit")?;
+    let version = first_version_in(&toolkit).context("cannot tell the toolkit's version")?;
+    ensure!(
+        version >= SAFE_TOOLKIT,
+        "nvidia-container-toolkit is too old to lend the GPU safely: update it to 1.17.8 or newer"
+    );
+    Ok(name)
+}
+
+fn output_of(program: &str, arguments: &[&str]) -> Result<String> {
+    let output = Command::new(program).args(arguments).output()?;
+    ensure!(output.status.success(), "{program} failed");
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Finds the first text that looks like `1.17.8`.
+fn first_version_in(text: &str) -> Option<[u32; 3]> {
+    text.split_whitespace().find_map(|word| {
+        let numbers: Vec<u32> = word.split('.').map_while(|part| part.parse().ok()).collect();
+        numbers.first_chunk::<3>().copied()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_old_nvidia_toolkit_is_recognised() {
+        let version = |text| first_version_in(text).unwrap();
+        assert!(
+            version("NVIDIA Container Toolkit CLI version 1.17.7\ncommit: 1a2b") < SAFE_TOOLKIT
+        );
+        assert!(version("NVIDIA Container Toolkit CLI version 1.17.8") >= SAFE_TOOLKIT);
+        assert!(version("NVIDIA Container Toolkit CLI version 1.20.3") >= SAFE_TOOLKIT);
+        assert_eq!(first_version_in("no version here"), None);
+    }
+
+    #[test]
+    fn this_machine_has_processors_and_memory() {
+        let machine = Machine::inspect();
+        assert!(machine.cpus > 0 && machine.memory > Size::gigabytes(0));
+    }
+}

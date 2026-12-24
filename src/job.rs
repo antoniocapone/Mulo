@@ -1,0 +1,298 @@
+//! What a job is: the manifest its author writes and the work units it becomes.
+//!
+//! Nothing here knows what a job computes. A work unit is a program that reads
+//! files from `/job` and `/in`, and writes files to `/out`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+use crate::quantity::{Size, TimeSpan};
+use crate::store::{FileHash, Store};
+
+/// The file that describes a job, such as `examples/unet/train.toml`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub job: Program,
+    /// Files and folders that the units find in `/in`, each under its name.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, PathBuf>,
+    pub work: Work,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub verify: Verify,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    pub name: String,
+    /// One of the images that the workers' owners have approved.
+    pub image: String,
+    /// The folder with the scripts, which the units find in `/job`.
+    pub code: PathBuf,
+    pub run: Vec<String>,
+    /// Lets the units agree on random choices.
+    #[serde(default)]
+    pub seed: u64,
+}
+
+/// How a job is split into units.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Work {
+    /// Units that do not depend on each other.
+    Map { units: u32 },
+    /// The units of a round all start from the same state. The states they
+    /// arrive at are averaged, and the next round starts from there.
+    Rounds {
+        rounds: u32,
+        units: u32,
+        /// The result that holds the state, such as `checkpoint.safetensors`.
+        state: String,
+    },
+}
+
+/// What a unit needs. It is stopped if it takes more.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Limits {
+    pub gpu: GpuUse,
+    pub cpus: u32,
+    pub memory: Size,
+    pub timeout: TimeSpan,
+    /// The most a unit may write to `/out`.
+    pub results: Size,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuUse {
+    Never,
+    /// Units run on the GPU of the machines that lend one.
+    Preferred,
+    Required,
+}
+
+/// How the requester makes sure that results are right.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Verify {
+    /// The share of units, from 0 to 1, that a second machine repeats.
+    pub replicate: f64,
+    /// How far apart the results of different kinds of machine may be. Without
+    /// it, only machines of the same kind are compared, and they must agree
+    /// exactly.
+    pub tolerance: Option<f64>,
+    /// A command that fails when a result is wrong. It finds the result in
+    /// `/in/result`, next to everything the unit itself received.
+    pub check: Option<Vec<String>>,
+}
+
+/// Everything a worker needs to know to run one piece of a job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkUnit {
+    pub job: String,
+    pub unit: u32,
+    pub units: u32,
+    pub round: u32,
+    pub seed: u64,
+    pub image: String,
+    pub run: Vec<String>,
+    pub limits: Limits,
+    pub files: Vec<UnitFile>,
+}
+
+/// A file that a unit reads or writes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitFile {
+    /// For a file to read, where the unit finds it, such as `job/train.py`.
+    /// For a result, its path inside `/out`.
+    pub path: String,
+    pub hash: FileHash,
+    pub size: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            gpu: GpuUse::Preferred,
+            cpus: 2,
+            memory: Size::gigabytes(4),
+            timeout: TimeSpan::minutes(15),
+            results: Size::gigabytes(1),
+        }
+    }
+}
+
+impl Manifest {
+    /// Reads and checks a manifest. The paths in it are relative to its folder.
+    pub fn read(path: &Path) -> Result<Manifest> {
+        let text = fs::read_to_string(path)
+            .with_context(|| format!("cannot read the manifest {}", path.display()))?;
+        let mut manifest = Manifest::parse(&text)
+            .with_context(|| format!("there is a mistake in {}", path.display()))?;
+
+        let folder = path.parent().unwrap_or(Path::new("."));
+        manifest.job.code = folder.join(&manifest.job.code);
+        for input in manifest.inputs.values_mut() {
+            *input = folder.join(&input);
+        }
+        Ok(manifest)
+    }
+
+    fn parse(text: &str) -> Result<Manifest> {
+        let manifest: Manifest = toml::from_str(text)?;
+        ensure!(is_plain_name(&manifest.job.name), "the job's name must be a plain word");
+        ensure!(!manifest.job.run.is_empty(), "\"run\" must say which program to start");
+        ensure!(manifest.units_per_round() > 0, "\"units\" must be at least 1");
+        ensure!(manifest.rounds() > 0, "\"rounds\" must be at least 1");
+        ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
+        ensure!(
+            (0.0..=1.0).contains(&manifest.verify.replicate),
+            "\"replicate\" must be between 0 (repeat nothing) and 1 (repeat everything)"
+        );
+        ensure!(
+            manifest.verify.tolerance.is_none() || matches!(manifest.work, Work::Map { .. }),
+            "\"tolerance\" does not work with rounds: training amplifies rounding differences, \
+             so honest machines end up far apart. Use \"check\" instead"
+        );
+        for name in manifest.inputs.keys() {
+            ensure!(is_plain_name(name), "the input \"{name}\" must be named with a plain word");
+            ensure!(name != "result", "the name \"result\" is reserved for \"check\"");
+        }
+        Ok(manifest)
+    }
+
+    pub fn rounds(&self) -> u32 {
+        match self.work {
+            Work::Map { .. } => 1,
+            Work::Rounds { rounds, .. } => rounds,
+        }
+    }
+
+    pub fn units_per_round(&self) -> u32 {
+        match self.work {
+            Work::Map { units } | Work::Rounds { units, .. } => units,
+        }
+    }
+
+    /// Copies the job's scripts and inputs into the store.
+    pub fn collect_files(&self, store: &Store) -> Result<Vec<UnitFile>> {
+        let mut files = add_all(store, &self.job.code, "job")?;
+        ensure!(!files.is_empty(), "there are no scripts in {}", self.job.code.display());
+        for (name, path) in &self.inputs {
+            files.extend(add_all(store, path, &format!("in/{name}"))?);
+        }
+        Ok(files)
+    }
+}
+
+impl UnitFile {
+    /// The path, if it stays inside the folder it is relative to. Paths come
+    /// from other nodes, so they cannot be trusted.
+    pub fn safe_path(&self) -> Result<&Path> {
+        let path = Path::new(&self.path);
+        let is_safe = path.components().all(|part| matches!(part, Component::Normal(_)));
+        ensure!(is_safe && !self.path.is_empty(), "\"{}\" is not a safe path", self.path);
+        Ok(path)
+    }
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
+    !name.is_empty() && name.chars().all(is_plain)
+}
+
+/// Stores a file, or a folder with everything in it, under a new name.
+fn add_all(store: &Store, source: &Path, name: &str) -> Result<Vec<UnitFile>> {
+    if !source.is_dir() {
+        let (hash, size) = store.add_file(source)?;
+        let path = match source.file_name() {
+            Some(file_name) => format!("{name}/{}", file_name.to_string_lossy()),
+            None => name.to_owned(),
+        };
+        return Ok(vec![UnitFile { path, hash, size }]);
+    }
+
+    let mut files = Vec::new();
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let entry_name = entry.file_name().to_string_lossy().into_owned();
+        if entry_name.starts_with('.') || entry_name == "__pycache__" {
+            continue;
+        }
+        if entry.path().is_dir() {
+            files.extend(add_all(store, &entry.path(), &format!("{name}/{entry_name}"))?);
+        } else {
+            files.extend(add_all(store, &entry.path(), name)?);
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TRAINING: &str = r#"
+        [job]
+        name = "training"
+        image = "torch"
+        code = "code"
+        run = ["python", "/job/train.py"]
+
+        [work]
+        kind = "rounds"
+        rounds = 10
+        units = 2
+        state = "checkpoint.safetensors"
+    "#;
+
+    #[test]
+    fn a_manifest_only_has_to_say_what_is_special_about_the_job() {
+        let manifest = Manifest::parse(TRAINING).unwrap();
+        assert_eq!((manifest.rounds(), manifest.units_per_round()), (10, 2));
+        assert_eq!(manifest.limits, Limits::default());
+    }
+
+    #[test]
+    fn a_misspelled_word_in_a_manifest_is_not_ignored() {
+        let error = Manifest::parse(&TRAINING.replace("rounds =", "round =")).unwrap_err();
+        assert!(format!("{error:#}").contains("round"), "{error:#}");
+    }
+
+    #[test]
+    fn tolerance_is_refused_where_it_would_accuse_honest_workers() {
+        let with_tolerance = format!("{TRAINING}\n[verify]\ntolerance = 0.01");
+        assert!(Manifest::parse(&with_tolerance).is_err());
+    }
+
+    #[test]
+    fn scripts_and_inputs_go_where_the_unit_looks_for_them() {
+        let folder = tempfile::tempdir().unwrap();
+        for file in ["code/train.py", "code/parts/net.py", "code/.secret", "data/a.npy", "one.csv"]
+        {
+            let path = folder.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, file).unwrap();
+        }
+        let manifest_path = folder.path().join("job.toml");
+        let inputs = "[inputs]\ndata = \"data\"\ntable = \"one.csv\"";
+        fs::write(&manifest_path, format!("{TRAINING}\n{inputs}")).unwrap();
+
+        let store = Store::open(folder.path().join("store"), Size::gigabytes(1)).unwrap();
+        let files = Manifest::read(&manifest_path).unwrap().collect_files(&store).unwrap();
+        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            ["job/parts/net.py", "job/train.py", "in/data/a.npy", "in/table/one.csv"]
+        );
+    }
+}

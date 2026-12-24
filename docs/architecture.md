@@ -1,0 +1,100 @@
+# How the code works
+
+This page follows one job through the code, from the command that sends it to
+its results. Read it with the source next to you: every step names the file to
+open. [plan.md](plan.md) explains why things are done this way.
+
+## The words
+
+| Word | Meaning |
+|---|---|
+| node | The program running on one machine, started with `mulo start` |
+| requester | A node that sends a job |
+| worker | A node that lends its machine. Every node is both |
+| job | What a manifest such as `examples/unet/train.toml` describes |
+| work unit | A piece of a job: one run of its program, in one container |
+| round | A set of units that start from the same state |
+| state | What one round leaves to the next, such as a network's weights |
+| turn | Permission to run one unit on a worker |
+
+## Following a job
+
+    mulo submit examples/unet/train.toml
+
+**1. The command meets the node.** [main.rs](../src/main.rs) reads the command
+and passes it on, because the work is done by the node that is already running.
+They talk through a socket file, see [control.rs](../src/control.rs). If you
+press Ctrl-C the socket closes, and the node cancels the job.
+
+**2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
+and lists the job's scripts and inputs. They are copied to the store,
+[store.rs](../src/store.rs), which names each file after its content. From here
+on a file is known by its hash, and nobody ever needs the same one twice.
+
+**3. The scheduler splits the job into units.** `run_job` in
+[scheduler.rs](../src/scheduler.rs) is the heart of the program: read it first.
+For each round it asks the workers for turns, hands out units, and collects
+what comes back. [round.rs](../src/round.rs) only keeps the books: which units
+are done, running or still to do.
+
+**4. Requester and worker talk.** There is one conversation for each unit.
+[requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
+is the other, and [protocol.rs](../src/net/protocol.rs) holds what they can
+say. [protocol.md](protocol.md) shows a whole conversation. The machine that
+sent the job is a worker too, and is spoken to in the same way, only through
+memory instead of the network.
+
+**5. The worker's queue gives turns.** [queue.rs](../src/queue.rs) knows how
+much of the machine its owner lends ([settings.rs](../src/settings.rs)) and how
+much is in use. A requester waits there until it is its turn.
+
+**6. The unit runs.** [docker.rs](../src/runner/docker.rs) starts a container
+that sees nothing but its inputs, follows what it prints, and stops it if it
+breaks a limit. What it leaves in `/out` goes through
+[results.rs](../src/results.rs), which only lets plain data pass.
+
+**7. The results come back.** The requester fetches the files it does not have.
+When all units of a round are done, [reduce.rs](../src/reduce.rs) averages
+their states into the one that the next round starts from. The rest is saved in
+the results folder.
+
+## Stopping
+
+There is no code that cancels a job step by step. Everything a job started is
+owned by its scheduler, so dropping the scheduler drops it all: conversations
+close, and each worker that notices drops its container. The same happens when
+a worker disappears, seen from the other side.
+
+This is why several types have a `Drop` with a purpose: `Container` removes
+itself, `Turn` frees its part of the machine, `Reservation` lets the store
+delete files again.
+
+## When something goes wrong
+
+| What happens | What the scheduler does |
+|---|---|
+| A worker disappears | Its unit goes back to the ones still to do |
+| A worker fails twice | It gets no more units of this job |
+| A unit fails | It is tried once more, then the job stops and says why |
+| A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown |
+
+## What a node keeps on disk
+
+By default in `~/.local/share/mulo`, which only its owner can read:
+
+| Name | Content |
+|---|---|
+| `identity.key` | The secret key that proves who this node is |
+| `settings.toml` | What the owner lends |
+| `files/` | The store. The files used least recently are deleted when it is full |
+| `units/` | The inputs of the units that are running |
+| `speeds.json` | How fast this machine is, measured once for each image |
+| `control.sock` | Where commands reach the running node |
+
+## Tests
+
+| Command | What it tries |
+|---|---|
+| `cargo test --lib` | Each module by itself |
+| `cargo test --test simulated` | Whole jobs on real nodes that only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs) |
+| `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |

@@ -1,0 +1,27 @@
+//! Mulo lets machines on a local network share computing power for neural
+//! networks. `docs/architecture.md` follows one job through these modules.
+
+// What a job is.
+pub mod job;
+pub mod quantity;
+pub mod results;
+pub mod store;
+
+// Lending this machine.
+pub mod machine;
+pub mod queue;
+pub mod runner;
+pub mod settings;
+pub mod worker;
+
+// Using other machines.
+pub mod progress;
+pub mod reduce;
+pub mod requester;
+pub mod round;
+pub mod scheduler;
+
+// Putting it all together.
+pub mod control;
+pub mod net;
+pub mod node;

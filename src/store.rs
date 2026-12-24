@@ -1,0 +1,338 @@
+//! Keeps files by their content, so that nothing is stored or sent twice.
+//!
+//! A file is named after the BLAKE3 hash of its content. When two nodes mention
+//! the same hash they mean exactly the same file, and a file that was damaged
+//! or altered on the way is recognised at once.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncRead, AsyncReadExt};
+
+use crate::job::UnitFile;
+use crate::quantity::Size;
+
+/// The name of a file: a fingerprint of its content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FileHash(blake3::Hash);
+
+pub struct Store {
+    folder: PathBuf,
+    limit: Size,
+    /// How many reservations mention each file.
+    reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
+}
+
+/// As long as this exists, its files are not deleted to make room for others.
+pub struct Reservation {
+    files: Vec<FileHash>,
+    reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
+}
+
+impl Store {
+    pub fn open(folder: PathBuf, limit: Size) -> Result<Store> {
+        fs::create_dir_all(&folder)
+            .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+        Ok(Store { folder, limit, reserved: Arc::default() })
+    }
+
+    pub fn path(&self, hash: FileHash) -> PathBuf {
+        self.folder.join(hash.to_string())
+    }
+
+    pub fn has(&self, hash: FileHash) -> bool {
+        self.path(hash).exists()
+    }
+
+    pub fn read(&self, hash: FileHash) -> Result<Vec<u8>> {
+        fs::read(self.path(hash)).with_context(|| format!("the store has lost the file {hash}"))
+    }
+
+    /// Copies a file into the store.
+    pub fn add_file(&self, source: &Path) -> Result<(FileHash, u64)> {
+        let copy = NamedTempFile::new_in(&self.folder)?;
+        // Some file systems copy without using more disk space, but only when
+        // the copy is made in one go like this.
+        fs::copy(source, copy.path())
+            .with_context(|| format!("cannot read {}", source.display()))?;
+        let mut hasher = blake3::Hasher::new();
+        let size = io::copy(&mut File::open(copy.path())?, &mut hasher)?;
+        self.keep(copy, FileHash(hasher.finalize()))?;
+        Ok((FileHash(hasher.finalize()), size))
+    }
+
+    /// Stores everything that can be read from `source`.
+    pub fn add(&self, mut source: impl Read) -> Result<(FileHash, u64)> {
+        let mut copy = NamedTempFile::new_in(&self.folder)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0; 256 * 1024];
+        let mut size = 0;
+        loop {
+            let count = source.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hasher.update(&buffer[..count]);
+            copy.write_all(&buffer[..count])?;
+            size += count as u64;
+        }
+        self.keep(copy, FileHash(hasher.finalize()))?;
+        Ok((FileHash(hasher.finalize()), size))
+    }
+
+    /// Stores a file that another node is sending, unless it is not the one
+    /// it promised.
+    pub async fn receive(
+        &self,
+        source: &mut (impl AsyncRead + Unpin),
+        hash: FileHash,
+        size: u64,
+    ) -> Result<()> {
+        let mut copy = NamedTempFile::new_in(&self.folder)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buffer = vec![0; 256 * 1024];
+        let mut missing = size;
+        while missing > 0 {
+            let most = buffer.len().min(missing as usize);
+            let count = source.read(&mut buffer[..most]).await?;
+            ensure!(count > 0, "the other node stopped in the middle of a file");
+            hasher.update(&buffer[..count]);
+            copy.write_all(&buffer[..count])?;
+            missing -= count as u64;
+        }
+        let received = FileHash(hasher.finalize());
+        ensure!(received == hash, "expected the file {hash} but received {received}");
+        self.keep(copy, hash)
+    }
+
+    fn keep(&self, file: NamedTempFile, hash: FileHash) -> Result<()> {
+        // Work units see these files directly, and nobody may change them.
+        fs::set_permissions(file.path(), fs::Permissions::from_mode(0o444))?;
+        file.persist(self.path(hash)).context("cannot add a file to the store")?;
+        Ok(())
+    }
+
+    /// Builds a folder in which each file has its proper name. The files are
+    /// hard links, so this takes no disk space.
+    pub fn lay_out(&self, files: &[UnitFile], folder: &Path) -> Result<()> {
+        for file in files {
+            let place = folder.join(file.safe_path()?);
+            if let Some(parent) = place.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::hard_link(self.path(file.hash), &place)
+                .with_context(|| format!("cannot place the file {}", file.path))?;
+        }
+        Ok(())
+    }
+
+    /// Copies a file out of the store, replacing what was there in one go, so
+    /// that an interruption cannot leave half a file.
+    pub fn copy_out(&self, file: &UnitFile, place: &Path) -> Result<()> {
+        let folder = place.parent().context("a file needs a folder")?;
+        fs::create_dir_all(folder)
+            .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+        let copy = NamedTempFile::new_in(folder)?;
+        fs::copy(self.path(file.hash), copy.path())
+            .with_context(|| format!("cannot write {}", place.display()))?;
+        fs::set_permissions(copy.path(), fs::Permissions::from_mode(0o644))?;
+        copy.persist(place)?;
+        Ok(())
+    }
+
+    /// Makes room for these files and protects them, whether they are already
+    /// here or about to arrive.
+    pub fn reserve(&self, files: &[UnitFile]) -> Result<Reservation> {
+        let mut reserved = self.reserved.lock().unwrap();
+        let sizes: HashMap<_, _> = files.iter().map(|file| (file.hash, file.size)).collect();
+        for hash in sizes.keys() {
+            *reserved.entry(*hash).or_default() += 1;
+        }
+        // From here on, leaving early releases the files again.
+        let reservation =
+            Reservation { files: sizes.keys().copied().collect(), reserved: self.reserved.clone() };
+        let protected: Vec<FileHash> = reserved.keys().copied().collect();
+        drop(reserved);
+
+        let arriving =
+            sizes.iter().filter(|(hash, _)| !self.has(**hash)).map(|(_, size)| size).sum();
+        self.make_room(arriving, &protected)?;
+        for hash in &reservation.files {
+            self.mark_as_used(*hash);
+        }
+        Ok(reservation)
+    }
+
+    /// Deletes the files that have not been used for longest.
+    fn make_room(&self, needed: u64, protected: &[FileHash]) -> Result<()> {
+        let mut total = needed;
+        let mut deletable = Vec::new();
+        for entry in fs::read_dir(&self.folder)? {
+            let entry = entry?;
+            // Files still being written have other names: leave them alone.
+            let Ok(hash) = entry.file_name().to_string_lossy().parse::<FileHash>() else {
+                continue;
+            };
+            let details = entry.metadata()?;
+            total += details.len();
+            if !protected.contains(&hash) {
+                deletable.push((details.modified()?, details.len(), entry.path()));
+            }
+        }
+        deletable.sort();
+        for (_, size, path) in deletable {
+            if total <= self.limit.0 {
+                break;
+            }
+            fs::remove_file(path)?;
+            total -= size;
+        }
+        ensure!(
+            total <= self.limit.0,
+            "the files in use would take {} MB, but this node keeps at most {}: \
+             its owner can raise the limit with \"mulo share --cache\"",
+            total >> 20,
+            self.limit
+        );
+        Ok(())
+    }
+
+    fn mark_as_used(&self, hash: FileHash) {
+        // Only the order of deletion depends on this, so a failure is harmless.
+        if let Ok(file) = File::open(self.path(hash)) {
+            let _ = file.set_modified(SystemTime::now());
+        }
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut reserved = self.reserved.lock().unwrap();
+        for hash in &self.files {
+            if let Some(count) = reserved.get_mut(hash) {
+                *count -= 1;
+                if *count == 0 {
+                    reserved.remove(hash);
+                }
+            }
+        }
+    }
+}
+
+impl FromStr for FileHash {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<FileHash> {
+        let hash = blake3::Hash::from_hex(text).context("this is not the hash of a file")?;
+        Ok(FileHash(hash))
+    }
+}
+
+impl TryFrom<String> for FileHash {
+    type Error = anyhow::Error;
+    fn try_from(text: String) -> Result<FileHash> {
+        text.parse()
+    }
+}
+
+impl From<FileHash> for String {
+    fn from(hash: FileHash) -> String {
+        hash.to_string()
+    }
+}
+
+impl fmt::Display for FileHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "{}", self.0.to_hex())
+    }
+}
+
+impl fmt::Debug for FileHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store_of(limit: u64) -> (tempfile::TempDir, Store) {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("files"), Size(limit)).unwrap();
+        (folder, store)
+    }
+
+    fn add(store: &Store, content: &str) -> UnitFile {
+        let (hash, size) = store.add(content.as_bytes()).unwrap();
+        UnitFile { path: format!("in/{content}"), hash, size }
+    }
+
+    #[test]
+    fn the_same_content_is_stored_once() {
+        let (_folder, store) = store_of(1000);
+        assert_eq!(add(&store, "weights").hash, add(&store, "weights").hash);
+        assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_folder_is_laid_out_with_the_original_names() {
+        let (folder, store) = store_of(1000);
+        let mut file = add(&store, "hello");
+        file.path = "job/scripts/train.py".into();
+        store.lay_out(&[file], folder.path()).unwrap();
+        let content = fs::read(folder.path().join("job/scripts/train.py")).unwrap();
+        assert_eq!(content, b"hello");
+    }
+
+    #[test]
+    fn a_file_cannot_be_placed_outside_its_folder() {
+        let (folder, store) = store_of(1000);
+        for path in ["../escape", "/etc/escape", "in/../../escape", ""] {
+            let mut file = add(&store, "hello");
+            file.path = path.into();
+            assert!(store.lay_out(&[file], folder.path()).is_err(), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_altered_file_is_refused() {
+        let (_folder, store) = store_of(1000);
+        let promised = FileHash(blake3::hash(b"good"));
+        assert!(store.receive(&mut &b"evil"[..], promised, 4).await.is_err());
+        assert!(store.receive(&mut &b"go"[..], promised, 4).await.is_err());
+        assert!(!store.has(promised));
+        store.receive(&mut &b"good"[..], promised, 4).await.unwrap();
+        assert!(store.has(promised));
+    }
+
+    #[test]
+    fn files_in_use_are_never_deleted_to_make_room() {
+        let (_folder, store) = store_of(10);
+        let in_use = add(&store, "12345");
+        let old = add(&store, "abcde");
+        let reservation = store.reserve(std::slice::from_ref(&in_use)).unwrap();
+
+        let arriving =
+            UnitFile { path: "in/new".into(), hash: FileHash(blake3::hash(b"new")), size: 5 };
+        let _arriving = store.reserve(std::slice::from_ref(&arriving)).unwrap();
+        assert!(store.has(in_use.hash) && !store.has(old.hash));
+
+        let too_much =
+            UnitFile { path: "in/more".into(), hash: FileHash(blake3::hash(b"more")), size: 6 };
+        assert!(store.reserve(std::slice::from_ref(&too_much)).is_err());
+        drop(reservation);
+        assert!(store.reserve(&[too_much]).is_ok());
+    }
+}

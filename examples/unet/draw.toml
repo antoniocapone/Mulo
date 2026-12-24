@@ -1,0 +1,17 @@
+# Draws the pictures that the other examples need. Run it first:
+#
+#   mulo submit examples/unet/draw.toml --results examples/unet/data
+
+[job]
+name = "unet-draw"
+image = "torch"
+code = "code"
+run = ["python", "/job/make_data.py"]
+seed = 1
+
+[work]
+kind = "map"
+units = 1
+
+[limits]
+gpu = "never"

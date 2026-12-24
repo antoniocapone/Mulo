@@ -1,0 +1,110 @@
+//! Uses other machines: one work unit as the requester sees it.
+//!
+//! `worker.rs` is the other side of the same conversation.
+
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+
+use crate::job::{Limits, UnitFile, WorkUnit};
+use crate::net::NodeId;
+use crate::net::protocol::{Conversation, Message};
+use crate::results;
+use crate::runner::{MachineInfo, Outcome, printable};
+use crate::store::{Reservation, Store};
+
+/// How much longer than its limit a unit may seem to take, because of the time
+/// to start it and to hear from it.
+const DELAYS: Duration = Duration::from_secs(60);
+
+/// A worker is ready to run one unit for us.
+pub struct GrantedTurn {
+    pub worker: NodeId,
+    pub machine: MachineInfo,
+    conversation: Conversation,
+}
+
+/// What a worker gave back for a unit. The files are in our store.
+pub struct Delivery {
+    pub results: Vec<UnitFile>,
+    pub seconds: f64,
+    /// Keeps the files in the store.
+    _kept: Reservation,
+}
+
+/// Why there are no results.
+#[derive(Debug)]
+pub enum Failure {
+    /// The unit itself went wrong, and would most likely do so elsewhere too.
+    Unit(String),
+    /// The worker left, or did not keep to the rules.
+    Worker(anyhow::Error),
+}
+
+/// Asks a worker for a turn and waits for it, which may take long if others
+/// come first.
+pub async fn ask_for_turn(
+    worker: NodeId,
+    mut conversation: Conversation,
+    image: &str,
+    limits: &Limits,
+) -> Result<GrantedTurn> {
+    let request = Message::AskForTurn { image: image.to_owned(), limits: limits.clone() };
+    conversation.say(&request).await?;
+    match conversation.hear().await? {
+        Message::YourTurn(machine) => Ok(GrantedTurn { worker, machine, conversation }),
+        other => Err(refusal(other)),
+    }
+}
+
+impl GrantedTurn {
+    /// Runs a unit on the worker and brings its results into our store.
+    /// `show` receives the lines that the unit prints.
+    pub async fn run(
+        mut self,
+        unit: &WorkUnit,
+        store: &Store,
+        show: impl Fn(String),
+    ) -> Result<Delivery, Failure> {
+        self.conversation.say(&Message::Run(Box::new(unit.clone()))).await?;
+        self.conversation.hand_over(&unit.files, store).await?;
+
+        let time = unit.limits.timeout.as_duration() + DELAYS;
+        let outcome = tokio::time::timeout(time, self.wait_for_the_end(show))
+            .await
+            .map_err(|_| anyhow!("it took much longer than allowed"))??;
+        let (results, seconds) = match outcome {
+            Outcome::Finished { results, seconds } => (results, seconds),
+            Outcome::Failed { reason } => return Err(Failure::Unit(reason)),
+        };
+
+        results::check(&results, unit.limits.results)?;
+        let kept = store.reserve(&results)?;
+        self.conversation.fetch_missing(&results, store).await?;
+        Ok(Delivery { results, seconds, _kept: kept })
+    }
+
+    async fn wait_for_the_end(&mut self, show: impl Fn(String)) -> Result<Outcome> {
+        loop {
+            match self.conversation.hear().await? {
+                // The worker may be anyone: never trust what it wants to show.
+                Message::Output(line) => show(printable(&line)),
+                Message::Ended(outcome) => return Ok(outcome),
+                other => return Err(refusal(other)),
+            }
+        }
+    }
+}
+
+fn refusal(message: Message) -> anyhow::Error {
+    match message {
+        Message::Refuse { reason } => anyhow!(printable(&reason)),
+        _ => anyhow!("it said something out of place"),
+    }
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Failure {
+        Failure::Worker(error)
+    }
+}

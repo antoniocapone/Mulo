@@ -1,0 +1,27 @@
+# Trains a U-Net to find ellipses in noisy pictures.
+#
+# With one unit per round this is an ordinary training that saves a checkpoint
+# after every round. With more, the units learn from different pictures and
+# their checkpoints are averaged.
+
+[job]
+name = "unet-train"
+image = "torch"
+code = "code"
+run = ["python", "/job/train.py", "--steps", "100"]
+seed = 1
+
+[inputs]
+data = "data/unit-0"
+
+[work]
+kind = "rounds"
+rounds = 5
+units = 1
+state = "checkpoint.safetensors"
+
+[limits]
+gpu = "preferred"
+cpus = 4
+memory = "4GB"
+timeout = "10m"

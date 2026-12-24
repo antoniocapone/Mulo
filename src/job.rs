@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -105,7 +106,8 @@ pub struct WorkUnit {
     pub image: String,
     pub run: Vec<String>,
     pub limits: Limits,
-    pub files: Vec<UnitFile>,
+    /// All units of a round share this list, which may be long.
+    pub files: Arc<[UnitFile]>,
 }
 
 /// A file that a unit reads or writes.
@@ -116,6 +118,12 @@ pub struct UnitFile {
     pub path: String,
     pub hash: FileHash,
     pub size: u64,
+}
+
+/// How much space these files take. Other nodes say how large theirs are, so
+/// the numbers may be absurd: they must not start again from zero.
+pub fn total_size<'a>(files: impl IntoIterator<Item = &'a UnitFile>) -> u64 {
+    files.into_iter().fold(0, |total, file| total.saturating_add(file.size))
 }
 
 impl Default for Limits {

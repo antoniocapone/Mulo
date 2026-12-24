@@ -13,11 +13,13 @@ use std::time::Duration;
 use mulo::job::{Manifest, UnitFile, WorkUnit};
 use mulo::machine::Device;
 use mulo::net::NetworkOptions;
+use mulo::net::protocol::{Conversation, Message};
 use mulo::node::Node;
 use mulo::progress::Progress;
 use mulo::runner::Outcome;
 use mulo::store::Store;
 use mulo::submit::run_job;
+use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -51,7 +53,8 @@ impl TestNode {
         let check = manifest.verify.check.clone().unwrap();
         let mut unit = unit_of(manifest, check, &self.node.store);
         let (hash, size) = self.node.store.add(state).unwrap();
-        unit.files.push(UnitFile { path: "in/result/checkpoint.safetensors".into(), hash, size });
+        let result = UnitFile { path: "in/result/checkpoint.safetensors".into(), hash, size };
+        unit.files = unit.files.iter().cloned().chain([result]).collect();
         let (output, _lines) = mpsc::channel(100);
         match self.node.runner.run(&unit, Device::Cpu, output).await.unwrap() {
             Outcome::Finished { .. } => Ok(()),
@@ -93,7 +96,7 @@ fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
         image: manifest.job.image.clone(),
         run,
         limits: manifest.limits.clone(),
-        files: manifest.collect_files(store).unwrap(),
+        files: manifest.collect_files(store).unwrap().into(),
     }
 }
 
@@ -258,6 +261,30 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
     wait_for_containers(test.folder.path(), 0).await;
 }
 
+/// Without care, a worker would be too busy telling the requester what the unit
+/// prints to look at the time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
+    let test = TestNode::start().await;
+    let folder = test.folder.path();
+    let script = write_job(folder, "chatty", "while True: print('x' * 400)", "timeout = \"3s\"");
+    let manifest = Manifest::read(&script).unwrap();
+    let unit = unit_of(&manifest, manifest.job.run.clone(), &test.node.store);
+
+    let (mut ours, theirs) = Conversation::within_this_node();
+    let (node, stranger) = (test.node.clone(), iroh::SecretKey::generate().public());
+    tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
+    let (image, limits) = (unit.image.clone(), unit.limits.clone());
+    ours.say(&Message::AskForTurn { image, limits }).await.unwrap();
+    assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
+    ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
+    ours.hand_over(&unit.files, &test.node.store).await.unwrap();
+
+    wait_for_containers(folder, 1).await;
+    wait_for_containers(folder, 0).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker and the torch image"]
 async fn cancelling_a_job_stops_its_units() {
@@ -291,6 +318,8 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
     // Whatever is still on its way arrives in this time.
     tokio::time::sleep(Duration::from_secs(1)).await;
     wait_for_containers(test.folder.path(), 0).await;
+    // On a busy computer it may take longer, and nothing must be left there.
+    test.node.runner.stop_everything().await.unwrap();
 }
 
 /// This one uses the real commands, and stops the node as a system would.

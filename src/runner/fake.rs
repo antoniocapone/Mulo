@@ -40,6 +40,8 @@ pub enum Behaviour {
     DoesHalfTheWork,
     /// Trains, and then spoils the result a little.
     AddsNoise,
+    /// Does all the work, but says that its machine is ten times faster.
+    ExaggeratesItsSpeed,
 }
 
 pub struct FakeRunner {
@@ -87,7 +89,9 @@ impl Runner for FakeRunner {
     }
 
     fn describe(&self, _image: &str, device: Device, _cpus: u32) -> Result<MachineInfo> {
-        Ok(MachineInfo { device, kind: self.kind.clone(), speed: self.speed })
+        let is_honest = self.behaviour != Behaviour::ExaggeratesItsSpeed;
+        let speed = if is_honest { self.speed } else { 10.0 * self.speed };
+        Ok(MachineInfo { device, kind: self.kind.clone(), speed })
     }
 
     async fn stop_everything(&self) -> Result<()> {
@@ -120,7 +124,7 @@ impl FakeRunner {
             Behaviour::AddsNoise => {
                 weights.iter_mut().for_each(|w| *w += rand::rng().random_range(-0.05..0.05));
             }
-            Behaviour::Honest | Behaviour::DoesHalfTheWork => {}
+            _ => {}
         }
         write_state(&weights)
     }
@@ -137,7 +141,7 @@ impl FakeRunner {
                 Behaviour::DoesHalfTheWork | Behaviour::SkipsTheWork => 0.0,
                 Behaviour::InventsTheResult => rand::rng().random_range(0.0..100.0),
                 Behaviour::AddsNoise => right * (1.0 + rand::rng().random_range(-0.1..0.1)),
-                Behaviour::Honest => right,
+                _ => right,
             }
         };
         let answers: Vec<f64> = (0..ANSWERS).map(&mut answer).collect();

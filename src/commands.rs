@@ -1,5 +1,6 @@
 //! What the owner can ask of a running node.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,9 +9,11 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::ledger::TrustedNode;
+use crate::merit;
 use crate::net::{self, fingerprint};
 use crate::node::Node;
 use crate::progress::Progress;
+use crate::settings::Changes;
 use crate::submit;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,6 +32,9 @@ pub enum Request {
     Distrust {
         node: String,
     },
+    /// Change what this node lends, if anything is to be changed, and show it.
+    Share(Changes),
+    ShowCredits,
 }
 
 /// Does what was asked. The answer goes to `reply`, line by line.
@@ -40,6 +46,8 @@ pub async fn carry_out(node: Arc<Node>, request: Request, reply: Progress) -> Re
         Request::ShowPeers => show_peers(&node, &reply),
         Request::Trust { node: other, address } => trust(&node, &other, address, &reply),
         Request::Distrust { node: other } => distrust(&node, &other, &reply),
+        Request::Share(changes) => share(&node, &changes, &reply),
+        Request::ShowCredits => show_credits(&node, &reply),
     }
 }
 
@@ -60,9 +68,9 @@ fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
             }
             _ => "trusted, but not around".to_owned(),
         };
-        let wrong_results = match node.ledger.reliability(other.id)? {
-            (_, 0) => String::new(),
-            (_, count) => format!(", wrong results so far: {count}"),
+        let wrong_results = match node.ledger.history(other.id)?.wrong {
+            0 => String::new(),
+            count => format!(", wrong results so far: {count}"),
         };
         show(&other.name, other.id, &(state + &wrong_results));
     }
@@ -108,5 +116,53 @@ fn distrust(node: &Node, other: &str, reply: &Progress) -> Result<()> {
     node.ledger.distrust(id)?;
     node.network.trust_has_changed();
     reply.tell(format!("{name} is no longer trusted."));
+    Ok(())
+}
+
+fn share(node: &Node, changes: &Changes, reply: &Progress) -> Result<()> {
+    let (lent, machine) = (node.share(changes)?, &node.machine);
+    let gpu = match &machine.gpu {
+        Ok(name) if lent.gpu => name.clone(),
+        Ok(_) => "no".into(),
+        Err(reason) => format!("{reason:#}"),
+    };
+    reply.tell("This node lends:".into());
+    reply.tell(format!("  CPUs     {} of {}", lent.cpus, machine.cpus));
+    reply.tell(format!("  memory   {} of {}GB", lent.memory, machine.memory.0 >> 30));
+    reply.tell(format!("  GPU      {gpu}"));
+    reply.tell(format!("  hours    {}", lent.hours));
+    reply.tell(format!("  longest  {} for one work unit", lent.longest_unit));
+    reply.tell(format!("  cache    {} of disk for the files of jobs", lent.cache));
+    Ok(())
+}
+
+fn show_credits(node: &Node, reply: &Progress) -> Result<()> {
+    let others = node.ledger.trusted_nodes()?;
+    let histories = others.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
+    let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
+    let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
+
+    let titles = ["did for us", "used here", "signed for", "share"];
+    reply.tell(format!(
+        "{:<20} {:>12} {:>12} {:>12} {:>7}",
+        "", titles[0], titles[1], titles[2], titles[3]
+    ));
+    for other in &others {
+        reply.tell(format!(
+            "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
+            other.name,
+            histories[&other.id].received,
+            histories[&other.id].given,
+            node.ledger.signed_for_by(other.id)?,
+            100.0 * shares[&other.id]
+        ));
+    }
+    reply.tell(
+        "\nThe numbers are credits: one is the work of a billion multiplications.\n\
+         used here:  what this machine did for the node\n\
+         signed for: how much of it the node has accepted\n\
+         share:      its part of this machine when all of them want it"
+            .into(),
+    );
     Ok(())
 }

@@ -16,6 +16,8 @@ open. [plan.md](plan.md) explains why things are done this way.
 | round | A set of units that start from the same state |
 | state | What one round leaves to the next, such as a network's weights |
 | turn | Permission to run one unit on a worker |
+| credit | The work of a billion multiplications |
+| receipt | A signed text in which a requester accepts the work of a worker |
 | peer | Another node nearby. It is only used if both owners trust each other |
 
 ## Following a job
@@ -35,9 +37,10 @@ on a file is known by its hash, and nobody ever needs the same one twice.
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) goes through the job one round after the other.
 `run_round` in [scheduler.rs](../src/scheduler.rs) is the heart of the program:
-it asks the workers for turns, hands out the units of a round, and collects
-what comes back. [round.rs](../src/round.rs) only keeps the books: which units
-are done, running or still to do.
+it hands out the units of a round and collects what comes back.
+[team.rs](../src/team.rs) knows the workers: it asks them for turns, and leaves
+out those that cannot help. [round.rs](../src/round.rs) knows the units: which
+ones are done, running or still to do.
 
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
@@ -50,15 +53,17 @@ memory instead of the network.
 
 **5. The worker's queue gives turns.** [queue.rs](../src/queue.rs) knows how
 much of the machine its owner lends ([settings.rs](../src/settings.rs)) and how
-much is in use. A requester waits there until it is its turn.
+much is in use. A requester waits there until it is its turn. If several are
+waiting, their credit decides who is next, as explained below.
 
 **6. The unit runs.** [docker.rs](../src/runner/docker.rs) starts a container
 that sees nothing but its inputs, follows what it prints, and stops it if it
 breaks a limit. What it leaves in `/out` goes through
 [results.rs](../src/results.rs), which only lets plain data pass.
 
-**7. The results come back, and are checked.** The requester fetches the files
-it does not have. The next section explains how it knows that they are right.
+**7. The results come back, are checked, and are paid.** The requester fetches
+the files it does not have. The next two sections explain how it knows that they
+are right, and what the worker gets for them.
 
 **8. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
@@ -93,6 +98,41 @@ own machine.
 What this cannot do: two workers that agree to lie in the same way are believed,
 and what a liar did in the earlier rounds of a training stays there.
 
+## Keeping credit
+
+Every node keeps an account with each of the others, in its own ledger
+([ledger.rs](../src/ledger.rs)). Nobody else can write there, so nobody can give
+itself credit.
+
+**Earning.** Once nobody is going to repeat a unit any more, `pay` in
+`scheduler.rs` adds its price to what we owe the worker, and sends the worker a
+receipt. [payment.rs](../src/payment.rs) finds the price: all units of a job are
+worth the same, so a slow machine does not earn more than a fast one.
+
+**Spending.** When that worker sends us a job of its own, it waits in our queue
+like anyone else, but it gets more turns than those to whom we owe less.
+[merit.rs](../src/merit.rs) works out the order. Our own jobs always come first.
+
+**Paying back.** The queue also measures how much each requester uses the
+machine, for as long as a turn lasts and whatever comes out of it. What we owe
+is the difference:
+
+| In our ledger | What it says | Who measured it |
+|---|---|---|
+| `received` | Work that the other node did for us | We did, when we accepted it |
+| `given` | Work that we did for the other node | Our own queue |
+| receipts | What the other node says about that work | The other node |
+
+We never use receipts to decide who is next: a requester that signs for less
+than it got would keep its credit forever. They are a proof to show to others,
+for the day when credit is shared between more than two nodes.
+
+A node that gives a wrong result loses all that we owe it.
+
+What this cannot do: workers say by themselves how fast they are. An
+exaggeration only fails if our own machine runs some units of the same job,
+because then nothing but our own measures counts.
+
 ## Finding the other machines
 
 [discovery.rs](../src/net/discovery.rs) announces this node on the local
@@ -121,9 +161,10 @@ delete files again.
 |---|---|
 | A worker disappears | Its unit goes back to the ones still to do |
 | A worker fails twice in a row | It gets no more units of this job |
-| A worker gives a wrong result | The same, and its unconfirmed units are done again |
+| A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
+| A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
 | A unit fails | It is tried once more, then the job stops and says why |
-| A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown |
+| A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown. It is asked again every minute, in case its owner lends more |
 | Nobody can run the job | It waits for another node to arrive |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15
@@ -137,7 +178,7 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 |---|---|
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
-| `ledger.sqlite` | The nodes that the owner trusts, and how reliable they have been |
+| `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, and the credit of each |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
 | `speeds.json` | How fast this machine is, measured once for each image |

@@ -9,18 +9,21 @@ pub mod store;
 
 // Lending this machine.
 pub mod machine;
+pub mod merit;
 pub mod queue;
 pub mod runner;
 pub mod settings;
 pub mod worker;
 
 // Using other machines.
+pub mod payment;
 pub mod progress;
 pub mod reduce;
 pub mod requester;
 pub mod round;
 pub mod scheduler;
 pub mod submit;
+pub mod team;
 
 // Checking what they did.
 pub mod audit;

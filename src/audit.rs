@@ -130,6 +130,11 @@ impl Audit {
         self.any_kind && (is_fast || is_short)
     }
 
+    /// Whether a unit is still waiting for a second opinion.
+    pub fn is_watching(&self, unit: u32) -> bool {
+        self.cases.iter().any(|case| case.unit.unit == unit)
+    }
+
     /// Whether someone is giving a second opinion right now.
     pub fn is_under_way(&self) -> bool {
         self.cases.iter().any(|case| !case.running.is_empty())

@@ -34,12 +34,22 @@ either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
                                 <───────────  Ended {results, seconds}
     SendFiles [the ones it is missing]  ───>
                                 <───────────  the files, one after the other
+    checks the results
+    Receipt {text, signature}  ────────────>
     closes
 
-Two shorter endings are possible:
+The receipt may take a while, if the requester asks another machine to repeat
+the unit. In the meantime the worker is already serving others.
 
-- the worker cannot help, now or later: it answers `Refuse {reason}`;
-- the requester no longer needs the turn: it closes without `Run`.
+Other endings are possible:
+
+- the worker cannot help: it answers `Refuse {reason}`, and the requester asks
+  again after a minute;
+- the requester no longer needs the turn: it closes without `Run`;
+- the unit fails: the worker says `Ended {reason}`, and there is nothing to send
+  or to pay;
+- the results are wrong: the requester says `Refuse {reason}` instead of sending
+  a receipt.
 
 Either side can also leave at any moment. The other one notices and cleans up:
 a worker stops the container, a requester gives the unit to someone else.
@@ -53,6 +63,17 @@ Files follow the `SendFiles` that asked for them, in the same order and without
 anything in between. Their sizes are already known from the unit or from its
 results.
 
+## A receipt
+
+The text of a receipt is JSON too:
+
+    {"requester": "ae58…", "worker": "17f2…", "job": "unet-train-5d1c9a02",
+     "round": 3, "unit": 0, "credits": 6012.5, "date": "2026-12-24T21:15:08+00:00"}
+
+It is signed with the secret key of the requester, the one that proves its
+identity. Text and signature are kept as they are, so anyone can check them
+later.
+
 ## What is checked
 
 Nobody has to believe the other side:
@@ -64,5 +85,15 @@ Nobody has to believe the other side:
 - the paths of inputs and results cannot lead out of their folder;
 - results must be of an accepted format, and not larger than the job allows;
 - `npy` files must not contain Python objects, which can carry code;
-- a worker cannot claim to have worked for longer than the requester waited;
+- a worker cannot claim to have worked for longer than the requester waited, nor
+  to be faster than any machine;
+- a receipt must be signed by the requester, and be about the unit just done;
 - whatever is shown to a person has its control characters removed.
+
+Nobody can keep the other side waiting forever either:
+
+- the end of a unit, a turn and a receipt may take long, but everything else
+  must come within a minute;
+- files must travel at 500 KB per second at least;
+- a unit is stopped when it reaches its limits, even if the requester has
+  stopped listening.

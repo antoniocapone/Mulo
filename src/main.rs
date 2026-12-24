@@ -1,5 +1,6 @@
 //! The `mulo` command.
 
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,7 @@ use mulo::control;
 use mulo::job::Manifest;
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
+use mulo::settings::Changes;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -56,6 +58,10 @@ enum Command {
         /// Its fingerprint, as shown by "mulo peers"
         node: String,
     },
+    /// Choose how much of this machine to lend. Without options, show it
+    Share(Changes),
+    /// Show how much work the other nodes did for this one, and the opposite
+    Credits,
 }
 
 #[tokio::main]
@@ -78,6 +84,8 @@ async fn main() -> Result<()> {
         Command::Peers => Request::ShowPeers,
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
+        Command::Share(changes) => Request::Share(changes),
+        Command::Credits => Request::ShowCredits,
     };
     control::ask(&home, request).await
 }
@@ -87,7 +95,10 @@ async fn main() -> Result<()> {
 fn start_logging() -> Result<()> {
     let wanted = std::env::var("RUST_LOG").unwrap_or("warn,mulo=info".into());
     let wanted: Targets = wanted.parse().context("RUST_LOG is not valid")?;
-    let lines = tracing_subscriber::fmt::layer().with_target(false);
+    let lines = tracing_subscriber::fmt::layer()
+        .with_target(false)
+        .with_writer(io::stderr)
+        .with_ansi(io::stderr().is_terminal());
     tracing_subscriber::registry().with(lines.with_filter(wanted)).init();
     Ok(())
 }

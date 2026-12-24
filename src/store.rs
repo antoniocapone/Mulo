@@ -4,7 +4,7 @@
 //! the same hash they mean exactly the same file, and a file that was damaged
 //! or altered on the way is recognised at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::job::UnitFile;
+use crate::job::{UnitFile, total_size};
 use crate::quantity::Size;
 
 /// The name of a file: a fingerprint of its content.
@@ -29,7 +29,7 @@ pub struct FileHash(blake3::Hash);
 
 pub struct Store {
     folder: PathBuf,
-    limit: Size,
+    limit: Mutex<Size>,
     /// How many reservations mention each file.
     reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
 }
@@ -44,7 +44,11 @@ impl Store {
     pub fn open(folder: PathBuf, limit: Size) -> Result<Store> {
         fs::create_dir_all(&folder)
             .with_context(|| format!("cannot create the folder {}", folder.display()))?;
-        Ok(Store { folder, limit, reserved: Arc::default() })
+        Ok(Store { folder, limit: Mutex::new(limit), reserved: Arc::default() })
+    }
+
+    pub fn set_limit(&self, limit: Size) {
+        *self.limit.lock().unwrap() = limit;
     }
 
     pub fn path(&self, hash: FileHash) -> PathBuf {
@@ -155,29 +159,32 @@ impl Store {
     /// here or about to arrive.
     pub fn reserve(&self, files: &[UnitFile]) -> Result<Reservation> {
         let mut reserved = self.reserved.lock().unwrap();
-        let sizes: HashMap<_, _> = files.iter().map(|file| (file.hash, file.size)).collect();
-        for hash in sizes.keys() {
-            *reserved.entry(*hash).or_default() += 1;
+        for file in files {
+            *reserved.entry(file.hash).or_default() += 1;
         }
         // From here on, leaving early releases the files again.
-        let reservation =
-            Reservation { files: sizes.keys().copied().collect(), reserved: self.reserved.clone() };
-        let protected: Vec<FileHash> = reserved.keys().copied().collect();
+        let reservation = Reservation {
+            files: files.iter().map(|file| file.hash).collect(),
+            reserved: self.reserved.clone(),
+        };
+        let protected = reserved.keys().copied().collect();
         drop(reserved);
 
+        // The same content counts once, unless someone gives it two sizes.
+        let mut seen = HashSet::new();
         let arriving =
-            sizes.iter().filter(|(hash, _)| !self.has(**hash)).map(|(_, size)| size).sum();
-        self.make_room(arriving, &protected)?;
+            files.iter().filter(|file| !self.has(file.hash) && seen.insert((file.hash, file.size)));
+        self.make_room(total_size(arriving), &protected)?;
         for hash in &reservation.files {
             self.mark_as_used(*hash);
         }
         Ok(reservation)
     }
 
-    /// Deletes the files that have not been used for longest.
-    fn make_room(&self, needed: u64, protected: &[FileHash]) -> Result<()> {
-        let mut total = needed;
-        let mut deletable = Vec::new();
+    /// Deletes the files that have not been used for longest, but only if this
+    /// makes enough room.
+    fn make_room(&self, needed: u64, protected: &HashSet<FileHash>) -> Result<()> {
+        let (mut in_use, mut deletable) = (needed, Vec::new());
         for entry in fs::read_dir(&self.folder)? {
             let entry = entry?;
             // Files still being written have other names: leave them alone.
@@ -185,26 +192,29 @@ impl Store {
                 continue;
             };
             let details = entry.metadata()?;
-            total += details.len();
-            if !protected.contains(&hash) {
+            if protected.contains(&hash) {
+                in_use = in_use.saturating_add(details.len());
+            } else {
                 deletable.push((details.modified()?, details.len(), entry.path()));
             }
         }
+        let limit = *self.limit.lock().unwrap();
+        ensure!(
+            in_use <= limit.0,
+            "the files in use would take {} MB, but this node keeps at most {limit}: \
+             its owner can raise the limit with \"mulo share --cache\"",
+            in_use >> 20
+        );
+
+        let mut total = in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
         deletable.sort();
         for (_, size, path) in deletable {
-            if total <= self.limit.0 {
+            if total <= limit.0 {
                 break;
             }
             fs::remove_file(path)?;
             total -= size;
         }
-        ensure!(
-            total <= self.limit.0,
-            "the files in use would take {} MB, but this node keeps at most {}: \
-             its owner can raise the limit with \"mulo share --cache\"",
-            total >> 20,
-            self.limit
-        );
         Ok(())
     }
 
@@ -315,6 +325,28 @@ mod tests {
         assert!(!store.has(promised));
         store.receive(&mut &b"good"[..], promised, 4).await.unwrap();
         assert!(store.has(promised));
+    }
+
+    #[test]
+    fn a_request_that_can_never_fit_is_refused_without_deleting_anything() {
+        let (_folder, store) = store_of(100);
+        let useful = add(&store, "useful");
+        let huge = |name: &str, size| UnitFile {
+            path: name.into(),
+            hash: FileHash(blake3::hash(name.as_bytes())),
+            size,
+        };
+        for files in [
+            vec![huge("a", 101)],
+            // Without care, their sum would be 1.
+            vec![huge("a", u64::MAX), huge("b", 2)],
+            // The same file, with two sizes.
+            vec![huge("a", 101), huge("a", 1)],
+            vec![huge("a", 1), huge("a", 101)],
+        ] {
+            assert!(store.reserve(&files).is_err());
+            assert!(store.has(useful.hash));
+        }
     }
 
     #[test]

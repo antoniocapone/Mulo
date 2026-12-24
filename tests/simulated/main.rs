@@ -3,7 +3,9 @@
 //! installed.
 
 mod cheaters;
+mod credits;
 mod jobs;
 mod measurements;
 mod network;
 mod simulation;
+mod waiting;

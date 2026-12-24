@@ -4,23 +4,31 @@
 //! its length. Files follow the message that asks for them, as they are.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::timeout;
 
-use crate::job::{Limits, UnitFile, WorkUnit};
+use crate::job::{Limits, UnitFile, WorkUnit, total_size};
+use crate::payment::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome};
 use crate::store::{FileHash, Store};
 
 /// Enough for a unit with a hundred thousand files.
 const LONGEST_MESSAGE: usize = 16 << 20;
+/// How long to wait for a node that should answer at once. Without a limit, one
+/// that is stuck would keep a machine busy, or a job waiting, forever.
+const PATIENCE: Duration = Duration::from_secs(60);
+/// Files that travel more slowly than this, in bytes per second, are given up.
+const SLOWEST_TRANSFER: u64 = 500_000;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
     /// Requester: I have a unit that needs this. Tell me when it is my turn.
     AskForTurn { image: String, limits: Limits },
-    /// Worker: this machine cannot help you.
+    /// Worker: this machine cannot help you. Requester: your results are wrong.
     Refuse { reason: String },
     /// Worker: it is your turn, on this machine.
     YourTurn(MachineInfo),
@@ -32,6 +40,8 @@ pub enum Message {
     Output(String),
     /// Worker: the unit ended, and this is how.
     Ended(Outcome),
+    /// Requester: your results are good.
+    Receipt(SignedReceipt),
 }
 
 /// One side of a conversation. When either side drops its own, the other side
@@ -60,12 +70,21 @@ impl Conversation {
     pub async fn say(&mut self, message: &Message) -> Result<()> {
         let text = serde_json::to_vec(message)?;
         ensure!(text.len() <= LONGEST_MESSAGE, "this unit has too many files to describe");
-        self.to.write_u32(text.len() as u32).await?;
-        self.to.write_all(&text).await?;
-        self.to.flush().await?;
+        let send = async {
+            self.to.write_u32(text.len() as u32).await?;
+            self.to.write_all(&text).await?;
+            self.to.flush().await
+        };
+        timeout(PATIENCE, send).await.context("the other node has stopped listening")??;
         Ok(())
     }
 
+    /// Waits for something that the other side should say at once.
+    pub async fn hear_soon(&mut self) -> Result<Message> {
+        timeout(PATIENCE, self.hear()).await.context("the other node has stopped answering")?
+    }
+
+    /// Waits for the other side to speak, for as long as it takes.
     pub async fn hear(&mut self) -> Result<Message> {
         let length = self.from.read_u32().await.context("the other node is gone")? as usize;
         ensure!(length <= LONGEST_MESSAGE, "the other node sent a message that is too long");
@@ -87,27 +106,42 @@ impl Conversation {
             files.iter().filter(|file| !store.has(file.hash) && seen.insert(file.hash)).collect();
         let hashes = missing.iter().map(|file| file.hash).collect();
         self.say(&Message::SendFiles(hashes)).await?;
-        for file in missing {
-            store.receive(&mut self.from, file.hash, file.size).await?;
-        }
-        Ok(())
+        let time = time_to_send(total_size(missing.iter().copied()));
+        let receive = async {
+            for file in missing {
+                store.receive(&mut self.from, file.hash, file.size).await?;
+            }
+            Ok(())
+        };
+        timeout(time, receive).await.context("the other node sends its files too slowly")?
     }
 
     /// Sends the files that the other side is missing, but only if they belong
     /// to the unit we are talking about.
     pub async fn hand_over(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
-        let Message::SendFiles(missing) = self.hear().await? else {
+        let Message::SendFiles(missing) = self.hear_soon().await? else {
             bail!("the other node did not say which files it needs");
         };
         let offered: HashSet<FileHash> = files.iter().map(|file| file.hash).collect();
-        for hash in missing {
-            ensure!(offered.contains(&hash), "the other node asked for a file of something else");
-            let mut file = tokio::fs::File::open(store.path(hash)).await?;
-            tokio::io::copy(&mut file, &mut self.to).await?;
-        }
-        self.to.flush().await?;
-        Ok(())
+        let send = async {
+            for hash in missing {
+                ensure!(
+                    offered.contains(&hash),
+                    "the other node asked for a file of something else"
+                );
+                let mut file = tokio::fs::File::open(store.path(hash)).await?;
+                tokio::io::copy(&mut file, &mut self.to).await?;
+            }
+            Ok(self.to.flush().await?)
+        };
+        let time = time_to_send(total_size(files));
+        timeout(time, send).await.context("the other node receives its files too slowly")?
     }
+}
+
+/// How long files with this total size may take to travel.
+fn time_to_send(size: u64) -> Duration {
+    PATIENCE + Duration::from_secs(size / SLOWEST_TRANSFER)
 }
 
 #[cfg(test)]
@@ -156,6 +190,42 @@ mod tests {
             result
         });
         assert!(handed_over.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_stops_listening_is_given_up() {
+        let (mut one, _other) = Conversation::within_this_node();
+        let speak = async {
+            loop {
+                one.say(&Message::Output("blah ".repeat(100))).await?;
+            }
+        };
+        let error: anyhow::Error = Result::<()>::unwrap_err(speak.await);
+        assert_eq!(error.to_string(), "the other node has stopped listening");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn files_may_take_long_to_arrive_but_not_forever() {
+        let ((_a, sender), (_b, receiver)) = (store(), store());
+        let content = vec![7; 100 << 20];
+        let files = [file(&sender, &content)];
+
+        for (pause, is_accepted) in [(10, false), (1, true)] {
+            let (mut one, mut other) = Conversation::within_this_node();
+            let send_slowly = async {
+                other.hear().await.unwrap();
+                for part in content.chunks(1 << 20) {
+                    tokio::time::sleep(Duration::from_secs(pause)).await;
+                    other.to.write_all(part).await.unwrap();
+                }
+                std::future::pending().await
+            };
+            let fetched = tokio::select! {
+                result = one.fetch_missing(&files, &receiver) => result,
+                () = send_slowly => unreachable!(),
+            };
+            assert_eq!(fetched.is_ok(), is_accepted, "{fetched:?}");
+        }
     }
 
     #[tokio::test]

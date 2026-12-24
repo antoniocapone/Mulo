@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use crate::job::{Manifest, UnitFile, Work, WorkUnit};
 use crate::node::Node;
 use crate::progress::Progress;
+use crate::quantity::count;
 use crate::reduce;
 use crate::requester::Delivery;
 use crate::scheduler::Scheduler;
@@ -45,7 +46,8 @@ pub async fn run_job(
     let rounds = manifest.rounds();
     let mut scheduler = Scheduler::new(node.clone(), manifest.clone(), progress.clone());
     for round in 0..rounds {
-        let units = units_of(&manifest, &job, round, [inputs.as_slice(), &state].concat());
+        let files = [inputs.as_slice(), &state].concat();
+        let units = units_of(&manifest, &job, round, &files.into());
         let deliveries = scheduler.run_round(units).await?;
         match &manifest.work {
             Work::Map { .. } => save_units(&node, &deliveries, results, None)?,
@@ -62,14 +64,14 @@ pub async fn run_job(
     }
     scheduler.tell_who_helped();
     progress.tell(format!(
-        "done in {} seconds: the results are in {}",
-        started.elapsed().as_secs(),
+        "done in {}: the results are in {}",
+        count(started.elapsed().as_secs(), "second"),
         results.display()
     ));
     Ok(())
 }
 
-fn units_of(manifest: &Manifest, job: &str, round: u32, files: Vec<UnitFile>) -> Vec<WorkUnit> {
+fn units_of(manifest: &Manifest, job: &str, round: u32, files: &Arc<[UnitFile]>) -> Vec<WorkUnit> {
     let units = manifest.units_per_round();
     let unit = |unit| WorkUnit {
         job: job.to_owned(),

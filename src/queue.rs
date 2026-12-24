@@ -1,21 +1,30 @@
 //! Decides who uses this machine next.
 //!
 //! Requesters wait here for their turn. A turn is permission to run one work
-//! unit on part of the machine.
+//! unit on part of the machine. Our own jobs come first, and the others share
+//! what is left as `merit.rs` explains.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
+use chrono::Timelike;
 use tokio::sync::Notify;
+use tokio::time::Instant;
+use tracing::warn;
 
 use crate::job::{GpuUse, Limits};
+use crate::ledger::Ledger;
 use crate::machine::Device;
+use crate::merit::{self, Road};
 use crate::net::NodeId;
-use crate::quantity::Size;
+use crate::quantity::{Hours, Size, count};
+use crate::runner::MachineInfo;
 use crate::settings::Settings;
 
 pub struct Queue {
-    settings: Settings,
+    us: NodeId,
+    ledger: Arc<Ledger>,
+    settings: Mutex<Settings>,
     state: Mutex<State>,
     /// Rung whenever someone may have become next.
     changed: Notify,
@@ -23,41 +32,47 @@ pub struct Queue {
 
 #[derive(Default)]
 struct State {
-    waiting: Vec<Waiting>,
+    /// Whoever is waiting or being served, in order of arrival.
+    claims: Vec<Claim>,
     last_ticket: u64,
-    cpus_in_use: u32,
-    memory_in_use: u64,
-    gpu_in_use: bool,
+    road: Road,
 }
 
-struct Waiting {
+/// A part of the machine that a requester wants, or is using.
+struct Claim {
     ticket: u64,
+    requester: NodeId,
     limits: Limits,
     device: Device,
+    /// How much work this part of the machine does in a second.
+    speed: f64,
+    /// Missing until its turn comes.
+    usage: Option<Usage>,
 }
 
-/// Permission to run one unit. Dropping it frees that part of the machine.
+/// How much work a part of the machine has done for a requester.
+struct Usage {
+    work: f64,
+    counted_until: Instant,
+}
+
+/// A place in the queue, which becomes permission to run one unit. Dropping it
+/// gives up the place, or frees that part of the machine.
 pub struct Turn {
     queue: Arc<Queue>,
-    limits: Limits,
-    pub device: Device,
-}
-
-/// A place in the queue, given up when dropped.
-struct Place<'a> {
-    queue: &'a Queue,
     ticket: u64,
 }
 
 impl Queue {
-    pub fn new(settings: Settings) -> Arc<Queue> {
-        Arc::new(Queue { settings, state: Mutex::default(), changed: Notify::new() })
+    pub fn new(us: NodeId, ledger: Arc<Ledger>, settings: Settings) -> Arc<Queue> {
+        let (settings, state) = (Mutex::new(settings), Mutex::default());
+        Arc::new(Queue { us, ledger, settings, state, changed: Notify::new() })
     }
 
     /// Says which device would run a unit with these limits, or why this
-    /// machine never will.
-    pub fn device_for(&self, limits: &Limits) -> Result<Device> {
-        let settings = &self.settings;
+    /// machine does not accept it.
+    pub fn device_for(&self, requester: NodeId, limits: &Limits) -> Result<Device> {
+        let settings = self.settings();
         // Docker takes a limit of zero for no limit at all.
         ensure!(
             limits.cpus > 0 && limits.memory > Size(0),
@@ -65,8 +80,8 @@ impl Queue {
         );
         ensure!(
             limits.cpus <= settings.cpus,
-            "it lends {} CPUs, but the job needs {}",
-            settings.cpus,
+            "it lends {}, but the job needs {}",
+            count(settings.cpus, "CPU"),
             limits.cpus
         );
         ensure!(
@@ -88,13 +103,19 @@ impl Queue {
             limits.results
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
+        if requester != self.us && !settings.hours.include(chrono::Local::now().hour()) {
+            match settings.hours {
+                Hours::Between { from, to } => bail!("it only lends itself from {from} to {to}"),
+                _ => bail!("its owner is not lending it at the moment"),
+            }
+        }
         let use_gpu = settings.gpu && limits.gpu != GpuUse::Never;
         Ok(if use_gpu { Device::Cuda } else { Device::Cpu })
     }
 
     /// The same limits, reduced to what this machine lends.
     pub fn reduced_to_fit(&self, limits: &Limits) -> Limits {
-        let settings = &self.settings;
+        let settings = self.settings();
         let gpu = match limits.gpu {
             GpuUse::Required => GpuUse::Preferred,
             other => other,
@@ -108,116 +129,197 @@ impl Queue {
         }
     }
 
-    /// Waits until it is this requester's turn.
+    /// Lends this much from now on. Units that are running are left alone.
+    pub fn change_settings(&self, settings: Settings) {
+        *self.settings() = settings;
+        self.changed.notify_waiters();
+    }
+
+    fn settings(&self) -> MutexGuard<'_, Settings> {
+        self.settings.lock().unwrap()
+    }
+
+    /// Waits until it is this requester's turn to use a part of the machine,
+    /// described by `machine`.
     pub async fn wait_for_turn(
         self: &Arc<Queue>,
-        _requester: NodeId,
+        requester: NodeId,
         limits: &Limits,
+        machine: &MachineInfo,
     ) -> Result<Turn> {
-        let device = self.device_for(limits)?;
-        let place = self.join(limits, device);
+        let turn = self.join(requester, limits, machine);
         loop {
             // Listen before looking, or we could miss a change in between.
             let changed = self.changed.notified();
-            if self.is_next(place.ticket) {
-                let turn = Turn { queue: self.clone(), limits: limits.clone(), device };
-                self.state.lock().unwrap().occupy(&turn);
+            // While we were waiting, the owner may have changed what it lends,
+            // or the hours in which it lends may have ended.
+            let device = self.device_for(requester, limits)?;
+            ensure!(device == machine.device, "its owner has just changed what it lends");
+            if self.start_if_next(turn.ticket) {
                 return Ok(turn);
             }
             changed.await;
         }
     }
 
-    fn join(&self, limits: &Limits, device: Device) -> Place<'_> {
-        let mut state = self.state.lock().unwrap();
+    fn join(self: &Arc<Queue>, requester: NodeId, limits: &Limits, machine: &MachineInfo) -> Turn {
+        let mut state = self.state_until_now();
+        if !state.claims.iter().any(|claim| claim.requester == requester) {
+            state.road.enter(requester);
+        }
         state.last_ticket += 1;
         let ticket = state.last_ticket;
-        state.waiting.push(Waiting { ticket, limits: limits.clone(), device });
-        Place { queue: self, ticket }
+        state.claims.push(Claim {
+            ticket,
+            requester,
+            limits: limits.clone(),
+            device: machine.device,
+            speed: machine.speed,
+            usage: None,
+        });
+        Turn { queue: self.clone(), ticket }
     }
 
-    /// The first in line may need more room than there is now. Nobody
-    /// overtakes it, or a large unit could wait forever.
-    fn is_next(&self, ticket: u64) -> bool {
-        let state = self.state.lock().unwrap();
-        let first = state.waiting.first();
-        first.is_some_and(|first| first.ticket == ticket && self.has_room_for(first, &state))
+    /// Gives up a place, or frees a part of the machine.
+    fn leave(&self, ticket: u64) {
+        let mut state = self.state_until_now();
+        let place = state.claims.iter().position(|claim| claim.ticket == ticket);
+        let Claim { requester, usage, .. } = state.claims.remove(place.unwrap());
+        drop(state);
+        // The requester has used the machine, whatever came out of it.
+        if let Some(usage) = usage
+            && requester != self.us
+            && let Err(error) = self.ledger.record_given(requester, usage.work)
+        {
+            warn!("could not record the work done for others: {error:#}");
+        }
+        self.changed.notify_waiters();
     }
 
-    fn has_room_for(&self, unit: &Waiting, state: &State) -> bool {
-        let cpus = state.cpus_in_use + unit.limits.cpus;
-        let memory = state.memory_in_use + unit.limits.memory.0;
-        cpus <= self.settings.cpus
-            && Size(memory) <= self.settings.memory
-            && !(unit.device == Device::Cuda && state.gpu_in_use)
+    fn start_if_next(&self, ticket: u64) -> bool {
+        let mut state = self.state_until_now();
+        // The next in line may need more room than there is now. Nobody
+        // overtakes it, or a large unit could wait forever.
+        let may_start = self
+            .next_in_line(&state)
+            .is_some_and(|next| next.ticket == ticket && self.has_room_for(next, &state));
+        if may_start {
+            state.start(ticket);
+        }
+        may_start
+    }
+
+    fn next_in_line<'a>(&self, state: &'a State) -> Option<&'a Claim> {
+        let waiting = state.claims.iter().filter(|claim| claim.usage.is_none());
+        let position = |claim: &Claim| state.road.position(claim.requester);
+        let ours = waiting.clone().find(|claim| claim.requester == self.us);
+        ours.or_else(|| waiting.min_by(|a, b| position(a).total_cmp(&position(b))))
+    }
+
+    fn has_room_for(&self, claim: &Claim, state: &State) -> bool {
+        let settings = self.settings();
+        let running = || state.claims.iter().filter(|other| other.usage.is_some());
+        let cpus: u32 = running().map(|other| other.limits.cpus).sum();
+        let memory: u64 = running().map(|other| other.limits.memory.0).sum();
+        let is_gpu_in_use = running().any(|other| other.device == Device::Cuda);
+        cpus + claim.limits.cpus <= settings.cpus
+            && Size(memory + claim.limits.memory.0) <= settings.memory
+            && !(claim.device == Device::Cuda && is_gpu_in_use)
+    }
+
+    /// Counts the work done until now, and moves the requesters along the road
+    /// accordingly. Every decision starts from here.
+    fn state_until_now(&self) -> MutexGuard<'_, State> {
+        let mut guard = self.state.lock().unwrap();
+        let State { claims, road, .. } = &mut *guard;
+        let others = claims.iter().map(|claim| claim.requester).filter(|node| *node != self.us);
+        let debt = |node| self.ledger.history(node).unwrap_or_default().debt();
+        let shares = merit::shares(&others.map(|node| (node, debt(node))).collect());
+
+        let now = Instant::now();
+        for claim in claims {
+            let Some(usage) = &mut claim.usage else { continue };
+            let work = (now - usage.counted_until).as_secs_f64() * claim.speed;
+            usage.work += work;
+            usage.counted_until = now;
+            if let Some(share) = shares.get(&claim.requester) {
+                road.advance(claim.requester, work, *share);
+            }
+        }
+        guard
     }
 }
 
 impl State {
-    fn occupy(&mut self, turn: &Turn) {
-        self.cpus_in_use += turn.limits.cpus;
-        self.memory_in_use += turn.limits.memory.0;
-        self.gpu_in_use |= turn.device == Device::Cuda;
-    }
-
-    fn free(&mut self, turn: &Turn) {
-        self.cpus_in_use -= turn.limits.cpus;
-        self.memory_in_use -= turn.limits.memory.0;
-        self.gpu_in_use &= turn.device != Device::Cuda;
+    fn start(&mut self, ticket: u64) {
+        let claim = self.claims.iter_mut().find(|claim| claim.ticket == ticket).unwrap();
+        claim.usage = Some(Usage { work: 0.0, counted_until: Instant::now() });
+        self.road.give_turn(claim.requester);
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.queue.state.lock().unwrap().free(self);
-        self.queue.changed.notify_waiters();
-    }
-}
-
-impl Drop for Place<'_> {
-    fn drop(&mut self) {
-        let mut state = self.queue.state.lock().unwrap();
-        state.waiting.retain(|waiting| waiting.ticket != self.ticket);
-        drop(state);
-        self.queue.changed.notify_waiters();
+        self.queue.leave(self.ticket);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::time::Duration;
 
-    use futures_util::{FutureExt, poll};
+    use futures_util::poll;
+    use tokio::time::sleep;
 
     use super::*;
     use crate::quantity::TimeSpan;
+    use crate::round::tests::someone;
 
-    fn queue_lending(cpus: u32) -> Arc<Queue> {
-        Queue::new(Settings {
+    fn settings() -> Settings {
+        Settings {
             name: "worker".into(),
-            cpus,
+            cpus: 4,
             memory: Size::gigabytes(8),
             gpu: false,
+            hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             images: BTreeMap::new(),
-        })
+        }
+    }
+
+    /// A machine with 4 CPUs that belongs to number 0.
+    fn queue() -> Arc<Queue> {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        Queue::new(someone(0), Arc::new(ledger), settings())
     }
 
     fn unit_with(cpus: u32) -> Limits {
         Limits { cpus, memory: Size::gigabytes(1), ..Default::default() }
     }
 
-    fn somebody() -> NodeId {
-        iroh::SecretKey::generate().public()
+    /// Any part of the machine does one credit of work in a second.
+    async fn wait_for_turn(queue: &Arc<Queue>, requester: u8, cpus: u32) -> Result<Turn> {
+        let machine = MachineInfo { device: Device::Cpu, kind: "worker".into(), speed: 1.0 };
+        queue.wait_for_turn(someone(requester), &unit_with(cpus), &machine).await
+    }
+
+    /// Uses the whole machine again and again, for a second each time.
+    async fn keep_working(queue: Arc<Queue>, requester: u8) {
+        loop {
+            let _turn = wait_for_turn(&queue, requester, 4).await.unwrap();
+            sleep(Duration::from_secs(1)).await;
+        }
     }
 
     #[tokio::test]
     async fn units_run_together_as_long_as_there_is_room() {
-        let (queue, unit) = (queue_lending(4), unit_with(2));
-        let first = queue.wait_for_turn(somebody(), &unit).await.unwrap();
-        let _second = queue.wait_for_turn(somebody(), &unit).await.unwrap();
-        let mut third = Box::pin(queue.wait_for_turn(somebody(), &unit));
+        let queue = queue();
+        let first = wait_for_turn(&queue, 1, 2).await.unwrap();
+        let _second = wait_for_turn(&queue, 2, 2).await.unwrap();
+        let mut third = Box::pin(wait_for_turn(&queue, 3, 2));
         assert!(poll!(&mut third).is_pending());
         drop(first);
         assert!(poll!(&mut third).is_ready());
@@ -225,31 +327,97 @@ mod tests {
 
     #[tokio::test]
     async fn small_units_do_not_overtake_a_large_one_that_is_waiting() {
-        let (queue, small, large) = (queue_lending(4), unit_with(2), unit_with(4));
-        let running = queue.wait_for_turn(somebody(), &small).await.unwrap();
-        let mut large = Box::pin(queue.wait_for_turn(somebody(), &large));
+        let queue = queue();
+        let running = wait_for_turn(&queue, 1, 2).await.unwrap();
+        let mut large = Box::pin(wait_for_turn(&queue, 2, 4));
         assert!(poll!(&mut large).is_pending());
         // Two CPUs are free, but the large unit was here before.
-        assert!(queue.wait_for_turn(somebody(), &small).now_or_never().is_none());
+        let mut small = Box::pin(wait_for_turn(&queue, 3, 2));
+        assert!(poll!(&mut small).is_pending());
         drop(running);
         assert!(poll!(&mut large).is_ready());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_machine_is_shared_in_proportion_to_what_we_owe() {
+        let queue = queue();
+        queue.ledger.record_received(someone(1), 300.0).unwrap();
+        queue.ledger.record_received(someone(2), 100.0).unwrap();
+        for requester in [1, 2, 3] {
+            // The next unit is always waiting while the previous one runs.
+            tokio::spawn(keep_working(queue.clone(), requester));
+            tokio::spawn(keep_working(queue.clone(), requester));
+        }
+        sleep(Duration::from_secs(100)).await;
+
+        let served = [1, 2, 3].map(|node| queue.ledger.history(someone(node)).unwrap().given);
+        assert!((66.0..=74.0).contains(&served[0]), "{served:?}");
+        assert!((22.0..=30.0).contains(&served[1]), "{served:?}");
+        assert!((2.0..=6.0).contains(&served[2]), "the newcomer is served too: {served:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn short_units_do_not_lose_against_long_ones() {
+        let queue = queue();
+        let long = async {
+            loop {
+                let _turn = wait_for_turn(&queue, 1, 4).await.unwrap();
+                sleep(Duration::from_secs(20)).await;
+            }
+        };
+        let work = async { tokio::join!(long, keep_working(queue.clone(), 2)) };
+        let _ = tokio::time::timeout(Duration::from_secs(400), work).await;
+        let given = |node| queue.ledger.history(someone(node)).unwrap().given;
+        assert!((given(1) - given(2)).abs() <= 40.0, "{} and {}", given(1), given(2));
+    }
+
+    #[tokio::test]
+    async fn our_own_jobs_come_first() {
+        let queue = queue();
+        queue.ledger.record_received(someone(1), 300.0).unwrap();
+        let running = wait_for_turn(&queue, 2, 4).await.unwrap();
+        let mut theirs = Box::pin(wait_for_turn(&queue, 1, 4));
+        let mut ours = Box::pin(wait_for_turn(&queue, 0, 4));
+        assert!(poll!(&mut theirs).is_pending() && poll!(&mut ours).is_pending());
+        drop(running);
+        assert!(poll!(&mut theirs).is_pending() && poll!(&mut ours).is_ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_counts_even_if_the_unit_is_cancelled() {
+        let queue = queue();
+        let turn = wait_for_turn(&queue, 1, 4).await.unwrap();
+        sleep(Duration::from_secs(10)).await;
+        drop(turn);
+        assert_eq!(queue.ledger.history(someone(1)).unwrap().given, 10.0);
+    }
+
+    #[tokio::test]
+    async fn whoever_is_waiting_is_told_when_the_owner_stops_lending() {
+        let queue = queue();
+        let _running = wait_for_turn(&queue, 1, 4).await.unwrap();
+        let mut waiting = Box::pin(wait_for_turn(&queue, 2, 4));
+        assert!(poll!(&mut waiting).is_pending());
+        queue.change_settings(Settings { hours: Hours::Never, ..settings() });
+        assert!(waiting.await.is_err());
+        assert!(queue.device_for(someone(0), &unit_with(4)).is_ok(), "our own jobs still run");
+    }
+
     #[test]
     fn a_unit_that_needs_too_much_is_refused_with_the_reason() {
-        let queue = queue_lending(4);
-        let error = queue.device_for(&unit_with(8)).unwrap_err();
+        let queue = queue();
+        let refuses = |limits| queue.device_for(someone(1), &limits).is_err();
+        let error = queue.device_for(someone(1), &unit_with(8)).unwrap_err();
         assert_eq!(error.to_string(), "it lends 4 CPUs, but the job needs 8");
-        let on_a_gpu = Limits { gpu: GpuUse::Required, ..unit_with(1) };
-        assert!(queue.device_for(&on_a_gpu).is_err());
-        let with_huge_results = Limits { results: Size::gigabytes(2), ..unit_with(1) };
-        assert!(queue.device_for(&with_huge_results).is_err());
+        assert!(refuses(Limits { gpu: GpuUse::Required, ..unit_with(1) }));
+        assert!(refuses(Limits { results: Size::gigabytes(2), ..unit_with(1) }));
     }
 
     #[test]
     fn nobody_escapes_the_limits_by_asking_for_zero() {
-        let queue = queue_lending(4);
-        assert!(queue.device_for(&unit_with(0)).is_err());
-        assert!(queue.device_for(&Limits { memory: Size(0), ..unit_with(1) }).is_err());
+        let queue = queue();
+        assert!(queue.device_for(someone(1), &unit_with(0)).is_err());
+        let without_memory = Limits { memory: Size(0), ..unit_with(1) };
+        assert!(queue.device_for(someone(1), &without_memory).is_err());
     }
 }

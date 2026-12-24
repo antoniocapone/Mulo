@@ -145,7 +145,7 @@ pub mod tests {
             image: "torch".into(),
             run: vec!["python".into()],
             limits: Limits::default(),
-            files: vec![],
+            files: [].into(),
         }
     }
 

@@ -76,9 +76,12 @@ why this version works only between nodes that trust each other.
   gives the worker a signed receipt.
 - **Work is paid, not time.** All units of a job are worth the same: the median
   of their duration multiplied by the speed of the machine. Being slow does not
-  pay more.
+  pay more. Workers say by themselves how fast they are, so once the requester
+  has run a unit of the job on its own machine, only its own measures count.
 - **A proportional queue.** A busy machine is shared in proportion to what its
   owner still owes each requester, with a small share for newcomers.
+- **A lie costs credit.** A node that gives a wrong result loses all the credit
+  it has not spent yet, and `mulo peers` shows how many times it happened.
 
 eMule's own formula stops growing at ten times the normal priority, so it is
 not proportional. We simulated a machine wanted by three requesters who had
@@ -155,10 +158,22 @@ are repeated by someone else:
 | 10000 | 242 (2.4%) |
 
 Patience does not pay for a cheater either. After 100 honest units, one that
-starts to lie gets away with about 7 before it is found, and loses its good
-name.
+starts to lie gets away with about 7 before it is found. Then it loses its good
+name, and all the credit it has not spent yet.
 
-To repeat these two measurements:
+**A machine is shared in proportion to the work done for it.** Two simulated
+nodes work for a third one, the first three times as fast as the second. Then
+both of them and a newcomer send it more jobs than it can run:
+
+| Node | Part of the work it did before | Part of the machine it gets |
+|---|---|---|
+| Generous | 75% | 70% |
+| Modest | 25% | 25% |
+| Newcomer | 0% | 5% |
+
+Once the debts are paid back, all three get the same.
+
+To repeat these three measurements:
 
     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 

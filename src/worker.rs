@@ -4,14 +4,17 @@
 
 use anyhow::{Result, bail, ensure};
 use tokio::sync::mpsc;
-use tracing::info;
+use tokio::task::JoinSet;
+use tracing::{info, warn};
 
 use crate::job::{Limits, WorkUnit};
 use crate::machine::Device;
 use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
 use crate::node::Node;
-use crate::runner::{MachineInfo, Outcome};
+use crate::queue::Turn;
+use crate::runner::{MachineInfo, Outcome, printable};
+use crate::store::Reservation;
 
 /// Serves one unit, from the request for a turn to its results.
 pub async fn serve(node: &Node, requester: NodeId, mut conversation: Conversation) -> Result<()> {
@@ -31,38 +34,69 @@ async fn serve_one_unit(
     let Message::AskForTurn { image, limits } = conversation.hear().await? else {
         bail!("it expected to be asked for a turn");
     };
-    let machine = describe_machine(node, &image, &limits)?;
-
-    let turn = tokio::select! {
-        turn = node.queue.wait_for_turn(requester, &limits) => turn?,
+    let answer = tokio::select! {
+        answer = give_turn(node, requester, &image, &limits) => answer,
         () = conversation.other_side_left() => return Ok(()),
     };
+    let (machine, turn) = match answer {
+        Ok(granted) => granted,
+        // This is nothing to worry about, and the requester shows the reason.
+        Err(reason) => {
+            return conversation.say(&Message::Refuse { reason: format!("{reason:#}") }).await;
+        }
+    };
+    let device = machine.device;
     conversation.say(&Message::YourTurn(machine)).await?;
-    let Ok(Message::Run(unit)) = conversation.hear().await else {
-        // The work was finished by others in the meantime.
+    let received = receive_unit(node, &image, &limits, conversation).await?;
+    let Some((unit, files)) = received else {
         return Ok(());
     };
-    ensure!(unit.image == image && unit.limits == limits, "the unit is not the one announced");
 
-    let _kept = node.store.reserve(&unit.files)?;
-    conversation.fetch_missing(&unit.files, &node.store).await?;
-    info!("running unit {} of {} for {}", unit.unit, unit.job, node.name_of(requester));
-    let Some(outcome) = run_while_requested(node, &unit, turn.device, conversation).await? else {
-        info!("stopped unit {} of {}: it is no longer needed", unit.unit, unit.job);
+    info!("running {} for {}", name_of(&unit), node.name_of(requester));
+    let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {
+        info!("stopped {}: it is no longer needed", name_of(&unit));
         return Ok(());
     };
-    drop(turn);
+    drop((turn, files));
 
     conversation.say(&Message::Ended(outcome.clone())).await?;
     if let Outcome::Finished { results, .. } = &outcome {
         conversation.hand_over(results, &node.store).await?;
+        if requester != node.id {
+            receive_payment(node, requester, &unit, conversation).await?;
+        }
     }
     Ok(())
 }
 
-fn describe_machine(node: &Node, image: &str, limits: &Limits) -> Result<MachineInfo> {
-    let device = node.queue.device_for(limits)?;
-    node.runner.describe(image, device, limits.cpus)
+/// Waits for the requester's turn. Fails if this machine cannot help it.
+async fn give_turn(
+    node: &Node,
+    requester: NodeId,
+    image: &str,
+    limits: &Limits,
+) -> Result<(MachineInfo, Turn)> {
+    let device = node.queue.device_for(requester, limits)?;
+    let machine = node.runner.describe(image, device, limits.cpus)?;
+    let turn = node.queue.wait_for_turn(requester, limits, &machine).await?;
+    Ok((machine, turn))
+}
+
+/// Receives the unit with its files. Returns nothing if the requester does not
+/// use its turn, usually because others have finished the work in the meantime.
+async fn receive_unit(
+    node: &Node,
+    image: &str,
+    limits: &Limits,
+    conversation: &mut Conversation,
+) -> Result<Option<(WorkUnit, Reservation)>> {
+    let Ok(Message::Run(unit)) = conversation.hear_soon().await else {
+        return Ok(None);
+    };
+    ensure!(unit.image == image && unit.limits == *limits, "the unit is not the one announced");
+    let files = node.store.reserve(&unit.files)?;
+    conversation.fetch_missing(&unit.files, &node.store).await?;
+    Ok(Some((*unit, files)))
 }
 
 /// Runs the unit and passes on what it prints. Returns nothing if the
@@ -74,10 +108,14 @@ async fn run_while_requested(
     conversation: &mut Conversation,
 ) -> Result<Option<Outcome>> {
     let (output, mut lines) = mpsc::channel(100);
-    let mut running = node.runner.run(unit, device, output);
+    // The unit has a task of its own, which goes on while we speak. Otherwise a
+    // requester that does not listen could keep it running past its limits.
+    let mut running = JoinSet::new();
+    let (runner, copy) = (node.runner.clone(), unit.clone());
+    running.spawn(async move { runner.run(&copy, device, output).await });
     let outcome = loop {
         tokio::select! {
-            outcome = &mut running => break outcome?,
+            Some(outcome) = running.join_next() => break outcome??,
             Some(line) = lines.recv() => conversation.say(&Message::Output(line)).await?,
             () = conversation.other_side_left() => return Ok(None),
         }
@@ -86,4 +124,32 @@ async fn run_while_requested(
         conversation.say(&Message::Output(line)).await?;
     }
     Ok(Some(outcome))
+}
+
+/// Waits until the requester says whether the results are good. It takes a
+/// while if it asks another machine for a second opinion.
+async fn receive_payment(
+    node: &Node,
+    requester: NodeId,
+    unit: &WorkUnit,
+    conversation: &mut Conversation,
+) -> Result<()> {
+    let (unit_name, requester_name) = (name_of(unit), node.name_of(requester));
+    match conversation.hear().await {
+        Ok(Message::Receipt(signed)) => {
+            let receipt = signed.read()?;
+            ensure!(receipt.is_for(requester, node.id, unit), "the receipt is about another unit");
+            node.ledger.keep_receipt(requester, receipt.credits, &signed)?;
+            info!("{requester_name} accepted {unit_name}: {:.0} credits", receipt.credits);
+        }
+        Ok(Message::Refuse { reason }) => {
+            warn!("{requester_name} refused {unit_name}: {}", printable(&reason));
+        }
+        _ => info!("{requester_name} left without a receipt for {unit_name}"),
+    }
+    Ok(())
+}
+
+fn name_of(unit: &WorkUnit) -> String {
+    format!("unit {} of {}", unit.unit, printable(&unit.job))
 }

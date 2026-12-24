@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mulo::ledger::{Ledger, TrustedNode};
+use anyhow::anyhow;
+use mulo::ledger::{History, Ledger, TrustedNode};
+use mulo::machine;
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::Node;
 use mulo::progress::Progress;
-use mulo::quantity::{Size, TimeSpan};
+use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::settings::Settings;
@@ -36,6 +38,7 @@ pub struct SimulatedNode {
     /// Every machine has a runtime of its own. Without it nothing in the node
     /// moves any more, as when a real machine loses power.
     runtime: Option<Runtime>,
+    handle: runtime::Handle,
     folder: TempDir,
 }
 
@@ -67,7 +70,17 @@ impl Machine {
         let name = self.name;
         let node = runtime.spawn(self.build_node(folder.path().to_owned())).await.unwrap();
         runtime.spawn(net::run(node.clone()));
-        SimulatedNode { node, name, runtime: Some(runtime), folder }
+        let handle = runtime.handle().clone();
+        SimulatedNode { node, name, runtime: Some(runtime), handle, folder }
+    }
+
+    /// Starts a machine that shares the clock of the test, where minutes can
+    /// pass at once. It has no contact with others.
+    pub async fn start_alone(self) -> SimulatedNode {
+        let folder = tempfile::tempdir().unwrap();
+        let name = self.name;
+        let node = self.build_node(folder.path().to_owned()).await;
+        SimulatedNode { node, name, runtime: None, handle: runtime::Handle::current(), folder }
     }
 
     async fn build_node(self, folder: PathBuf) -> Arc<Node> {
@@ -76,9 +89,17 @@ impl Machine {
             cpus: self.cpus,
             memory: Size::gigabytes(16),
             gpu: false,
+            hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             images: BTreeMap::new(),
+        };
+        settings.save(&folder).unwrap();
+        let machine = machine::Machine {
+            processor: self.kind.into(),
+            cpus: self.cpus,
+            memory: settings.memory,
+            gpu: Err(anyhow!("simulated machines have none")),
         };
         let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
         let runner = FakeRunner {
@@ -88,15 +109,19 @@ impl Machine {
             speed: self.speed,
         };
         let key = iroh::SecretKey::generate();
+        let id = key.public();
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
+        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite")).unwrap());
         Arc::new(Node {
-            id: key.public(),
+            id,
             name: settings.name.clone(),
+            folder,
+            machine,
             store,
-            ledger: Ledger::open(&folder.join("ledger.sqlite")).unwrap(),
+            ledger: ledger.clone(),
             network: Network::start(key, self.name, &options).await.unwrap(),
-            queue: Queue::new(settings),
+            queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
         })
     }
@@ -122,7 +147,7 @@ impl SimulatedNode {
             async move { run_job(node, &folder.join("job.toml"), &results, progress).await }
         };
         let mut task = JoinSet::new();
-        task.spawn_on(work, self.runtime.as_ref().unwrap().handle());
+        task.spawn_on(work, &self.handle);
         let end = task.join_next().await.unwrap().unwrap();
         end.map_err(|error| format!("{error:#}"))?;
 
@@ -143,10 +168,16 @@ impl SimulatedNode {
         self.node.network.trust_has_changed();
     }
 
+    /// What this node knows about another one.
+    pub fn history_with(&self, other: &SimulatedNode) -> History {
+        self.node.ledger.history(other.node.id).unwrap()
+    }
+
     /// How many results of another node were confirmed since the last wrong
     /// one, and how many were wrong.
     pub fn opinion_of(&self, other: &SimulatedNode) -> (u32, u32) {
-        self.node.ledger.reliability(other.node.id).unwrap()
+        let History { confirmed, wrong, .. } = self.history_with(other);
+        (confirmed, wrong)
     }
 
     pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {
@@ -161,7 +192,9 @@ impl SimulatedNode {
 
 impl Drop for SimulatedNode {
     fn drop(&mut self) {
-        self.runtime.take().unwrap().shutdown_background();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
     }
 }
 

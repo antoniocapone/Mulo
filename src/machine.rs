@@ -3,7 +3,7 @@
 use std::fs;
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::quantity::Size;
@@ -78,7 +78,8 @@ fn find_gpu() -> Result<String> {
 }
 
 fn output_of(program: &str, arguments: &[&str]) -> Result<String> {
-    let output = Command::new(program).args(arguments).output()?;
+    let output = Command::new(program).args(arguments).output();
+    let output = output.map_err(|_| anyhow!("{program} is not installed"))?;
     ensure!(output.status.success(), "{program} failed");
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -104,6 +105,12 @@ mod tests {
         assert!(version("NVIDIA Container Toolkit CLI version 1.17.8") >= SAFE_TOOLKIT);
         assert!(version("NVIDIA Container Toolkit CLI version 1.20.3") >= SAFE_TOOLKIT);
         assert_eq!(first_version_in("no version here"), None);
+    }
+
+    #[test]
+    fn a_missing_program_is_reported_in_plain_words() {
+        let error = output_of("no-such-program", &[]).unwrap_err();
+        assert_eq!(error.to_string(), "no-such-program is not installed");
     }
 
     #[test]

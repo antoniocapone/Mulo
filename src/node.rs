@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -18,15 +18,17 @@ use crate::net::{Network, NetworkOptions, NodeId, fingerprint};
 use crate::queue::Queue;
 use crate::runner::Runner;
 use crate::runner::docker::DockerRunner;
-use crate::settings::Settings;
+use crate::settings::{Changes, Settings};
 use crate::store::Store;
 use crate::worker;
 
 pub struct Node {
     pub id: NodeId,
     pub name: String,
+    pub folder: PathBuf,
+    pub machine: Machine,
     pub store: Arc<Store>,
-    pub ledger: Ledger,
+    pub ledger: Arc<Ledger>,
     pub queue: Arc<Queue>,
     pub runner: Arc<dyn Runner>,
     pub network: Network,
@@ -37,26 +39,41 @@ impl Node {
     /// once `net::run` is called.
     pub async fn start(folder: &Path, network: &NetworkOptions) -> Result<Arc<Node>> {
         create_private_folder(folder)?;
-        let settings = Settings::load(folder)?;
         let key = read_or_create_key(folder)?;
+        let id = key.public();
         let machine = Machine::inspect();
         if let Err(reason) = &machine.gpu {
             info!("lending no GPU: {reason:#}");
         }
-        let mut lent = settings.clone();
-        lent.gpu &= machine.gpu.is_ok();
+        let settings = Settings::load(folder)?.possible_on(&machine);
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
-        let runner = DockerRunner::start(folder, store.clone(), &lent, &machine).await?;
+        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"))?);
+        let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
-            id: key.public(),
-            name: lent.name.clone(),
+            id,
+            name: settings.name.clone(),
+            folder: folder.to_owned(),
+            network: Network::start(key, &settings.name, network).await?,
+            queue: Queue::new(id, ledger.clone(), settings),
+            machine,
             store,
-            ledger: Ledger::open(&folder.join("ledger.sqlite"))?,
-            network: Network::start(key, &lent.name, network).await?,
-            queue: Queue::new(lent),
+            ledger,
             runner: Arc::new(runner),
         }))
+    }
+
+    /// Changes what this node lends, from now on and when it starts again.
+    pub fn share(&self, changes: &Changes) -> Result<Settings> {
+        let mut settings = Settings::load(&self.folder)?;
+        if *changes != Changes::default() {
+            settings.change(changes, &self.machine)?;
+            settings.save(&self.folder)?;
+        }
+        let settings = settings.possible_on(&self.machine);
+        self.store.set_limit(settings.cache);
+        self.queue.change_settings(settings.clone());
+        Ok(settings)
     }
 
     /// The nodes that can run units for this one right now, itself included.

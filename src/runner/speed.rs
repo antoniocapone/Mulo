@@ -47,7 +47,7 @@ impl DockerRunner {
             image: String::new(),
             run: vec!["python".into(), "/job/speed_test.py".into()],
             limits: Limits { cpus: 1, ..Default::default() },
-            files: vec![UnitFile { path: "job/speed_test.py".into(), hash, size }],
+            files: [UnitFile { path: "job/speed_test.py".into(), hash, size }].into(),
         };
         let (output, _) = mpsc::channel(1);
         let results = match self.run_image(image, &unit, device, output).await? {

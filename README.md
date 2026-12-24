@@ -15,12 +15,14 @@ works, for training as well as for inference.
   behind them.
 - [docs/protocol.md](docs/protocol.md): what nodes say to each other.
 
-**State of the project:** nodes on the same network find each other, share jobs
-and check each other's results. Keeping credit comes next.
+**State of the project:** a first version that works between machines on the
+same network that trust each other. It has been tried on processors only: nobody
+has run it on a GPU yet.
 
 ## Try it
 
-You need Linux, [Rust](https://rustup.rs) and [Docker](https://docs.docker.com/engine/install/) 29 or newer.
+You need Linux, [Rust](https://rustup.rs) and
+[Docker](https://docs.docker.com/engine/install/) 29 or newer.
 
 Build the image that jobs run in, and the `mulo` command:
 
@@ -65,10 +67,36 @@ There is no port to open. A firewall only has to let mDNS through, as `ufw`
 does by default. Where that is not possible, `mulo peers` explains how to
 connect by hand.
 
-**With an NVIDIA GPU** you also need `nvidia-container-toolkit` 1.17.8 or newer,
-and the image made for GPUs:
+## Choose how much to lend
+
+A node lends half of the machine, unless its owner decides otherwise:
+
+    mulo share --cpus 4 --memory 8GB --hours 22-8
+
+Changes take effect at once, and `mulo share` alone shows what is lent. With
+`--hours never` only your own jobs run on your machine.
+
+What you lend comes back. When several nodes want the same machine, it is shared
+in proportion to the work they did for its owner. `mulo credits` shows the
+account with each node:
+
+    $ mulo credits
+                           did for us    used here   signed for   share
+    pc                          12300            0            0     88%
+    old-laptop                    900          410          405      8%
+    tablet                          0            0            0      4%
+
+## Lend an NVIDIA GPU
+
+You also need `nvidia-container-toolkit` 1.17.8 or newer, and the image made for
+GPUs:
 
     docker build --tag mulo/torch:cuda --file images/torch/Dockerfile.cuda images/torch
+
+For the GTX 10 series and older cards, see the note at the top of that file.
+Then start the node again, and lend the GPU:
+
+    mulo share --gpu
 
 ## Write your own job
 

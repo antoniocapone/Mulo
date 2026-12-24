@@ -3,10 +3,13 @@
 //!
 //!     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 
+use std::time::Duration;
+
 use mulo::runner::fake::Behaviour;
 use tokio::task::JoinSet;
 
 use crate::cheaters::{CHEATERS, INFERENCE, TRAINING};
+use crate::credits::earn_and_spend;
 use crate::simulation::{Job, Machine, introduce};
 
 const JOBS: usize = 20;
@@ -56,5 +59,26 @@ fn measure_how_much_work_is_repeated() {
         if [10, 100, 1000, 10_000].contains(&unit) {
             println!("| {unit} | {confirmed:.0} ({:.1}%) |", 100.0 * confirmed / f64::from(unit));
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it measures, so it cannot fail"]
+async fn measure_how_a_machine_is_shared() {
+    println!("\n| Machine | Part of the work it did before | Part of the machine it gets |");
+    println!("|---|---|---|");
+    let mut totals = [(0.0, 0.0); 3];
+    for _ in 0..5 {
+        let results = earn_and_spend(Duration::from_secs(3)).await;
+        for ((earned, spent), result) in totals.iter_mut().zip(results) {
+            *earned += result.0;
+            *spent += result.1;
+        }
+    }
+    let all_earned: f64 = totals.iter().map(|(earned, _)| earned).sum();
+    let all_spent: f64 = totals.iter().map(|(_, spent)| spent).sum();
+    for (name, (earned, spent)) in ["generous", "modest", "newcomer"].iter().zip(totals) {
+        let (before, after) = (100.0 * earned / all_earned, 100.0 * spent / all_spent);
+        println!("| {name} | {before:.0}% | {after:.0}% |");
     }
 }

@@ -20,6 +20,7 @@ use tracing::{debug, info};
 
 use crate::ledger::TrustedNode;
 use crate::node::Node;
+use crate::payment::{Receipt, SignedReceipt};
 use crate::worker;
 use discovery::Neighbours;
 use protocol::Conversation;
@@ -36,6 +37,8 @@ pub const DEFAULT_PORT: u16 = 47600;
 const PROTOCOL: &[u8] = b"mulo/0";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
+/// With each node. There is one for every unit that waits for its turn, runs, or
+/// waits to be paid.
 const MOST_CONVERSATIONS: u32 = 64;
 /// Why a connection was closed.
 const NOT_TRUSTED: VarInt = VarInt::from_u32(1);
@@ -108,6 +111,11 @@ impl Network {
 
     pub fn port(&self) -> u16 {
         self.endpoint.bound_sockets().first().map_or(0, SocketAddr::port)
+    }
+
+    /// Signs a receipt with the key that is our identity.
+    pub fn sign(&self, receipt: &Receipt) -> Result<SignedReceipt> {
+        receipt.sign(self.endpoint.secret_key())
     }
 
     /// The trusted nodes that can be reached right now.

@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow, ensure};
 use crate::job::{Limits, UnitFile, WorkUnit};
 use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
+use crate::payment::SignedReceipt;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome, printable};
 use crate::store::{Reservation, Store};
@@ -17,8 +18,11 @@ use crate::store::{Reservation, Store};
 /// How much longer than its limit a unit may seem to take, because of the time
 /// to start it and to hear from it.
 const DELAYS: Duration = Duration::from_secs(60);
+/// Far more than any machine can do, in billions of multiplications per second.
+const TOO_FAST: f64 = 1e6;
 
-/// A worker is ready to run one unit for us.
+/// A worker is ready to run one unit for us, or has done so and waits to be
+/// paid. Dropping this ends the conversation with it.
 pub struct GrantedTurn {
     pub worker: NodeId,
     pub machine: MachineInfo,
@@ -62,7 +66,8 @@ pub async fn ask_for_turn(
     conversation.say(&request).await?;
     match conversation.hear().await? {
         Message::YourTurn(machine) => {
-            ensure!(machine.speed.is_finite() && machine.speed > 0.0, "its speed makes no sense");
+            let is_possible = machine.speed > 0.0 && machine.speed < TOO_FAST;
+            ensure!(is_possible, "it says that its speed is {}", machine.speed);
             Ok(Answer::Granted(GrantedTurn { worker, machine, conversation }))
         }
         Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
@@ -74,7 +79,7 @@ impl GrantedTurn {
     /// Runs a unit on the worker and brings its results into our store.
     /// `show` receives the lines that the unit prints.
     pub async fn run(
-        mut self,
+        &mut self,
         unit: &WorkUnit,
         store: &Store,
         show: impl Fn(String),
@@ -101,6 +106,17 @@ impl GrantedTurn {
         Ok(Delivery { results, work: seconds * self.machine.speed, _kept: kept })
     }
 
+    /// Tells the worker that its results are good.
+    pub async fn pay(mut self, receipt: SignedReceipt) -> Result<()> {
+        self.conversation.say(&Message::Receipt(receipt)).await
+    }
+
+    /// Tells the worker that its results are wrong. An honest owner will want
+    /// to know that the machine has a problem.
+    pub async fn refuse_to_pay(mut self, reason: String) -> Result<()> {
+        self.conversation.say(&Message::Refuse { reason }).await
+    }
+
     async fn wait_for_the_end(&mut self, show: impl Fn(String)) -> Result<Outcome> {
         loop {
             match self.conversation.hear().await? {
@@ -121,5 +137,31 @@ fn out_of_place() -> anyhow::Error {
 impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Failure {
         Failure::Worker(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::Device;
+    use crate::round::tests::someone;
+
+    async fn answer_of_a_worker_with(speed: f64) -> Result<Answer> {
+        let (ours, mut theirs) = Conversation::within_this_node();
+        let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed };
+        let (turn, limits) = (Message::YourTurn(machine), Limits::default());
+        let (answer, said) =
+            tokio::join!(ask_for_turn(someone(1), ours, "torch", &limits), theirs.say(&turn));
+        said.unwrap();
+        answer
+    }
+
+    /// Credit is speed multiplied by time, and nonsense would spoil the ledger.
+    #[tokio::test]
+    async fn a_worker_cannot_claim_an_absurd_speed() {
+        for speed in [0.0, -5.0, f64::NAN, f64::INFINITY, 1e308] {
+            assert!(answer_of_a_worker_with(speed).await.is_err(), "{speed}");
+        }
+        assert!(answer_of_a_worker_with(50_000.0).await.is_ok());
     }
 }

@@ -1,7 +1,8 @@
-//! What this node remembers about the others: which ones its owner trusts, and
-//! how reliable their results are.
+//! What this node remembers about the others: which ones its owner trusts, how
+//! reliable they are, and how much work was done in each direction.
 //!
-//! It is a small SQLite database, `ledger.sqlite` in the node's folder.
+//! It is a small SQLite database, `ledger.sqlite` in the node's folder. Nobody
+//! else can write to it, so nobody can give itself credit.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -11,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::net::NodeId;
+use crate::payment::SignedReceipt;
 
 const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS trusted (
@@ -18,10 +20,18 @@ const TABLES: &str = "
         name    TEXT NOT NULL,
         address TEXT              -- only if the owner had to type it
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS reliability (
+    CREATE TABLE IF NOT EXISTS history (
         node      TEXT PRIMARY KEY,
-        confirmed INTEGER NOT NULL,  -- right results since the last wrong one
-        wrong     INTEGER NOT NULL   -- wrong results, ever
+        confirmed INTEGER NOT NULL,
+        wrong     INTEGER NOT NULL,
+        received  REAL NOT NULL,
+        given     REAL NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS receipts (
+        requester TEXT NOT NULL,  -- who signed it
+        credits   REAL NOT NULL,
+        text      TEXT NOT NULL,  -- exactly what was signed
+        signature BLOB NOT NULL
     ) STRICT;
 ";
 
@@ -36,6 +46,26 @@ pub struct TrustedNode {
     pub name: String,
     /// Where to find it, if it cannot be found automatically.
     pub address: Option<SocketAddr>,
+}
+
+/// What we know about a node from working with it.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct History {
+    /// How many of its results were confirmed since the last wrong one.
+    pub confirmed: u32,
+    /// How many of its results were wrong, ever.
+    pub wrong: u32,
+    /// Credits for the work that it did for us.
+    pub received: f64,
+    /// Credits for the work that we did for it, as we measured it.
+    pub given: f64,
+}
+
+impl History {
+    /// How much work we still owe this node.
+    pub fn debt(&self) -> f64 {
+        (self.received - self.given).max(0.0)
+    }
 }
 
 impl Ledger {
@@ -77,38 +107,88 @@ impl Ledger {
         Ok(nodes)
     }
 
-    /// Another machine got the same result as this node.
-    pub fn record_confirmed(&self, node: NodeId) -> Result<()> {
-        self.database().execute(
-            "INSERT INTO reliability (node, confirmed, wrong) VALUES (?, 1, 0)
-             ON CONFLICT (node) DO UPDATE SET confirmed = confirmed + 1",
-            [node.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// This node gave a wrong result, so it has to earn our confidence again.
-    pub fn record_wrong(&self, node: NodeId) -> Result<()> {
-        self.database().execute(
-            "INSERT INTO reliability (node, confirmed, wrong) VALUES (?, 0, 1)
-             ON CONFLICT (node) DO UPDATE SET confirmed = 0, wrong = wrong + 1",
-            [node.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// How many results of this node were confirmed since the last wrong one,
-    /// and how many were wrong.
-    pub fn reliability(&self, node: NodeId) -> Result<(u32, u32)> {
+    pub fn history(&self, node: NodeId) -> Result<History> {
         let known = self
             .database()
             .query_row(
-                "SELECT confirmed, wrong FROM reliability WHERE node = ?",
+                "SELECT confirmed, wrong, received, given FROM history WHERE node = ?",
                 [node.to_string()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| {
+                    Ok(History {
+                        confirmed: row.get(0)?,
+                        wrong: row.get(1)?,
+                        received: row.get(2)?,
+                        given: row.get(3)?,
+                    })
+                },
             )
             .optional()?;
-        Ok(known.unwrap_or((0, 0)))
+        Ok(known.unwrap_or_default())
+    }
+
+    /// Another machine got the same result as this node.
+    pub fn record_confirmed(&self, node: NodeId) -> Result<()> {
+        self.add(node, History { confirmed: 1, ..Default::default() })
+    }
+
+    /// This node did some work for us.
+    pub fn record_received(&self, node: NodeId, credits: f64) -> Result<()> {
+        self.add(node, History { received: credits, ..Default::default() })
+    }
+
+    /// We did some work for this node.
+    pub fn record_given(&self, node: NodeId, credits: f64) -> Result<()> {
+        self.add(node, History { given: credits, ..Default::default() })
+    }
+
+    /// This node gave a wrong result. It has to earn our confidence again, and
+    /// we no longer owe it anything: otherwise lying would pay, because most
+    /// lies are not found.
+    pub fn record_wrong(&self, node: NodeId) -> Result<()> {
+        self.add(node, History { wrong: 1, ..Default::default() })?;
+        self.database().execute(
+            "UPDATE history SET confirmed = 0, received = MIN(received, given) WHERE node = ?",
+            [node.to_string()],
+        )?;
+        Ok(())
+    }
+
+    fn add(&self, node: NodeId, more: History) -> Result<()> {
+        self.database().execute(
+            "INSERT INTO history (node, confirmed, wrong, received, given)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (node) DO UPDATE SET
+                 confirmed = confirmed + ?2,
+                 wrong = wrong + ?3,
+                 received = received + ?4,
+                 given = given + ?5",
+            params![node.to_string(), more.confirmed, more.wrong, more.received, more.given],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps the proof that we did some work for this requester.
+    pub fn keep_receipt(
+        &self,
+        requester: NodeId,
+        credits: f64,
+        receipt: &SignedReceipt,
+    ) -> Result<()> {
+        self.database().execute(
+            "INSERT INTO receipts (requester, credits, text, signature) VALUES (?, ?, ?, ?)",
+            params![requester.to_string(), credits, receipt.text, receipt.signature.to_bytes()],
+        )?;
+        Ok(())
+    }
+
+    /// How much work this requester has signed for.
+    pub fn signed_for_by(&self, requester: NodeId) -> Result<f64> {
+        let credits = self.database().query_row(
+            "SELECT TOTAL(credits) FROM receipts WHERE requester = ?",
+            [requester.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(credits)
     }
 
     fn database(&self) -> MutexGuard<'_, Connection> {
@@ -119,18 +199,38 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::round::tests::someone;
+
+    fn empty_ledger() -> Ledger {
+        Ledger::open(Path::new(":memory:")).unwrap()
+    }
 
     #[test]
-    fn a_wrong_result_cancels_the_right_ones() {
-        let folder = tempfile::tempdir().unwrap();
-        let ledger = Ledger::open(&folder.path().join("ledger.sqlite")).unwrap();
-        let node = iroh::SecretKey::generate().public();
-        assert_eq!(ledger.reliability(node).unwrap(), (0, 0));
+    fn what_we_owe_is_what_we_received_minus_what_we_gave() {
+        let (ledger, node) = (empty_ledger(), someone(1));
+        assert_eq!(ledger.history(node).unwrap(), History::default());
+        ledger.record_received(node, 100.0).unwrap();
+        ledger.record_received(node, 50.0).unwrap();
+        ledger.record_given(node, 30.0).unwrap();
+        assert_eq!(ledger.history(node).unwrap().debt(), 120.0);
+
+        ledger.record_given(node, 500.0).unwrap();
+        assert_eq!(ledger.history(node).unwrap().debt(), 0.0);
+        assert_eq!(ledger.history(someone(2)).unwrap().debt(), 0.0);
+    }
+
+    #[test]
+    fn a_wrong_result_costs_all_credit_and_all_confidence() {
+        let (ledger, node) = (empty_ledger(), someone(1));
         ledger.record_confirmed(node).unwrap();
-        ledger.record_confirmed(node).unwrap();
-        assert_eq!(ledger.reliability(node).unwrap(), (2, 0));
+        ledger.record_received(node, 100.0).unwrap();
+        ledger.record_given(node, 30.0).unwrap();
         ledger.record_wrong(node).unwrap();
-        assert_eq!(ledger.reliability(node).unwrap(), (0, 1));
+        let history = ledger.history(node).unwrap();
+        assert_eq!((history.confirmed, history.wrong, history.debt()), (0, 1, 0.0));
+
+        ledger.record_received(node, 10.0).unwrap();
+        assert_eq!(ledger.history(node).unwrap().debt(), 10.0, "it can start again");
     }
 
     #[test]
@@ -138,7 +238,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("ledger.sqlite");
         let node = TrustedNode {
-            id: iroh::SecretKey::generate().public(),
+            id: someone(1),
             name: "pc".into(),
             address: Some("192.168.0.2:47600".parse().unwrap()),
         };

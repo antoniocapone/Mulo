@@ -1,67 +1,52 @@
 //! Runs the units of a job on the machines that are available.
 //!
-//! The scheduler asks the workers for turns, hands out the units of a round,
-//! and makes sure that what comes back is right. If it is dropped, everything
-//! it started stops, on every machine.
+//! The scheduler hands out the units of a round to the workers that are ready,
+//! makes sure that what comes back is right, and pays for it. If it is dropped,
+//! everything it started stops, on every machine.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
-use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until};
 
 use crate::audit::{self, Audit, Opinion, Verdict};
 use crate::job::{Manifest, Work, WorkUnit};
 use crate::net::NodeId;
 use crate::node::Node;
+use crate::payment::{Price, Receipt};
 use crate::progress::Progress;
-use crate::requester::{self, Answer, Delivery, Failure, GrantedTurn};
+use crate::quantity::count;
+use crate::requester::{Delivery, Failure, GrantedTurn};
 use crate::round::Round;
 use crate::runner::MachineInfo;
+use crate::team::Team;
 use crate::verify;
 
 /// Machines that are free answer in this time. At the start of a round we wait
 /// for all of them, so that the fastest go first.
 const TIME_TO_ANSWER: Duration = Duration::from_millis(300);
-/// A worker that fails this many times in a row gets no more units of the job.
-const MOST_FAILURES: u32 = 2;
+/// If nothing happens for this long, we say what we are waiting for.
+const TIME_TO_EXPLAIN: Duration = Duration::from_secs(5);
 
 pub struct Scheduler {
     node: Arc<Node>,
     manifest: Manifest,
     progress: Progress,
-    workers: HashMap<NodeId, WorkerStatus>,
-    /// Those that gave a wrong result. They get nothing more from this job.
-    liars: HashSet<NodeId>,
+    team: Team,
+    /// Workers that are ready for a unit.
+    granted: Vec<GrantedTurn>,
     /// Whether repeating units helps to find who is wrong. It does not if the
     /// job gives a different result every time.
     repeating_helps: bool,
+    /// What the units of this job are worth.
+    price: Price,
     /// What the other machines did for this job.
     helpers: BTreeMap<NodeId, Help>,
-
-    /// The answers that we are waiting for, after asking for a turn.
-    answers: JoinSet<(NodeId, Result<Answer>)>,
-    /// Workers that are ready for a unit.
-    granted: Vec<GrantedTurn>,
-    /// Reports when nodes arrive or leave.
-    changes: watch::Receiver<()>,
-    /// Nobody can run this job, and we have already said so.
-    is_stuck: bool,
-}
-
-#[derive(Default)]
-struct WorkerStatus {
-    /// We are waiting for this worker to give us a turn.
-    asked: bool,
-    /// Known once it has given us the first turn.
-    machine: Option<MachineInfo>,
-    /// How many times in a row it has failed.
-    failures: u32,
-    /// It gets no more units of this job, unless it leaves and comes back.
-    excluded: bool,
+    /// Nothing is happening, and we have already said why.
+    has_explained: bool,
 }
 
 #[derive(Default)]
@@ -69,6 +54,7 @@ struct Help {
     units: u32,
     /// How many of them another machine repeated, with the same result.
     confirmed: u32,
+    credits: f64,
 }
 
 /// The round that is under way. Dropping it stops the units still running.
@@ -76,31 +62,37 @@ struct CurrentRound {
     round: Round,
     audit: Audit,
     runs: JoinSet<Result<EndOfRun>>,
+    unpaid: Vec<Unpaid>,
     started: Instant,
     /// When the last unit ended.
     last_end: Instant,
 }
 
 struct EndOfRun {
-    worker: NodeId,
+    turn: GrantedTurn,
     unit: WorkUnit,
     result: Result<Delivery, Failure>,
+}
+
+/// A worker whose results are good, as far as we know.
+struct Unpaid {
+    turn: GrantedTurn,
+    unit: WorkUnit,
+    work: f64,
 }
 
 impl Scheduler {
     pub fn new(node: Arc<Node>, manifest: Manifest, progress: Progress) -> Scheduler {
         Scheduler {
+            team: Team::new(node.clone(), &manifest, progress.clone()),
+            node,
             manifest,
             progress,
-            workers: HashMap::new(),
-            liars: HashSet::new(),
-            repeating_helps: true,
-            helpers: BTreeMap::new(),
-            answers: JoinSet::new(),
             granted: Vec::new(),
-            changes: node.network.changes(),
-            is_stuck: false,
-            node,
+            repeating_helps: true,
+            price: Price::default(),
+            helpers: BTreeMap::new(),
+            has_explained: false,
         }
     }
 
@@ -110,14 +102,16 @@ impl Scheduler {
             round: Round::new(units),
             audit: Audit::new(self.node.id, self.manifest.verify.tolerance.is_some()),
             runs: JoinSet::new(),
+            unpaid: Vec::new(),
             started: Instant::now(),
             last_end: Instant::now(),
         };
         while !self.is_finished(&current) {
-            self.ask_for_turns(&current);
-            self.say_if_stuck(&current);
+            self.team.ask_for_turns(|worker, machine| current.has_work_for(worker, machine));
+            self.explain_the_wait(&current);
             self.wait_for_something(&mut current).await?;
             self.hand_out_units(&mut current);
+            self.pay_for_settled_units(&mut current).await?;
         }
 
         for (unit, opinions) in current.audit.disputes() {
@@ -126,111 +120,70 @@ impl Scheduler {
                 .tell(format!("{label}: {names} disagree, and nobody can say who is right"));
             self.repeating_helps = false;
         }
+        self.pay(current.unpaid).await?;
         Ok(current.round.into_deliveries())
     }
 
     /// Whether every unit has a result, and nobody is giving a second opinion
     /// or could start right now.
     fn is_finished(&self, current: &CurrentRound) -> bool {
-        let is_free = |(worker, status): (&NodeId, &WorkerStatus)| {
-            self.is_welcome(*worker) && current.audit.has_work_for(*worker, status.machine.as_ref())
-        };
         let is_too_late = Instant::now() >= current.last_end + TIME_TO_ANSWER;
+        let can_repeat = |worker, machine: Option<&_>| current.audit.has_work_for(worker, machine);
         current.round.is_over()
             && !current.audit.is_under_way()
-            && (is_too_late || !self.workers.iter().any(is_free))
+            && (is_too_late || !self.team.can_anyone_help(can_repeat))
     }
 
-    fn is_welcome(&self, worker: NodeId) -> bool {
-        let is_excluded = self.workers.get(&worker).is_some_and(|status| status.excluded);
-        !is_excluded && !self.liars.contains(&worker)
-    }
-
-    /// Asks every worker that could help, one turn at a time.
-    fn ask_for_turns(&mut self, current: &CurrentRound) {
-        let present = self.node.workers();
-        // Whoever leaves and comes back later starts afresh.
-        self.workers.retain(|worker, status| status.asked || present.contains(worker));
-        for worker in present {
-            let is_welcome = self.is_welcome(worker);
-            let status = self.workers.entry(worker).or_default();
-            let machine = status.machine.as_ref();
-            // Until a worker says how fast it is, assume the best.
-            let speed = machine.map_or(f64::INFINITY, |machine| machine.speed);
-            let is_useful =
-                current.round.has_work_for(speed) || current.audit.has_work_for(worker, machine);
-            if status.asked || !is_welcome || !is_useful {
-                continue;
-            }
-            status.asked = true;
-            let node = self.node.clone();
-            let (image, limits) = (self.manifest.job.image.clone(), self.manifest.limits.clone());
-            self.answers.spawn(async move {
-                let answer = match node.talk_to(worker).await {
-                    Ok(talk) => requester::ask_for_turn(worker, talk, &image, &limits).await,
-                    Err(error) => Err(error),
-                };
-                (worker, answer)
-            });
+    /// Says why nothing is happening, once every time it stops.
+    fn explain_the_wait(&mut self, current: &CurrentRound) {
+        if self.has_explained || !self.is_idle(current) {
+            return;
         }
-    }
-
-    /// A job that nobody can run waits for another node to arrive, as a
-    /// download in eMule waits for someone who has the file.
-    fn say_if_stuck(&mut self, current: &CurrentRound) {
-        let is_anything_going_on =
-            !self.answers.is_empty() || !self.granted.is_empty() || !current.runs.is_empty();
-        let is_stuck = !is_anything_going_on && !current.round.is_over();
-        if is_stuck && !self.is_stuck {
+        let asked = self.team.names_of_those_asked().join(" and ");
+        if asked.is_empty() {
+            // As a download in eMule waits for someone who has the file.
             self.progress.tell("waiting for a node that can run this job".into());
+        } else if Instant::now() >= current.last_end + TIME_TO_EXPLAIN {
+            self.progress.tell(format!("waiting for our turn on {asked}"));
+        } else {
+            return;
         }
-        self.is_stuck = is_stuck;
+        self.has_explained = true;
     }
 
-    /// Waits for an answer, a result, a change among the nodes, or for the
-    /// time to go on.
+    fn is_idle(&self, current: &CurrentRound) -> bool {
+        self.granted.is_empty() && current.runs.is_empty() && !current.round.is_over()
+    }
+
+    /// Waits for a turn, for the end of a unit, or for the time to go on.
     async fn wait_for_something(&mut self, current: &mut CurrentRound) -> Result<()> {
         let is_holding_turns = !self.granted.is_empty();
         let may_be_finished = current.round.is_over() && !current.audit.is_under_way();
+        let must_explain = !self.has_explained && self.is_idle(current);
         tokio::select! {
-            Some(answer) = self.answers.join_next() => {
-                let (worker, answer) = answer?;
-                self.handle_answer(worker, answer);
-            }
+            turn = self.team.wait_for_turn() => self.granted.extend(turn?),
             Some(end) = current.runs.join_next() => {
                 current.last_end = Instant::now();
                 self.handle_end(end??, current).await?;
             }
-            Ok(()) = self.changes.changed() => {}
-            () = tokio::time::sleep_until(current.started + TIME_TO_ANSWER), if is_holding_turns => {}
-            () = tokio::time::sleep_until(current.last_end + TIME_TO_ANSWER), if may_be_finished => {}
+            () = sleep_until(current.started + TIME_TO_ANSWER), if is_holding_turns => {}
+            () = sleep_until(current.last_end + TIME_TO_ANSWER), if may_be_finished => {}
+            () = sleep_until(current.last_end + TIME_TO_EXPLAIN), if must_explain => {}
         }
         Ok(())
-    }
-
-    fn handle_answer(&mut self, worker: NodeId, answer: Result<Answer>) {
-        let status = self.workers.entry(worker).or_default();
-        status.asked = false;
-        match answer {
-            Ok(Answer::Granted(turn)) => {
-                status.machine = Some(turn.machine.clone());
-                self.granted.push(turn);
-            }
-            Ok(Answer::Refused(reason)) => self.exclude(worker, &reason),
-            Err(error) => self.count_failure(worker, &error),
-        }
     }
 
     /// Gives a unit to each worker that is ready, the fastest first. Turns
     /// that are not needed are dropped, which frees the worker.
     fn hand_out_units(&mut self, current: &mut CurrentRound) {
         let is_early = Instant::now() < current.started + TIME_TO_ANSWER;
-        if is_early && !self.answers.is_empty() {
+        if is_early && self.team.is_waiting_for_answers() {
             return;
         }
         let mut turns = std::mem::take(&mut self.granted);
+        turns.retain(|turn| self.team.is_welcome(turn.worker));
         turns.sort_by(|a, b| b.machine.speed.total_cmp(&a.machine.speed));
-        for turn in turns.into_iter().filter(|turn| self.is_welcome(turn.worker)) {
+        for turn in turns {
             // Second opinions come first: the sooner a liar is found, the less
             // there is to do again.
             if let Some(unit) = current.audit.hand_out(turn.worker, &turn.machine) {
@@ -246,12 +199,13 @@ impl Scheduler {
     /// Decides whether someone else will repeat the unit that this worker is
     /// about to run. The worker never gets to know.
     fn should_be_repeated(&self, worker: NodeId) -> bool {
-        let (confirmed, _) = self.node.ledger.reliability(worker).unwrap_or_default();
+        let confirmed = self.node.ledger.history(worker).unwrap_or_default().confirmed;
         let chance = verify::chance_of_repeating(confirmed, self.manifest.verify.replicate);
         worker != self.node.id && self.repeating_helps && rand::random::<f64>() < chance
     }
 
-    fn start(&self, unit: WorkUnit, turn: GrantedTurn, what: &str, current: &mut CurrentRound) {
+    fn start(&mut self, unit: WorkUnit, turn: GrantedTurn, what: &str, current: &mut CurrentRound) {
+        self.has_explained = false;
         let label = format!("{} on {}", self.describe(&unit), self.node.name_of(turn.worker));
         self.progress.tell(format!("{label}: {what} ({})", turn.machine.device.name()));
 
@@ -262,31 +216,52 @@ impl Scheduler {
     }
 
     async fn handle_end(&mut self, end: EndOfRun, current: &mut CurrentRound) -> Result<()> {
-        let EndOfRun { worker, unit, result } = end;
-        let (label, name) = (self.describe(&unit), self.node.name_of(worker));
-        match result {
+        let EndOfRun { turn, unit, result } = end;
+        let worker = turn.worker;
+        if self.team.is_liar(worker) {
             // Its units already belong to others.
-            _ if self.liars.contains(&worker) => return Ok(()),
-            Ok(delivery) => {
-                self.workers.entry(worker).or_default().failures = 0;
-                if worker != self.node.id {
-                    self.helpers.entry(worker).or_default().units += 1;
-                }
-                let opinion = Opinion { worker, delivery };
-                current.round.finished(unit.unit, opinion.clone());
-                if let Some(opinions) = current.audit.hear(unit.unit, opinion) {
-                    self.compare(&unit, opinions, current).await?;
-                }
-                return Ok(());
-            }
-            Err(Failure::Unit(reason)) => {
+            return Ok(());
+        }
+        let delivery = match result {
+            Ok(delivery) => delivery,
+            Err(failure) => return self.handle_failure(turn, &unit, failure, current).await,
+        };
+        self.team.count_success(worker);
+        if worker == self.node.id {
+            self.price.learn(delivery.work, true);
+        } else {
+            self.helpers.entry(worker).or_default().units += 1;
+            current.unpaid.push(Unpaid { turn, unit: unit.clone(), work: delivery.work });
+        }
+        let opinion = Opinion { worker, delivery };
+        current.round.finished(unit.unit, opinion.clone());
+        if let Some(opinions) = current.audit.hear(unit.unit, opinion) {
+            self.compare(&unit, opinions, current).await?;
+        }
+        Ok(())
+    }
+
+    /// Gives the unit to someone else, unless it fails everywhere.
+    async fn handle_failure(
+        &mut self,
+        turn: GrantedTurn,
+        unit: &WorkUnit,
+        failure: Failure,
+        current: &mut CurrentRound,
+    ) -> Result<()> {
+        let worker = turn.worker;
+        let (label, name) = (self.describe(unit), self.node.name_of(worker));
+        match failure {
+            Failure::Unit(reason) => {
                 let try_again = current.round.deserves_another_attempt(unit.unit, worker);
                 ensure!(try_again, "{label} failed again, on {name}: {reason}");
                 self.progress.tell(format!("{label} failed on {name}, trying again: {reason}"));
             }
-            Err(Failure::Worker(error)) => {
+            Failure::Worker(error) => {
                 self.progress.tell(format!("{name} failed to do {label}: {error:#}"));
-                self.count_failure(worker, &error);
+                self.team.count_failure(worker, &error);
+                // It may be gone, and then there is nobody to tell.
+                let _ = turn.refuse_to_pay(format!("{error:#}")).await;
             }
         }
         current.round.put_back(unit.unit, worker);
@@ -315,7 +290,7 @@ impl Scheduler {
                     self.helpers.entry(*worker).or_default().confirmed += 1;
                 }
                 for liar in wrong.into_iter().filter(|worker| *worker != us) {
-                    self.expose(liar, &label, current)?;
+                    self.expose(liar, &label, current).await?;
                 }
             }
             Verdict::Disputed => {
@@ -342,8 +317,13 @@ impl Scheduler {
     }
 
     /// A worker gave a wrong result, so nothing else it did can be believed.
-    fn expose(&mut self, liar: NodeId, label: &str, current: &mut CurrentRound) -> Result<()> {
-        self.liars.insert(liar);
+    async fn expose(
+        &mut self,
+        liar: NodeId,
+        label: &str,
+        current: &mut CurrentRound,
+    ) -> Result<()> {
+        self.team.exclude_liar(liar);
         self.helpers.remove(&liar);
         self.node.ledger.record_wrong(liar)?;
         current.audit.forget(liar);
@@ -356,31 +336,42 @@ impl Scheduler {
              more from this job{again}",
             self.node.name_of(liar)
         ));
+        let theirs = current.unpaid.extract_if(.., |unpaid| unpaid.turn.worker == liar);
+        for Unpaid { turn, .. } in theirs.collect::<Vec<_>>() {
+            let reason = "other machines got a different result, so this one may be faulty";
+            let _ = turn.refuse_to_pay(reason.into()).await;
+        }
         Ok(())
     }
 
-    fn count_failure(&mut self, worker: NodeId, error: &anyhow::Error) {
-        let status = self.workers.entry(worker).or_default();
-        status.failures += 1;
-        if status.failures >= MOST_FAILURES {
-            self.exclude(worker, &format!("it failed {MOST_FAILURES} times in a row: {error:#}"));
-        }
+    /// Pays for the results that nobody is going to question any more.
+    async fn pay_for_settled_units(&mut self, current: &mut CurrentRound) -> Result<()> {
+        let is_settled = |unpaid: &mut Unpaid| !current.audit.is_watching(unpaid.unit.unit);
+        let settled = current.unpaid.extract_if(.., is_settled).collect();
+        self.pay(settled).await
     }
 
-    fn exclude(&mut self, worker: NodeId, reason: &str) {
-        let status = self.workers.entry(worker).or_default();
-        if !status.excluded {
-            status.excluded = true;
-            self.progress.tell(format!("not using {}: {reason}", self.node.name_of(worker)));
+    async fn pay(&mut self, workers: Vec<Unpaid>) -> Result<()> {
+        workers.iter().for_each(|unpaid| self.price.learn(unpaid.work, false));
+        let credits = self.price.now();
+        for Unpaid { turn, unit, .. } in workers {
+            self.node.ledger.record_received(turn.worker, credits)?;
+            self.helpers.entry(turn.worker).or_default().credits += credits;
+            let receipt = Receipt::new(self.node.id, turn.worker, &unit, credits);
+            // What we owe is in our ledger, even if the worker is gone.
+            let _ = turn.pay(self.node.network.sign(&receipt)?).await;
         }
+        Ok(())
     }
 
     /// Says what the other machines did for this job.
     pub fn tell_who_helped(&self) {
-        for (worker, Help { units, confirmed }) in &self.helpers {
-            let name = self.node.name_of(*worker);
-            self.progress
-                .tell(format!("{name}: {units} units, {confirmed} confirmed by another machine"));
+        for (worker, Help { units, confirmed, credits }) in &self.helpers {
+            let (name, units) = (self.node.name_of(*worker), count(*units, "unit"));
+            self.progress.tell(format!(
+                "{name}: {units}, {confirmed} confirmed by another machine, for {credits:.0} \
+                 credits"
+            ));
         }
     }
 
@@ -397,17 +388,24 @@ impl Scheduler {
     }
 }
 
+impl CurrentRound {
+    fn has_work_for(&self, worker: NodeId, machine: Option<&MachineInfo>) -> bool {
+        // Until a worker says how fast it is, assume the best.
+        let speed = machine.map_or(f64::INFINITY, |machine| machine.speed);
+        self.round.has_work_for(speed) || self.audit.has_work_for(worker, machine)
+    }
+}
+
 /// Runs a unit on a worker. If the job has a check of its own, it must accept
 /// the result, unless we made it ourselves.
 async fn run_and_check(
     node: Arc<Node>,
-    turn: GrantedTurn,
+    mut turn: GrantedTurn,
     unit: WorkUnit,
     check: Option<Vec<String>>,
     show: impl Fn(String),
 ) -> Result<EndOfRun> {
-    let worker = turn.worker;
-    let check = check.filter(|_| worker != node.id);
+    let check = check.filter(|_| turn.worker != node.id);
     let mut result = turn.run(&unit, &node.store, show).await;
     if let Ok(delivery) = &result {
         if delivery.results.is_empty() {
@@ -418,5 +416,5 @@ async fn run_and_check(
             result = Err(Failure::Worker(anyhow!("the job's check refuses it: {fault}")));
         }
     }
-    Ok(EndOfRun { worker, unit, result })
+    Ok(EndOfRun { turn, unit, result })
 }

@@ -9,7 +9,7 @@ use std::io::Read;
 use anyhow::{Context, Result, ensure};
 use tar::{Archive, EntryType};
 
-use crate::job::UnitFile;
+use crate::job::{UnitFile, total_size};
 use crate::quantity::Size;
 use crate::store::Store;
 
@@ -24,8 +24,7 @@ pub fn check(files: &[UnitFile], limit: Size) -> Result<()> {
     for file in files {
         check_name(file)?;
     }
-    let total: u128 = files.iter().map(|file| u128::from(file.size)).sum();
-    ensure!(total <= u128::from(limit.0), "the results take more than {limit}");
+    ensure!(total_size(files) <= limit.0, "the results take more than {limit}");
     Ok(())
 }
 

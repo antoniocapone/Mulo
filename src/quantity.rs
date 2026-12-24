@@ -1,16 +1,24 @@
-//! Sizes such as `4GB` and times such as `15m`, written the way people do.
+//! Counts such as `1 unit`, sizes such as `4GB`, times such as `15m` and hours
+//! of the day such as `22-8`, written the way people do.
 
 use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 const SIZE_UNITS: [(&str, u64); 5] =
     [("TB", 1 << 40), ("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10), ("B", 1)];
 
 const TIME_UNITS: [(&str, u64); 3] = [("h", 3600), ("m", 60), ("s", 1)];
+
+/// Writes `1 unit`, but `3 units`.
+pub fn count(number: impl Into<u64>, thing: &str) -> String {
+    let number = number.into();
+    let ending = if number == 1 { "" } else { "s" };
+    format!("{number} {thing}{ending}")
+}
 
 /// A number of bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -21,6 +29,20 @@ pub struct Size(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TimeSpan(pub u64);
+
+/// When something may happen: `always`, `never`, or in a part of every day such
+/// as `22-8`, which goes from 22:00 to 8:00 of the next day.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Hours {
+    #[default]
+    Always,
+    Never,
+    Between {
+        from: u32,
+        to: u32,
+    },
+}
 
 impl Size {
     pub const fn gigabytes(count: u64) -> Size {
@@ -35,6 +57,18 @@ impl TimeSpan {
 
     pub fn as_duration(self) -> Duration {
         Duration::from_secs(self.0)
+    }
+}
+
+impl Hours {
+    /// Whether the hour that starts at this time is one of these.
+    pub fn include(self, hour: u32) -> bool {
+        match self {
+            Hours::Always => true,
+            Hours::Never => false,
+            Hours::Between { from, to } if from < to => (from..to).contains(&hour),
+            Hours::Between { from, to } => hour >= from || hour < to,
+        }
     }
 }
 
@@ -61,6 +95,24 @@ impl FromStr for TimeSpan {
     }
 }
 
+impl FromStr for Hours {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Hours> {
+        let advice = || format!("\"{text}\" is not clear: write always, never, or hours like 22-8");
+        match text.trim() {
+            "always" => return Ok(Hours::Always),
+            "never" => return Ok(Hours::Never),
+            _ => {}
+        }
+        let (from, to) = text.split_once('-').with_context(advice)?;
+        let from = from.trim().parse().with_context(advice)?;
+        let to = to.trim().parse().with_context(advice)?;
+        ensure!(from < 24 && to <= 24 && from != to, advice());
+        Ok(Hours::Between { from, to })
+    }
+}
+
 fn parse(text: &str, units: &[(&str, u64)]) -> Result<u64> {
     for (name, value) in units {
         if let Some(number) = text.strip_suffix(name) {
@@ -80,6 +132,16 @@ impl fmt::Display for Size {
 impl fmt::Display for TimeSpan {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write_exactly(self.0, &TIME_UNITS, formatter)
+    }
+}
+
+impl fmt::Display for Hours {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Hours::Always => write!(formatter, "always"),
+            Hours::Never => write!(formatter, "never"),
+            Hours::Between { from, to } => write!(formatter, "{from}-{to}"),
+        }
     }
 }
 
@@ -108,6 +170,13 @@ impl TryFrom<String> for TimeSpan {
     }
 }
 
+impl TryFrom<String> for Hours {
+    type Error = anyhow::Error;
+    fn try_from(text: String) -> Result<Hours> {
+        text.parse()
+    }
+}
+
 impl From<Size> for String {
     fn from(size: Size) -> String {
         size.to_string()
@@ -120,9 +189,23 @@ impl From<TimeSpan> for String {
     }
 }
 
+impl From<Hours> for String {
+    fn from(hours: Hours) -> String {
+        hours.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_thing_is_singular() {
+        assert_eq!(
+            [0_u32, 1, 2].map(|number| count(number, "unit")),
+            ["0 units", "1 unit", "2 units"]
+        );
+    }
 
     #[test]
     fn sizes_are_read_with_or_without_the_final_b() {
@@ -140,6 +223,9 @@ mod tests {
             let time = TimeSpan(seconds);
             assert_eq!(time.to_string().parse::<TimeSpan>().unwrap(), time);
         }
+        for hours in ["always", "never", "22-8"] {
+            assert_eq!(hours.parse::<Hours>().unwrap().to_string(), hours);
+        }
     }
 
     #[test]
@@ -148,5 +234,20 @@ mod tests {
         assert!(error.contains("write it like"), "{error}");
         assert!("15".parse::<TimeSpan>().is_err());
         assert!("99999999999TB".parse::<Size>().is_err());
+    }
+
+    #[test]
+    fn hours_may_go_past_midnight() {
+        let included = |text: &str| -> Vec<u32> {
+            let hours: Hours = text.parse().unwrap();
+            (0..24).filter(|hour| hours.include(*hour)).collect()
+        };
+        assert_eq!(included("22-3"), [0, 1, 2, 22, 23]);
+        assert_eq!(included("9-12"), [9, 10, 11]);
+        assert_eq!(included("22-0"), [22, 23]);
+        assert_eq!((included("always").len(), included("never").len()), (24, 0));
+        for wrong in ["22", "8-8", "20-25", "24-8", "-1-5", "now"] {
+            assert!(wrong.parse::<Hours>().is_err(), "{wrong}");
+        }
     }
 }

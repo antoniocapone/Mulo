@@ -103,7 +103,8 @@ impl DockerRunner {
         for (name, image) in &settings.images {
             // The image made for GPUs works without one too.
             runner.approve(name, Device::Cpu, &[&image.cpu, &image.cuda], machine).await;
-            if settings.gpu {
+            // Even if the GPU is not lent now, its owner may lend it later.
+            if machine.gpu.is_ok() {
                 runner.approve(name, Device::Cuda, &[&image.cuda], machine).await;
             }
         }

@@ -1,0 +1,206 @@
+//! Earning credit by working for others, and spending it.
+
+use std::time::Duration;
+
+use mulo::job::{Limits, WorkUnit};
+use mulo::net::protocol::Conversation;
+use mulo::payment::Receipt;
+use mulo::requester::{self, Answer};
+use mulo::runner::fake::Behaviour;
+use mulo::settings::Changes;
+use mulo::worker;
+
+use crate::cheaters::TRAINING;
+use crate::simulation::{Job, Machine, SimulatedNode, introduce};
+
+/// Work for everybody: any machine can run its units.
+const SMALL: Job = Job {
+    run: r#"["train", "240"]"#,
+    work: "kind = \"map\"\nunits = 60",
+    limits: "cpus = 1",
+    verify: "",
+};
+
+/// Its units need a machine with 4 CPUs, and there are more than anybody can
+/// run in a few seconds.
+const LARGE: Job = Job {
+    run: r#"["train", "20"]"#,
+    work: "kind = \"map\"\nunits = 1000",
+    limits: "cpus = 4",
+    verify: "",
+};
+
+/// Lets one machine work three times as much as another for a large one that
+/// they all want to use. Then it lets both of them and a newcomer use it for
+/// some time. Returns how many credits each of the three earned and spent.
+pub async fn earn_and_spend(time: Duration) -> [(f64, f64); 3] {
+    let wanted = Machine::named("wanted").start().await;
+    let small = |name, speed| Machine { cpus: 1, speed, ..Machine::named(name) }.start();
+    let others = [
+        small("generous", 6000.0).await,
+        small("modest", 2000.0).await,
+        small("new", 2000.0).await,
+    ];
+
+    introduce(&wanted, &others[0]).await;
+    introduce(&wanted, &others[1]).await;
+    wanted.submit(SMALL).await.unwrap();
+
+    introduce(&wanted, &others[2]).await;
+    let use_it = |node| tokio::time::timeout(time, SimulatedNode::submit(node, LARGE));
+    let _ = tokio::join!(use_it(&others[0]), use_it(&others[1]), use_it(&others[2]));
+    // The last units end when the machine notices that nobody wants them.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    others.each_ref().map(|other| {
+        let history = wanted.history_with(other);
+        (history.received, history.given)
+    })
+}
+
+#[tokio::test]
+async fn whoever_works_three_times_as_much_gets_three_times_as_much() {
+    let [generous, modest, new] = earn_and_spend(Duration::from_secs(1)).await;
+    let ((earned, spent), (less, spent_less)) = (generous, modest);
+    let (contribution, reward) = (earned / less, spent / spent_less);
+    assert!((2.0..4.5).contains(&contribution), "it worked {contribution} times as much");
+    assert!((0.6..1.4).contains(&(reward / contribution)), "but got {reward} times as much");
+    assert!(new.0 == 0.0 && new.1 > 0.0, "the newcomer got nothing");
+}
+
+#[tokio::test]
+async fn both_sides_agree_on_what_was_earned() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    let job = laptop.submit(SMALL).await.unwrap();
+    let earned = laptop.history_with(&pc).received;
+    assert!(earned > 0.0 && earned % 240.0 == 0.0, "a unit takes 240 steps: {earned}");
+    assert!(job.has_shown(&format!("for {earned:.0} credits")), "{:?}", job.lines);
+
+    // The last receipts may still be on their way.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(pc.node.ledger.signed_for_by(laptop.node.id).unwrap(), earned);
+    let measured = pc.history_with(&laptop).given;
+    assert!((0.9..2.0).contains(&(measured / earned)), "{measured} instead of {earned}");
+}
+
+#[tokio::test]
+async fn exaggerating_does_not_pay() {
+    let laptop = Machine::named("laptop").start().await;
+    let behaviour = Behaviour::ExaggeratesItsSpeed;
+    let boaster = Machine { behaviour, ..Machine::named("boaster") }.start().await;
+    introduce(&laptop, &boaster).await;
+
+    let job = laptop.submit(SMALL).await.unwrap();
+    let units = job.units_started_on("boaster") + job.times_shown("on boaster: repeating");
+    let earned = laptop.history_with(&boaster).received;
+    assert!(earned <= 240.0 * units as f64, "{earned} for {units} units");
+}
+
+#[tokio::test]
+async fn a_cheater_loses_the_credit_it_had() {
+    let laptop = Machine::named("laptop").start().await;
+    let behaviour = Behaviour::DoesHalfTheWork;
+    let cheater = Machine { behaviour, ..Machine::named("cheater") }.start().await;
+    introduce(&laptop, &cheater).await;
+    laptop.node.ledger.record_received(cheater.node.id, 10_000.0).unwrap();
+
+    // Its rounds are so small that every unit of the cheater is checked.
+    let job = laptop.submit(TRAINING).await.unwrap();
+    assert!(job.has_shown("cheater gave a wrong result"));
+    assert_eq!(laptop.history_with(&cheater).debt(), 0.0);
+    assert_eq!(cheater.node.ledger.signed_for_by(laptop.node.id).unwrap(), 0.0);
+}
+
+#[tokio::test]
+async fn work_is_paid_even_if_the_job_is_cancelled() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    let endless = Job { work: "kind = \"map\"\nunits = 1000", ..SMALL };
+    let patience = Duration::from_secs(1);
+    assert!(tokio::time::timeout(patience, laptop.submit(endless)).await.is_err());
+    assert!(laptop.history_with(&pc).received > 0.0);
+}
+
+#[tokio::test]
+async fn an_owner_can_stop_lending_and_still_run_its_own_jobs() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    let never = Changes { hours: Some("never".parse().unwrap()), ..Default::default() };
+    pc.node.share(&never).unwrap();
+    let job = laptop.submit(SMALL).await.unwrap();
+    assert!(job.has_shown("not using pc: its owner is not lending it at the moment"));
+    assert_eq!(job.units_started_on("pc"), 0);
+    assert!(pc.submit(SMALL).await.unwrap().units_started_on("pc") > 0);
+}
+
+/// This is what happens to the only machine with a GPU.
+#[tokio::test]
+async fn a_machine_that_nobody_can_check_is_paid_at_the_end_of_the_round() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { kind: "pc", ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    let job = laptop.submit(TRAINING).await.unwrap();
+    let units = job.units_started_on("pc");
+    assert!(units > 0, "{:?}", job.lines);
+    assert_eq!(laptop.history_with(&pc).received, 40.0 * units as f64);
+}
+
+/// If all its units waited to be paid until the end, there would soon be no
+/// room for other conversations.
+#[tokio::test]
+async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { kind: "pc", speed: 40_000.0, ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    let work = "kind = \"map\"\nunits = 300";
+    let many = Job { run: r#"["infer", "100"]"#, work, limits: "", verify: "" };
+    let job = laptop.submit(many).await.unwrap();
+    let units = job.units_started_on("pc");
+    assert!(units > 200, "the pc only did {units} units of 300");
+}
+
+#[tokio::test]
+async fn a_receipt_is_kept_only_if_it_is_genuine_and_about_the_unit() {
+    let pc = Machine::named("pc").start().await;
+    let (key, someone_else) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
+    let unit = WorkUnit {
+        job: "job".into(),
+        unit: 0,
+        units: 2,
+        round: 0,
+        seed: 0,
+        image: "fake".into(),
+        run: vec!["infer".into()],
+        limits: Limits::default(),
+        files: [].into(),
+    };
+    let receipt_for = |unit| Receipt::new(key.public(), pc.node.id, unit, 100.0);
+    let another = WorkUnit { unit: 1, ..unit.clone() };
+    let receipts = [
+        (receipt_for(&unit).sign(&key), 100.0),
+        (receipt_for(&another).sign(&key), 0.0),
+        (receipt_for(&unit).sign(&someone_else), 0.0),
+    ];
+
+    for (receipt, expected) in receipts {
+        let before = pc.node.ledger.signed_for_by(key.public()).unwrap();
+        let (ours, theirs) = Conversation::within_this_node();
+        let using = async {
+            let turn = requester::ask_for_turn(pc.node.id, ours, &unit.image, &unit.limits).await;
+            let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused") };
+            turn.run(&unit, &pc.node.store, |_| {}).await.unwrap();
+            turn.pay(receipt.unwrap()).await.unwrap();
+        };
+        let _ = tokio::join!(worker::serve(&pc.node, key.public(), theirs), using);
+        let after = pc.node.ledger.signed_for_by(key.public()).unwrap();
+        assert_eq!(after - before, expected);
+    }
+}

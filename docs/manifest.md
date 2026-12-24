@@ -91,7 +91,7 @@ on `MULO_UNIT`.
 ## What it needs
 
 `[limits]` says what one unit may use. A unit that takes more is stopped, and a
-machine that lends less is not asked. The values above are those used when
+machine that lends less is left out. The values above are those used when
 nothing is written.
 
 | Field | Meaning |
@@ -106,9 +106,9 @@ nothing is written.
 
 Mulo gives some units to a second machine, without telling anyone, and compares
 the results. It does so more often with a machine it does not know well. When
-two results differ, a third run decides, and whoever was wrong gets nothing
-more from the job. This needs no configuration, but it works only if **the same
-unit always gives the same result**:
+two results differ, a third run decides. Whoever was wrong gets nothing more
+from the job, and loses its credit. This needs no configuration, but it works
+only if **the same unit always gives the same result**:
 
 - give every random choice a seed that depends on `MULO_SEED`;
 - with PyTorch, call `torch.use_deterministic_algorithms(True)`;

@@ -7,11 +7,12 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
+use clap::Args;
 use serde::{Deserialize, Serialize};
 
 use crate::machine::{Device, Machine};
-use crate::quantity::{Size, TimeSpan};
+use crate::quantity::{Hours, Size, TimeSpan, count};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +22,9 @@ pub struct Settings {
     pub cpus: u32,
     pub memory: Size,
     pub gpu: bool,
+    /// When others may use this machine. Our own jobs run at any time.
+    #[serde(default)]
+    pub hours: Hours,
     /// The longest that one work unit may take.
     pub longest_unit: TimeSpan,
     /// How much disk space the files of jobs may take.
@@ -36,6 +40,32 @@ pub struct Settings {
 pub struct ImageVariants {
     pub cpu: String,
     pub cuda: String,
+}
+
+/// What `mulo share` can change. Whatever is not mentioned stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Args)]
+pub struct Changes {
+    /// How many CPUs to lend
+    #[arg(long, value_name = "COUNT")]
+    pub cpus: Option<u32>,
+    /// How much memory to lend, such as 8GB
+    #[arg(long, value_name = "SIZE")]
+    pub memory: Option<Size>,
+    /// Lend the GPU
+    #[arg(long, conflicts_with = "no_gpu")]
+    pub gpu: bool,
+    /// Do not lend the GPU
+    #[arg(long)]
+    pub no_gpu: bool,
+    /// When others may use this machine: always, never, or hours such as 22-8
+    #[arg(long)]
+    pub hours: Option<Hours>,
+    /// The longest that one work unit may take, such as 1h
+    #[arg(long, value_name = "TIME")]
+    pub longest: Option<TimeSpan>,
+    /// How much disk space the files of jobs may take, such as 10GB
+    #[arg(long, value_name = "SIZE")]
+    pub cache: Option<Size>,
 }
 
 impl Settings {
@@ -66,10 +96,51 @@ impl Settings {
             cpus: (machine.cpus / 2).max(1),
             memory: Size::gigabytes((machine.memory.0 >> 31).max(1)),
             gpu: machine.gpu.is_ok(),
+            hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
             images: BTreeMap::from([("torch".into(), torch)]),
         }
+    }
+
+    /// Changes what the owner lends, if this machine has that much.
+    pub fn change(&mut self, changes: &Changes, machine: &Machine) -> Result<()> {
+        // Our own jobs have the same limits, so with a zero they could not run.
+        let is_zero = changes.cpus == Some(0)
+            || changes.memory == Some(Size(0))
+            || changes.longest == Some(TimeSpan(0))
+            || changes.cache == Some(Size(0));
+        ensure!(!is_zero, "to lend nothing to others, use \"--hours never\"");
+
+        if let Some(cpus) = changes.cpus {
+            let all = count(machine.cpus, "CPU");
+            ensure!(cpus <= machine.cpus, "this machine has only {all}");
+            self.cpus = cpus;
+        }
+        if let Some(memory) = changes.memory {
+            ensure!(
+                memory <= machine.memory,
+                "this machine has only {}GB of memory",
+                machine.memory.0 >> 30
+            );
+            self.memory = memory;
+        }
+        if changes.gpu
+            && let Err(reason) = &machine.gpu
+        {
+            bail!("this machine cannot lend a GPU: {reason:#}");
+        }
+        self.gpu = (self.gpu || changes.gpu) && !changes.no_gpu;
+        self.hours = changes.hours.unwrap_or(self.hours);
+        self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
+        self.cache = changes.cache.unwrap_or(self.cache);
+        Ok(())
+    }
+
+    /// The same settings, without a GPU if the machine cannot lend it now.
+    pub fn possible_on(mut self, machine: &Machine) -> Settings {
+        self.gpu &= machine.gpu.is_ok();
+        self
     }
 }
 
@@ -84,6 +155,8 @@ impl ImageVariants {
 
 #[cfg(test)]
 mod tests {
+    use anyhow::anyhow;
+
     use super::*;
 
     #[test]
@@ -93,5 +166,39 @@ mod tests {
         settings.cpus = 3;
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn an_owner_changes_only_what_is_mentioned_and_cannot_lend_what_is_not_there() {
+        let machine = Machine {
+            processor: "test".into(),
+            cpus: 8,
+            memory: Size::gigabytes(16),
+            gpu: Err(anyhow!("no NVIDIA GPU found")),
+        };
+        let mut settings = Settings::default_for(&machine);
+        let night = Changes { hours: Some("22-8".parse().unwrap()), ..Default::default() };
+        settings.change(&night, &machine).unwrap();
+        assert_eq!((settings.cpus, settings.hours.to_string()), (4, "22-8".to_owned()));
+
+        let too_much = [
+            Changes { cpus: Some(16), ..Default::default() },
+            Changes { memory: Some(Size::gigabytes(64)), ..Default::default() },
+            Changes { gpu: true, ..Default::default() },
+        ];
+        for changes in too_much {
+            assert!(settings.change(&changes, &machine).is_err(), "{changes:?}");
+        }
+
+        let nothing = [
+            Changes { cpus: Some(0), ..Default::default() },
+            Changes { memory: Some(Size(0)), ..Default::default() },
+            Changes { longest: Some(TimeSpan(0)), ..Default::default() },
+            Changes { cache: Some(Size(0)), ..Default::default() },
+        ];
+        for changes in nothing {
+            let error = settings.change(&changes, &machine).unwrap_err();
+            assert!(error.to_string().contains("--hours never"), "{changes:?}");
+        }
     }
 }

@@ -58,6 +58,11 @@ impl Queue {
     /// machine never will.
     pub fn device_for(&self, limits: &Limits) -> Result<Device> {
         let settings = &self.settings;
+        // Docker takes a limit of zero for no limit at all.
+        ensure!(
+            limits.cpus > 0 && limits.memory > Size(0),
+            "a job must say how many CPUs and how much memory it needs"
+        );
         ensure!(
             limits.cpus <= settings.cpus,
             "it lends {} CPUs, but the job needs {}",
@@ -76,6 +81,12 @@ impl Queue {
             settings.longest_unit,
             limits.timeout
         );
+        ensure!(
+            limits.results <= settings.cache,
+            "it has room for {} of files, but the job may write {}",
+            settings.cache,
+            limits.results
+        );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
         let use_gpu = settings.gpu && limits.gpu != GpuUse::Never;
         Ok(if use_gpu { Device::Cuda } else { Device::Cpu })
@@ -93,7 +104,7 @@ impl Queue {
             cpus: limits.cpus.min(settings.cpus),
             memory: limits.memory.min(settings.memory),
             timeout: limits.timeout.min(settings.longest_unit),
-            results: limits.results,
+            results: limits.results.min(settings.cache),
         }
     }
 
@@ -231,5 +242,14 @@ mod tests {
         assert_eq!(error.to_string(), "it lends 4 CPUs, but the job needs 8");
         let on_a_gpu = Limits { gpu: GpuUse::Required, ..unit_with(1) };
         assert!(queue.device_for(&on_a_gpu).is_err());
+        let with_huge_results = Limits { results: Size::gigabytes(2), ..unit_with(1) };
+        assert!(queue.device_for(&with_huge_results).is_err());
+    }
+
+    #[test]
+    fn nobody_escapes_the_limits_by_asking_for_zero() {
+        let queue = queue_lending(4);
+        assert!(queue.device_for(&unit_with(0)).is_err());
+        assert!(queue.device_for(&Limits { memory: Size(0), ..unit_with(1) }).is_err());
     }
 }

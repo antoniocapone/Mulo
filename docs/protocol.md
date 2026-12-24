@@ -59,7 +59,8 @@ Nobody has to believe the other side:
 
 - a received file must have the announced size and hash, or it is thrown away;
 - a node can only ask for the files of the unit being discussed;
-- the unit must have the image and the limits announced with `AskForTurn`;
+- the unit must have the image and the limits announced with `AskForTurn`, and
+  no limit can be missing or larger than what the worker lends;
 - the paths of inputs and results cannot lead out of their folder;
 - results must be of an accepted format, and not larger than the job allows;
 - `npy` files must not contain Python objects, which can carry code;

@@ -283,7 +283,9 @@ impl Runner for DockerRunner {
 
 /// Everything that a unit is not allowed to do.
 fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
-    let memory = Some(limits.memory.0 as i64);
+    // Docker takes zero for no limit at all.
+    let cpus = limits.cpus.max(1);
+    let memory = Some(limits.memory.0.max(1) as i64);
     let read_only = |name: &str| Mount {
         typ: Some(MountType::BIND),
         source: Some(inputs.join(name).display().to_string()),
@@ -305,7 +307,7 @@ fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
         cap_drop: Some(vec!["ALL".into()]),
         security_opt: Some(vec!["no-new-privileges".into()]),
         pids_limit: Some(MOST_PROCESSES),
-        nano_cpus: Some(i64::from(limits.cpus) * 1_000_000_000),
+        nano_cpus: Some(i64::from(cpus) * 1_000_000_000),
         memory,
         // The same as the memory: a unit cannot use swap on top of it.
         memory_swap: memory,
@@ -468,5 +470,13 @@ mod tests {
             .map(|mount| mount.target.unwrap())
             .collect();
         assert_eq!(writable, ["/out"]);
+    }
+
+    #[test]
+    fn a_limit_of_zero_does_not_mean_unlimited() {
+        let limits = Limits { cpus: 0, memory: Size(0), ..Default::default() };
+        let config = locked_down(&limits, Device::Cpu, Path::new("/inputs"));
+        assert!(config.nano_cpus > Some(0));
+        assert!(config.memory > Some(0) && config.memory_swap == config.memory);
     }
 }

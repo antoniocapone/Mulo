@@ -22,6 +22,7 @@ use crate::quantity::count;
 use crate::requester::{Delivery, Failure, GrantedTurn};
 use crate::round::Round;
 use crate::runner::MachineInfo;
+use crate::saving::ResultsFolder;
 use crate::team::Team;
 use crate::verify;
 
@@ -34,6 +35,7 @@ const TIME_TO_EXPLAIN: Duration = Duration::from_secs(5);
 pub struct Scheduler {
     node: Arc<Node>,
     manifest: Manifest,
+    pub results: ResultsFolder,
     progress: Progress,
     team: Team,
     /// Workers that are ready for a unit.
@@ -82,11 +84,17 @@ struct Unpaid {
 }
 
 impl Scheduler {
-    pub fn new(node: Arc<Node>, manifest: Manifest, progress: Progress) -> Scheduler {
+    pub fn new(
+        node: Arc<Node>,
+        manifest: Manifest,
+        results: ResultsFolder,
+        progress: Progress,
+    ) -> Scheduler {
         Scheduler {
             team: Team::new(node.clone(), &manifest, progress.clone()),
             node,
             manifest,
+            results,
             progress,
             granted: Vec::new(),
             repeating_helps: true,
@@ -96,8 +104,10 @@ impl Scheduler {
         }
     }
 
-    /// Runs all units of a round and returns what they gave back, in order.
+    /// Runs all units of a round, and saves their results. Returns what they
+    /// gave back, in order.
     pub async fn run_round(&mut self, units: Vec<WorkUnit>) -> Result<Vec<Delivery>> {
+        let number = units[0].round;
         let mut current = CurrentRound {
             round: Round::new(units),
             audit: Audit::new(self.node.id, self.manifest.verify.tolerance.is_some()),
@@ -111,7 +121,8 @@ impl Scheduler {
             self.explain_the_wait(&current);
             self.wait_for_something(&mut current).await?;
             self.hand_out_units(&mut current);
-            self.pay_for_settled_units(&mut current).await?;
+            self.settle(&mut current).await?;
+            self.progress.show_units(number, current.round.states());
         }
 
         for (unit, opinions) in current.audit.disputes() {
@@ -120,7 +131,9 @@ impl Scheduler {
                 .tell(format!("{label}: {names} disagree, and nobody can say who is right"));
             self.repeating_helps = false;
         }
-        self.pay(current.unpaid).await?;
+        // It is too late for more opinions, so what we have is final.
+        current.audit = Audit::new(self.node.id, false);
+        self.settle(&mut current).await?;
         Ok(current.round.into_deliveries())
     }
 
@@ -327,7 +340,11 @@ impl Scheduler {
         self.helpers.remove(&liar);
         self.node.ledger.record_wrong(liar)?;
         current.audit.forget(liar);
-        let again = match current.round.take_back_from(liar) {
+        let again = current.round.take_back_from(liar);
+        for unit in &again {
+            self.results.discard(unit)?;
+        }
+        let again = match again.len() {
             0 => String::new(),
             units => format!(", and others do {units} of its units again"),
         };
@@ -344,11 +361,15 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Pays for the results that nobody is going to question any more.
-    async fn pay_for_settled_units(&mut self, current: &mut CurrentRound) -> Result<()> {
-        let is_settled = |unpaid: &mut Unpaid| !current.audit.is_watching(unpaid.unit.unit);
-        let settled = current.unpaid.extract_if(.., is_settled).collect();
-        self.pay(settled).await
+    /// Saves the results that nobody is going to question any more, and pays
+    /// for them.
+    async fn settle(&mut self, current: &mut CurrentRound) -> Result<()> {
+        let is_settled = |unit| !current.audit.is_watching(unit);
+        for (unit, delivery) in current.round.take_unsaved(is_settled) {
+            self.results.save(&unit, &delivery)?;
+        }
+        let unpaid = current.unpaid.extract_if(.., |unpaid| is_settled(unpaid.unit.unit));
+        self.pay(unpaid.collect()).await
     }
 
     async fn pay(&mut self, workers: Vec<Unpaid>) -> Result<()> {

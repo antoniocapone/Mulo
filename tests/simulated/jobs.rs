@@ -2,7 +2,11 @@
 
 use std::fs;
 
-use crate::simulation::{Job, Machine, remaining_error};
+use mulo::commands::Request;
+use mulo::control;
+use mulo::progress::End;
+
+use crate::simulation::{Job, Machine, remaining_error, wait_until};
 
 const INFERENCE: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "", verify: "" };
@@ -38,4 +42,50 @@ async fn a_unit_that_keeps_failing_stops_the_job_and_says_why() {
     let job = machine.submit(Job { run: r#"["nonsense"]"#, ..INFERENCE }).await;
     let error = job.err().unwrap();
     assert!(error.contains("there is no program \"nonsense\""), "{error}");
+}
+
+/// The units run one at a time, for a tenth of a second each.
+const ONE_BY_ONE: Job = Job {
+    run: r#"["train", "200"]"#,
+    work: "kind = \"map\"\nunits = 10",
+    limits: "cpus = 4",
+    verify: "",
+};
+
+#[tokio::test]
+async fn a_cancelled_job_keeps_the_results_that_were_ready() {
+    let machine = Machine::named("laptop").start().await;
+    let job = machine.start_job(ONE_BY_ONE);
+    let result_of = |unit| job.results.join(format!("unit-{unit}/state.safetensors"));
+    wait_until("the first results", || result_of(1).exists()).await;
+    job.cancel();
+    assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
+    assert!(result_of(0).exists() && result_of(1).exists() && !result_of(9).exists());
+}
+
+#[tokio::test]
+async fn a_job_that_fails_keeps_the_results_that_were_ready() {
+    let machine = Machine::named("laptop").start().await;
+    let job = machine.start_job(Job { run: r#"["stumble", "3"]"#, ..ONE_BY_ONE });
+    let end = job.progress.wait_for_the_end().await;
+    assert!(matches!(end, End::Failed(reason) if reason.contains("unit 3 failed again")));
+    assert!(job.results.join("unit-2/answers.json").exists());
+}
+
+#[tokio::test]
+async fn a_job_goes_on_when_the_terminal_that_sent_it_is_closed() {
+    let machine = Machine::named("laptop").start().await;
+    machine.listen();
+    let folder = machine.node.folder.clone();
+    wait_until("the node to listen", || folder.join("control.sock").exists()).await;
+
+    let request = Request::Submit { manifest: machine.write_manifest(ONE_BY_ONE), results: None };
+    let terminal = tokio::spawn(async move { control::ask(&folder, request).await });
+    let job = || machine.node.jobs.find(1);
+    wait_until("the job to start", || {
+        job().is_ok_and(|job| job.describe() == "1 of 10 units done")
+    })
+    .await;
+    terminal.abort();
+    assert_eq!(job().unwrap().progress.wait_for_the_end().await, End::Done);
 }

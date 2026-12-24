@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mulo::job::{Manifest, UnitFile, WorkUnit};
+use mulo::jobs;
 use mulo::machine::Device;
 use mulo::net::NetworkOptions;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::node::Node;
-use mulo::progress::Progress;
+use mulo::progress::End;
 use mulo::runner::Outcome;
 use mulo::store::Store;
-use mulo::submit::run_job;
 use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
@@ -42,9 +42,7 @@ impl TestNode {
     /// Runs a Python program as a job with a single unit. Returns the folder
     /// with its results, or why it failed.
     async fn run_script(&self, name: &str, script: &str, limits: &str) -> Result<PathBuf, String> {
-        let manifest = write_job(self.folder.path(), name, script, limits);
-        let results = manifest.with_file_name("results");
-        self.run(&manifest, &results).await?;
+        let results = self.run(&write_job(self.folder.path(), name, script, limits)).await?;
         Ok(results.join("unit-0"))
     }
 
@@ -62,11 +60,14 @@ impl TestNode {
         }
     }
 
-    async fn run(&self, manifest: &Path, results: &Path) -> Result<(), String> {
-        let (progress, _lines) = Progress::new();
-        run_job(self.node.clone(), manifest, results, progress)
-            .await
-            .map_err(|error| format!("{error:#}"))
+    /// Runs a job. Returns the folder with its results, or why it failed.
+    async fn run(&self, manifest: &Path) -> Result<PathBuf, String> {
+        let job = jobs::start(&self.node, manifest, None).unwrap();
+        match job.progress.wait_for_the_end().await {
+            End::Done => Ok(job.results.clone()),
+            End::Failed(reason) => Err(reason),
+            End::Cancelled => panic!("nobody should have cancelled this job"),
+        }
     }
 }
 
@@ -168,19 +169,17 @@ fn copy_of_the_unet_example(folder: &Path) -> PathBuf {
 async fn a_unet_is_trained_and_then_used() {
     let test = TestNode::start().await;
     let example = copy_of_the_unet_example(test.folder.path());
-    let results = test.folder.path().join("results");
-
-    test.run(&example.join("draw.toml"), &example.join("data")).await.unwrap();
+    test.run(&example.join("draw.toml")).await.unwrap();
 
     // Two units per round, so that this also tries averaging.
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
     let train = train.replace("rounds = 5", "rounds = 3").replace("units = 1", "units = 2");
     fs::write(example.join("train.toml"), train.replace("cpus = 4", "cpus = 2")).unwrap();
-    test.run(&example.join("train.toml"), &results.join("unet-train")).await.unwrap();
+    test.run(&example.join("train.toml")).await.unwrap();
 
-    test.run(&example.join("infer.toml"), &results.join("unet-infer")).await.unwrap();
+    let results = test.run(&example.join("infer.toml")).await.unwrap();
     for unit in 0..4 {
-        let overlap = overlap(&results.join(format!("unet-infer/unit-{unit}/metrics.json")));
+        let overlap = overlap(&results.join(format!("unit-{unit}/metrics.json")));
         assert!(overlap > 0.8, "unit {unit} only reached {overlap}");
     }
 }
@@ -192,15 +191,15 @@ async fn a_unet_is_trained_and_then_used() {
 async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
     let test = TestNode::start().await;
     let example = copy_of_the_unet_example(test.folder.path());
-    test.run(&example.join("draw.toml"), &example.join("data")).await.unwrap();
+    test.run(&example.join("draw.toml")).await.unwrap();
 
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
     let train = train.replace("rounds = 5", "rounds = 1").replace("cpus = 4", "cpus = 2");
     let train_for = async |steps: &str| {
+        let train = train.replace("\"100\"", &format!("\"{steps}\""));
         let manifest = example.join(format!("train-{steps}.toml"));
-        fs::write(&manifest, train.replace("\"100\"", &format!("\"{steps}\""))).unwrap();
-        let results = test.folder.path().join(steps);
-        test.run(&manifest, &results).await.unwrap();
+        fs::write(&manifest, train.replace("unet-train", &format!("unet-{steps}"))).unwrap();
+        let results = test.run(&manifest).await.unwrap();
         fs::read(results.join("state/checkpoint.safetensors")).unwrap()
     };
     let (trained, untouched) = tokio::join!(train_for("100"), train_for("0"));
@@ -305,14 +304,10 @@ async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
 async fn cancelling_a_job_stops_its_units() {
     let test = TestNode::start().await;
     let folder = test.folder.path();
-    {
-        let job = test.run_script("endless", ENDLESS, "");
-        tokio::select! {
-            result = job => panic!("an endless unit cannot end: {result:?}"),
-            () = wait_for_a_running_unit(folder) => {}
-        }
-        // Leaving this block drops the job.
-    }
+    let job = jobs::start(&test.node, &write_job(folder, "endless", ENDLESS, ""), None).unwrap();
+    wait_for_a_running_unit(folder).await;
+    job.cancel();
+    assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
     wait_until_no_container_is_left(folder).await;
 }
 

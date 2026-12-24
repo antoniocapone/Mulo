@@ -5,7 +5,8 @@
 //! steps give a better result, and different kinds of machine disagree.
 //!
 //! The programs are `train STEPS`, `infer STEPS`, `guess STEPS`, which never
-//! gives the same result twice, and `check`, for the results of `train`.
+//! gives the same result twice, `stumble UNIT`, which fails at that unit, and
+//! `check`, for the results of `train`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -74,7 +75,8 @@ impl Runner for FakeRunner {
 
         let result = match program.as_str() {
             "train" => Ok((STATE, self.train(unit, steps)?)),
-            "infer" => Ok(("answers.json", self.infer(unit)?)),
+            "stumble" if unit.unit == steps => Err("it has stumbled".into()),
+            "infer" | "stumble" => Ok(("answers.json", self.infer(unit)?)),
             "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
             "check" => self.check(unit)?.map(|()| ("verdict.json", b"{}".to_vec())),
             _ => Err(format!("there is no program \"{program}\"")),

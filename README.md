@@ -37,15 +37,20 @@ If your terminal cannot find `mulo` afterwards, add `~/.cargo/bin` to your
 In another terminal, train a small U-Net to find ellipses in noisy pictures,
 and then use it on pictures it has never seen:
 
-    mulo submit examples/unet/draw.toml --results examples/unet/data
+    mulo submit examples/unet/draw.toml
     mulo submit examples/unet/train.toml
     mulo submit examples/unet/infer.toml
 
-The results are in `results/`. Look at `results/unet-infer/unit-0/preview.png`:
-each row shows a picture, the right answer and the network's answer.
+The results are in `examples/unet/results/`. Look at
+`unet-infer/unit-0/preview.png` there: each row shows a picture, the right answer
+and the network's answer.
 
 `mulo submit examples/unet/sweep.toml` trains with four learning rates to see
 which works best.
+
+A job goes on even if you close the terminal that sent it, for as long as the
+node is running. `mulo jobs` shows how it is going, and `mulo cancel` stops it.
+Either way, the results that were ready are already saved.
 
 ## Use more machines
 

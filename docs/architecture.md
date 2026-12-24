@@ -28,8 +28,11 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 **1. The command meets the node.** [main.rs](../src/main.rs) reads the command
 and passes it on, because the work is done by the node that is already running.
 They talk through a socket file, see [control.rs](../src/control.rs), and
-[commands.rs](../src/commands.rs) lists all that the node can be asked. If you
-press Ctrl-C the socket closes, and the node cancels the job.
+[commands.rs](../src/commands.rs) lists all that the node can be asked.
+
+From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
+going even if you close the terminal. The job writes how it is going in a
+report, [progress.rs](../src/progress.rs), and the terminal reads it there.
 
 **2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
 and lists the job's scripts and inputs. They are copied to the store,
@@ -68,9 +71,13 @@ breaks a limit. What it leaves in `/out` goes through
 the files it does not have. The next two sections explain how it knows that they
 are right, and what the worker gets for them.
 
-**8. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
+**8. The results are saved.** As soon as nobody is going to question a result
+any more, `settle` in `scheduler.rs` saves it in the job's folder, with the help
+of [saving.rs](../src/saving.rs). So a job that is cancelled, or that fails,
+keeps what was ready.
+
+**9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
-The rest is saved in the results folder.
 
 ## Checking the others
 
@@ -152,6 +159,8 @@ conversations, and hands each one to `worker.rs`.
 
 ## Stopping
 
+A job stops when it ends, when its owner cancels it, or when the node stops.
+
 There is no code that cancels a job step by step. Everything a job started is
 owned by its scheduler, so dropping the scheduler drops it all: conversations
 close, and each worker that notices drops its container. The same happens when
@@ -159,7 +168,7 @@ a worker disappears, seen from the other side.
 
 This is why several types have a `Drop` with a purpose: `Container` removes
 itself, `Turn` frees its part of the machine, `Reservation` lets the store
-delete files again.
+delete files again, `ResultsFolder` leaves no empty folder behind.
 
 ## When something goes wrong
 
@@ -169,7 +178,7 @@ delete files again.
 | A worker fails twice in a row | It gets no more units of this job |
 | A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
-| A unit fails | It is tried once more, then the job stops and says why |
+| A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown. It is asked again every minute, in case its owner lends more |
 | Nobody can run the job | It waits for another node to arrive |
 

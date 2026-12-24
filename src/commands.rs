@@ -5,23 +5,30 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
+use crate::jobs;
 use crate::ledger::TrustedNode;
 use crate::merit;
 use crate::net::{self, fingerprint};
 use crate::node::Node;
-use crate::progress::Progress;
+use crate::progress::End;
 use crate::settings::Changes;
-use crate::submit;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    /// Run a job. It is cancelled if whoever asked for it leaves.
+    /// Start a job, and show how it goes until it ends. It goes on even if
+    /// whoever asked for it leaves.
     Submit {
         manifest: PathBuf,
-        results: PathBuf,
+        /// If this is missing, they go next to the manifest.
+        results: Option<PathBuf>,
+    },
+    ShowJobs,
+    Cancel {
+        job: u32,
     },
     ShowPeers,
     Trust {
@@ -37,25 +44,76 @@ pub enum Request {
     ShowCredits,
 }
 
-/// Does what was asked. The answer goes to `reply`, line by line.
-pub async fn carry_out(node: Arc<Node>, request: Request, reply: Progress) -> Result<()> {
-    match request {
+/// Does what was asked. The answer goes to `listener`, line by line.
+pub async fn carry_out(
+    node: &Arc<Node>,
+    request: Request,
+    listener: &mpsc::Sender<String>,
+) -> Result<()> {
+    let answer = match request {
         Request::Submit { manifest, results } => {
-            submit::run_job(node, &manifest, &results, reply).await
+            let job = jobs::start(node, &manifest, results.as_deref())?;
+            return follow(&job, listener).await;
         }
-        Request::ShowPeers => show_peers(&node, &reply),
-        Request::Trust { node: other, address } => trust(&node, &other, address, &reply),
-        Request::Distrust { node: other } => distrust(&node, &other, &reply),
-        Request::Share(changes) => share(&node, &changes, &reply),
-        Request::ShowCredits => show_credits(&node, &reply),
+        Request::ShowJobs => show_jobs(node),
+        Request::Cancel { job } => cancel(node, job).await?,
+        Request::ShowPeers => show_peers(node)?,
+        Request::Trust { node: other, address } => trust(node, &other, address)?,
+        Request::Distrust { node: other } => distrust(node, &other)?,
+        Request::Share(changes) => share(node, &changes)?,
+        Request::ShowCredits => show_credits(node)?,
+    };
+    for line in answer {
+        listener.send(line).await?;
+    }
+    Ok(())
+}
+
+async fn follow(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
+    let number = job.number;
+    listener
+        .send(format!(
+            "job {number} goes on even if you close this terminal: \"mulo cancel {number}\" \
+             stops it"
+        ))
+        .await?;
+    match job.progress.follow(listener).await {
+        End::Done => Ok(()),
+        End::Failed(reason) => bail!(reason),
+        End::Cancelled => bail!("the job was cancelled"),
     }
 }
 
-fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
-    let show = |name: &str, id, state: &str| {
-        reply.tell(format!("{name:<20} {}  {state}", fingerprint(id)));
+fn show_jobs(node: &Node) -> Vec<String> {
+    let jobs = node.jobs.list();
+    if jobs.is_empty() {
+        return vec!["No job was sent since this node has started.".into()];
+    }
+    let show = |job: &Arc<jobs::Job>| {
+        let (number, name) = (job.number, &job.manifest.job.name);
+        let title = format!("{number:>3}  {name:<20} {}", job.describe());
+        let results = job.results.exists().then(|| format!("{:26}{}", "", job.results.display()));
+        [Some(title), results].into_iter().flatten()
     };
-    show(&node.name, node.id, "this node");
+    jobs.iter().flat_map(show).collect()
+}
+
+async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
+    let job = node.jobs.find(job)?;
+    let (number, name) = (job.number, &job.manifest.job.name);
+    ensure!(!job.has_ended(), "job {number}, {name}, has already ended: {}", job.describe());
+    job.cancel();
+    job.progress.wait_for_the_end().await;
+    let results = match job.results.exists() {
+        true => format!(" The results that were ready are in {}", job.results.display()),
+        false => String::new(),
+    };
+    Ok(vec![format!("Job {number}, {name}, is cancelled.{results}")])
+}
+
+fn show_peers(node: &Node) -> Result<Vec<String>> {
+    let show = |name: &str, id, state: &str| format!("{name:<20} {}  {state}", fingerprint(id));
+    let mut lines = vec![show(&node.name, node.id, "this node")];
 
     let connected = node.network.connected();
     let mut neighbours = node.network.neighbours.list();
@@ -72,19 +130,19 @@ fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
             0 => String::new(),
             count => format!(", wrong results so far: {count}"),
         };
-        show(&other.name, other.id, &(state + &wrong_results));
+        lines.push(show(&other.name, other.id, &(state + &wrong_results)));
     }
     for (id, neighbour) in &neighbours {
-        show(&neighbour.name, *id, "not trusted");
+        lines.push(show(&neighbour.name, *id, "not trusted"));
     }
     if !neighbours.is_empty() {
-        reply.tell(
+        lines.push(
             "\nTo trust a node, check that \"mulo peers\" shows the same fingerprint on that \
              machine, and run \"mulo trust FINGERPRINT\"."
                 .into(),
         );
     } else if connected.is_empty() {
-        reply.tell(format!(
+        lines.push(format!(
             "\nNo other node is around. If one is running but does not appear, run this there, \
              with the IP address of this machine:\n\
              mulo trust {} --address IP:{}",
@@ -92,63 +150,62 @@ fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
             node.network.port()
         ));
     }
-    Ok(())
+    Ok(lines)
 }
 
-fn trust(node: &Node, other: &str, address: Option<SocketAddr>, reply: &Progress) -> Result<()> {
+fn trust(node: &Node, other: &str, address: Option<SocketAddr>) -> Result<Vec<String>> {
     let neighbours = node.network.neighbours.list();
     let id = net::find(other, neighbours.keys().copied())?;
     ensure!(id != node.id, "this is the fingerprint of this node itself");
     let name = neighbours.get(&id).map_or_else(|| fingerprint(id), |other| other.name.clone());
     node.ledger.trust(&TrustedNode { id, name: name.clone(), address })?;
     node.network.trust_has_changed();
-    reply.tell(format!(
+    Ok(vec![format!(
         "{name} is trusted. If you have not done it yet, run \"mulo trust {}\" there too.",
         fingerprint(node.id)
-    ));
-    Ok(())
+    )])
 }
 
-fn distrust(node: &Node, other: &str, reply: &Progress) -> Result<()> {
+fn distrust(node: &Node, other: &str) -> Result<Vec<String>> {
     let trusted = node.ledger.trusted_nodes()?;
     let id = net::find(other, trusted.iter().map(|trusted| trusted.id))?;
     let name = node.name_of(id);
     node.ledger.distrust(id)?;
     node.network.trust_has_changed();
-    reply.tell(format!("{name} is no longer trusted."));
-    Ok(())
+    Ok(vec![format!("{name} is no longer trusted.")])
 }
 
-fn share(node: &Node, changes: &Changes, reply: &Progress) -> Result<()> {
+fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
     let (lent, machine) = (node.share(changes)?, &node.machine);
     let gpu = match &machine.gpu {
         Ok(name) if lent.gpu => name.clone(),
         Ok(_) => "no".into(),
         Err(reason) => format!("{reason:#}"),
     };
-    reply.tell("This node lends:".into());
-    reply.tell(format!("  CPUs     {} of {}", lent.cpus, machine.cpus));
-    reply.tell(format!("  memory   {} of {}GB", lent.memory, machine.memory.0 >> 30));
-    reply.tell(format!("  GPU      {gpu}"));
-    reply.tell(format!("  hours    {}", lent.hours));
-    reply.tell(format!("  longest  {} for one work unit", lent.longest_unit));
-    reply.tell(format!("  cache    {} of disk for the files of jobs", lent.cache));
-    Ok(())
+    Ok(vec![
+        "This node lends:".into(),
+        format!("  CPUs     {} of {}", lent.cpus, machine.cpus),
+        format!("  memory   {} of {}GB", lent.memory, machine.memory.0 >> 30),
+        format!("  GPU      {gpu}"),
+        format!("  hours    {}", lent.hours),
+        format!("  longest  {} for one work unit", lent.longest_unit),
+        format!("  cache    {} of disk for the files of jobs", lent.cache),
+    ])
 }
 
-fn show_credits(node: &Node, reply: &Progress) -> Result<()> {
+fn show_credits(node: &Node) -> Result<Vec<String>> {
     let others = node.ledger.trusted_nodes()?;
     let histories = others.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
     let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
     let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
 
     let titles = ["did for us", "used here", "signed for", "share"];
-    reply.tell(format!(
+    let mut lines = vec![format!(
         "{:<20} {:>12} {:>12} {:>12} {:>7}",
         "", titles[0], titles[1], titles[2], titles[3]
-    ));
+    )];
     for other in &others {
-        reply.tell(format!(
+        lines.push(format!(
             "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
             other.name,
             histories[&other.id].received,
@@ -157,12 +214,12 @@ fn show_credits(node: &Node, reply: &Progress) -> Result<()> {
             100.0 * shares[&other.id]
         ));
     }
-    reply.tell(
+    lines.push(
         "\nThe numbers are credits: one is the work of a billion multiplications.\n\
          used here:  what this machine did for the node\n\
          signed for: how much of it the node has accepted\n\
          share:      its part of this machine when all of them want it"
             .into(),
     );
-    Ok(())
+    Ok(lines)
 }

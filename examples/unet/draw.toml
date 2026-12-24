@@ -1,6 +1,6 @@
 # Draws the pictures that the other examples need. Run it first:
 #
-#   mulo submit examples/unet/draw.toml --results examples/unet/data
+#   mulo submit examples/unet/draw.toml
 
 [job]
 name = "unet-draw"

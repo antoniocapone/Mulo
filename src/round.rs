@@ -5,6 +5,7 @@
 use crate::audit::Opinion;
 use crate::job::WorkUnit;
 use crate::net::NodeId;
+use crate::progress::UnitState;
 use crate::requester::Delivery;
 
 /// A unit that fails this many times stops the job.
@@ -30,6 +31,8 @@ enum State {
         opinion: Opinion,
         /// Whether we know that the result is right.
         confirmed: bool,
+        /// Whether it is already in the results folder.
+        saved: bool,
     },
 }
 
@@ -80,13 +83,13 @@ impl Round {
     pub fn finished(&mut self, unit: u32, opinion: Opinion) {
         let state = &mut self.units[unit as usize].state;
         if !matches!(state, State::Done { .. }) {
-            *state = State::Done { opinion, confirmed: false };
+            *state = State::Done { opinion, confirmed: false, saved: false };
         }
     }
 
     /// This is the right result, whatever we had before.
     pub fn confirm(&mut self, unit: u32, opinion: Opinion) {
-        self.units[unit as usize].state = State::Done { opinion, confirmed: true };
+        self.units[unit as usize].state = State::Done { opinion, confirmed: true, saved: false };
     }
 
     /// The worker did not finish: someone else will run the unit.
@@ -108,21 +111,47 @@ impl Round {
     }
 
     /// Takes all units away from a liar, except those that we know are right.
-    /// Returns how many there are to do again.
-    pub fn take_back_from(&mut self, liar: NodeId) -> usize {
-        let mut taken_back = 0;
+    /// Returns those to do again.
+    pub fn take_back_from(&mut self, liar: NodeId) -> Vec<WorkUnit> {
+        let mut taken_back = Vec::new();
         for progress in &mut self.units {
             let worker = match &progress.state {
                 State::Running { worker, .. } => *worker,
-                State::Done { opinion, confirmed: false } => opinion.worker,
+                State::Done { opinion, confirmed: false, .. } => opinion.worker,
                 _ => continue,
             };
             if worker == liar {
                 progress.state = State::ToDo;
-                taken_back += 1;
+                taken_back.push(progress.unit.clone());
             }
         }
         taken_back
+    }
+
+    /// The results to save now: those of the units that are settled, unless
+    /// they have been saved before.
+    pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(WorkUnit, Delivery)> {
+        let mut results = Vec::new();
+        for Progress { unit, state, .. } in &mut self.units {
+            if let State::Done { opinion, saved, .. } = state
+                && !*saved
+                && is_settled(unit.unit)
+            {
+                *saved = true;
+                results.push((unit.clone(), opinion.delivery.clone()));
+            }
+        }
+        results
+    }
+
+    /// What has become of each unit, in order.
+    pub fn states(&self) -> Vec<UnitState> {
+        let state = |progress: &Progress| match &progress.state {
+            State::ToDo => UnitState::ToDo,
+            State::Running { worker, .. } => UnitState::RunningOn(*worker),
+            State::Done { opinion, .. } => UnitState::DoneBy(opinion.worker),
+        };
+        self.units.iter().map(state).collect()
     }
 
     /// What the units gave back, in order.
@@ -220,7 +249,25 @@ pub mod tests {
         round.finished(2, result_of(honest));
         round.confirm(1, result_of(liar));
         round.hand_out(liar, 1.0).unwrap();
-        assert_eq!(round.take_back_from(liar), 2);
+        assert_eq!(round.take_back_from(liar).len(), 2);
         assert_eq!(round.into_deliveries().len(), 2);
+    }
+
+    #[test]
+    fn a_result_is_saved_once_unless_it_changes() {
+        let (liar, honest) = (someone(1), someone(2));
+        let mut round = round_of(3);
+        round.finished(0, result_of(liar));
+        round.finished(1, result_of(honest));
+        round.finished(2, result_of(honest));
+        let mut unsaved = |watched| -> Vec<u32> {
+            let results = round.take_unsaved(|unit| unit != watched);
+            results.into_iter().map(|(unit, _)| unit.unit).collect()
+        };
+        assert_eq!(unsaved(2), [0, 1], "someone is still checking the last one");
+        assert!(unsaved(2).is_empty());
+        round.take_back_from(liar);
+        round.finished(0, result_of(honest));
+        assert_eq!(round.take_unsaved(|_| true).len(), 2);
     }
 }

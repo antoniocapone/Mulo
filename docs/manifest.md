@@ -18,7 +18,7 @@ run = ["python", "/job/train.py", "--steps", "100"]
 seed = 1
 
 [inputs]
-data = "data/unit-0"
+data = "data"
 
 [work]
 kind = "map"
@@ -27,7 +27,7 @@ units = 4
 
 | Field | Meaning | If left out |
 |---|---|---|
-| `name` | How the job is called. Results go to `results/NAME` | |
+| `name` | How the job is called. Results go to `results/NAME`, next to the manifest | |
 | `image` | The Docker image to run in. Each owner decides which images may be used on their machine, so a job can only name one of those | |
 | `code` | The folder with the scripts. Units find it in `/job` | |
 | `run` | The command that every unit runs | |

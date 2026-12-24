@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 use iroh::SecretKey;
 use tracing::info;
 
+use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::machine::Machine;
 use crate::net::protocol::Conversation;
@@ -32,6 +33,8 @@ pub struct Node {
     pub queue: Arc<Queue>,
     pub runner: Arc<dyn Runner>,
     pub network: Network,
+    /// What this node is doing for its owner.
+    pub jobs: Jobs,
 }
 
 impl Node {
@@ -60,6 +63,7 @@ impl Node {
             store,
             ledger,
             runner: Arc::new(runner),
+            jobs: Jobs::default(),
         }))
     }
 

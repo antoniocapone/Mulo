@@ -1,10 +1,9 @@
-//! Carries a job through, from its manifest to its results folder.
+//! Carries a job through, from its manifest to its results.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use crate::job::{Manifest, UnitFile, Work, WorkUnit};
 use crate::node::Node;
@@ -12,27 +11,21 @@ use crate::progress::Progress;
 use crate::quantity::count;
 use crate::reduce;
 use crate::requester::Delivery;
+use crate::saving::ResultsFolder;
 use crate::scheduler::Scheduler;
 use crate::store::Reservation;
 
 /// Where the units of a round find the state left by the previous one.
 const STATE_FOLDER: &str = "in/state/";
 
-/// Runs the job described by a manifest and saves its results in a new folder.
-/// Dropping the future cancels the job.
+/// Runs a job. Dropping the future cancels it.
 pub async fn run_job(
     node: Arc<Node>,
-    manifest: &Path,
-    results: &Path,
+    manifest: Manifest,
+    results: ResultsFolder,
     progress: Progress,
 ) -> Result<()> {
-    ensure!(
-        !results.exists(),
-        "{} already exists: delete it, or choose another folder with --results",
-        results.display()
-    );
     let started = Instant::now();
-    let manifest = Manifest::read(manifest)?;
     let files = {
         let (manifest, node) = (manifest.clone(), node.clone());
         tokio::task::spawn_blocking(move || manifest.collect_files(&node.store)).await??
@@ -44,29 +37,24 @@ pub async fn run_job(
 
     let job = format!("{}-{:08x}", manifest.job.name, rand::random::<u32>());
     let rounds = manifest.rounds();
-    let mut scheduler = Scheduler::new(node.clone(), manifest.clone(), progress.clone());
+    let mut scheduler = Scheduler::new(node.clone(), manifest.clone(), results, progress.clone());
     for round in 0..rounds {
         let files = [inputs.as_slice(), &state].concat();
         let units = units_of(&manifest, &job, round, &files.into());
         let deliveries = scheduler.run_round(units).await?;
-        match &manifest.work {
-            Work::Map { .. } => save_units(&node, &deliveries, results, None)?,
-            Work::Rounds { state: name, .. } => {
-                let folder = results.join(format!("round-{round}"));
-                save_units(&node, &deliveries, &folder, Some(name))?;
-                let average = average_states(&node, &deliveries, name)?;
-                node.store.copy_out(&average, &results.join("state").join(name))?;
-                state = vec![average];
-                _state_kept = node.store.reserve(&state)?;
-                progress.tell(format!("round {round} is done, {} to go", rounds - round - 1));
-            }
+        if let Work::Rounds { state: name, .. } = &manifest.work {
+            let average = average_states(&node, &deliveries, name)?;
+            scheduler.results.save_state(&average, name)?;
+            state = vec![average];
+            _state_kept = node.store.reserve(&state)?;
+            progress.tell(format!("round {round} is done, {} to go", rounds - round - 1));
         }
     }
     scheduler.tell_who_helped();
     progress.tell(format!(
         "done in {}: the results are in {}",
         count(started.elapsed().as_secs(), "second"),
-        results.display()
+        scheduler.results.path().display()
     ));
     Ok(())
 }
@@ -85,25 +73,6 @@ fn units_of(manifest: &Manifest, job: &str, round: u32, files: &Arc<[UnitFile]>)
         files: files.clone(),
     };
     (0..units).map(unit).collect()
-}
-
-/// Saves the results of each unit in its own folder. The state is left out,
-/// because it only matters once averaged.
-fn save_units(
-    node: &Node,
-    deliveries: &[Delivery],
-    folder: &Path,
-    state: Option<&String>,
-) -> Result<()> {
-    for (unit, delivery) in deliveries.iter().enumerate() {
-        let folder = folder.join(format!("unit-{unit}"));
-        for file in &delivery.results {
-            if Some(&file.path) != state {
-                node.store.copy_out(file, &folder.join(file.safe_path()?))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Combines the states of a round into the one that the next round starts from.

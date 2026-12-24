@@ -7,20 +7,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
+use mulo::control;
+use mulo::jobs::{self, Jobs};
 use mulo::ledger::{History, Ledger, TrustedNode};
 use mulo::machine;
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::Node;
-use mulo::progress::Progress;
+use mulo::progress::End;
 use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::settings::Settings;
 use mulo::store::Store;
-use mulo::submit::run_job;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
-use tokio::task::JoinSet;
 
 pub struct Machine {
     pub name: &'static str,
@@ -123,13 +123,39 @@ impl Machine {
             network: Network::start(key, self.name, &options).await.unwrap(),
             queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
+            jobs: Jobs::default(),
         })
     }
 }
 
 impl SimulatedNode {
-    /// Runs a job sent by this node. Dropping the future cancels the job.
+    /// Sends a job from this node and waits for its results.
     pub async fn submit(&self, job: Job<'_>) -> Result<FinishedJob, String> {
+        let job = self.start_job(job);
+        match job.progress.wait_for_the_end().await {
+            End::Done => {}
+            End::Failed(reason) => return Err(reason),
+            End::Cancelled => panic!("nobody should have cancelled this job"),
+        }
+        let lines = job.progress.report().lines.iter().cloned().collect();
+        Ok(FinishedJob { results: job.results.clone(), lines })
+    }
+
+    /// Sends a job from this node, and cancels it after this time.
+    pub async fn submit_for(&self, time: Duration, job: Job<'_>) {
+        let job = self.start_job(job);
+        tokio::time::sleep(time).await;
+        job.cancel();
+        job.progress.wait_for_the_end().await;
+    }
+
+    /// Sends a job from this node, without waiting for it.
+    pub fn start_job(&self, job: Job<'_>) -> Arc<jobs::Job> {
+        let _runtime = self.handle.enter();
+        jobs::start(&self.node, &self.write_manifest(job), None).unwrap()
+    }
+
+    pub fn write_manifest(&self, job: Job<'_>) -> PathBuf {
         let folder = tempfile::tempdir_in(&self.folder).unwrap().keep();
         fs::create_dir(folder.join("code")).unwrap();
         fs::write(folder.join("code/script"), "the fake runner ignores this").unwrap();
@@ -139,20 +165,13 @@ impl SimulatedNode {
              [work]\n{work}\n[limits]\n{limits}\n[verify]\n{verify}\n"
         );
         fs::write(folder.join("job.toml"), manifest).unwrap();
+        folder.join("job.toml")
+    }
 
-        let results = folder.join("results");
-        let (progress, mut lines) = Progress::new();
-        let work = {
-            let (node, results) = (self.node.clone(), results.clone());
-            async move { run_job(node, &folder.join("job.toml"), &results, progress).await }
-        };
-        let mut task = JoinSet::new();
-        task.spawn_on(work, &self.handle);
-        let end = task.join_next().await.unwrap().unwrap();
-        end.map_err(|error| format!("{error:#}"))?;
-
-        let lines = std::iter::from_fn(|| lines.try_recv().ok()).collect();
-        Ok(FinishedJob { results, lines })
+    /// Answers the commands that arrive at the node's folder, from now on.
+    pub fn listen(&self) {
+        let (node, folder) = (self.node.clone(), self.node.folder.clone());
+        self.handle.spawn(async move { control::listen(node, &folder).await });
     }
 
     /// Decides to trust another node, as its owner would.

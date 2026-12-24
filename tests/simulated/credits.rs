@@ -47,8 +47,8 @@ pub async fn earn_and_spend(time: Duration) -> [(f64, f64); 3] {
     wanted.submit(SMALL).await.unwrap();
 
     introduce(&wanted, &others[2]).await;
-    let use_it = |node| tokio::time::timeout(time, SimulatedNode::submit(node, LARGE));
-    let _ = tokio::join!(use_it(&others[0]), use_it(&others[1]), use_it(&others[2]));
+    let use_it = |node| SimulatedNode::submit_for(node, time, LARGE);
+    tokio::join!(use_it(&others[0]), use_it(&others[1]), use_it(&others[2]));
     // The last units end when the machine notices that nobody wants them.
     tokio::time::sleep(Duration::from_millis(100)).await;
     others.each_ref().map(|other| {
@@ -120,8 +120,7 @@ async fn work_is_paid_even_if_the_job_is_cancelled() {
     introduce(&laptop, &pc).await;
 
     let endless = Job { work: "kind = \"map\"\nunits = 1000", ..SMALL };
-    let patience = Duration::from_secs(1);
-    assert!(tokio::time::timeout(patience, laptop.submit(endless)).await.is_err());
+    laptop.submit_for(Duration::from_secs(1), endless).await;
     assert!(laptop.history_with(&pc).received > 0.0);
 }
 

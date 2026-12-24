@@ -16,11 +16,13 @@ pub mod settings;
 pub mod worker;
 
 // Using other machines.
+pub mod jobs;
 pub mod payment;
 pub mod progress;
 pub mod reduce;
 pub mod requester;
 pub mod round;
+pub mod saving;
 pub mod scheduler;
 pub mod submit;
 pub mod team;

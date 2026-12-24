@@ -1,4 +1,4 @@
-//! How commands such as `mulo submit` talk to the node running on this machine.
+//! How commands such as `mulo share` talk to the node running on this machine.
 //!
 //! They meet at a socket file in the node's folder, which only the owner can
 //! open. Each message is a line of JSON.
@@ -11,12 +11,14 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::commands::{self, Request};
 use crate::node::Node;
-use crate::progress::Progress;
+
+const LINES_WAITING: usize = 100;
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Reply {
@@ -25,8 +27,7 @@ enum Reply {
     Failed(String),
 }
 
-/// Answers the commands of this machine's owner. Dropping this cancels the
-/// commands that are still being carried out.
+/// Answers the commands of this machine's owner.
 pub async fn listen(node: Arc<Node>, folder: &Path) -> Result<()> {
     let path = socket_path(folder);
     ensure!(
@@ -61,15 +62,15 @@ async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
     from.read_line(&mut request).await?;
     let request = serde_json::from_str(&request).context("this command is of another version")?;
 
-    let (progress, mut lines) = Progress::new();
-    let mut work = Box::pin(commands::carry_out(node, request, progress));
+    let (listener, mut lines) = mpsc::channel(LINES_WAITING);
+    let mut work = Box::pin(commands::carry_out(&node, request, &listener));
     let result = loop {
         tokio::select! {
             // Show what happened before saying that it is over.
             biased;
             Some(line) = lines.recv() => send(&mut to, Reply::Line(line)).await?,
             result = &mut work => break result,
-            // Whoever gave the command has gone. Dropping the work cancels it.
+            // Whoever gave the command has gone, and nobody needs the answer.
             _ = from.read_u8() => return Ok(()),
         }
     };

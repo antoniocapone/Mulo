@@ -80,11 +80,11 @@ async fn cancelling_a_job_frees_the_machines_it_was_using() {
     introduce(&laptop, &pc).await;
 
     let endless = Job { run: r#"["train", "1000000"]"#, limits: "cpus = 16", ..LONG_JOB };
-    let patience = Duration::from_millis(500);
-    assert!(tokio::time::timeout(patience, laptop.submit(endless)).await.is_err());
+    let moment = Duration::from_millis(500);
+    laptop.submit_for(moment, endless).await;
 
     let quick = Job { run: r#"["infer"]"#, limits: "cpus = 16", ..LONG_JOB };
-    let job = tokio::time::timeout(patience, pc.submit(quick)).await;
+    let job = tokio::time::timeout(moment, pc.submit(quick)).await;
     assert!(job.expect("the machine is still busy").is_ok());
 }
 

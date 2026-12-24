@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use mulo::commands::Request;
 use mulo::control;
-use mulo::job::Manifest;
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::settings::Changes;
@@ -39,9 +38,16 @@ enum Command {
     Submit {
         /// The file that describes the job, such as examples/unet/train.toml
         manifest: PathBuf,
-        /// Where to save the results [default: results/<name of the job>]
+        /// Where to save them [default: results/NAME, next to the manifest]
         #[arg(long, value_name = "FOLDER")]
         results: Option<PathBuf>,
+    },
+    /// Show the jobs that were sent, and how they are going
+    Jobs,
+    /// Stop a job. The results that are ready stay
+    Cancel {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
     },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
@@ -72,22 +78,27 @@ async fn main() -> Result<()> {
 
     let request = match arguments.command {
         Command::Start { port } => return start(&home, port).await,
-        Command::Submit { manifest, results } => {
-            // Mistakes in the manifest are best shown before anything starts.
-            let name = Manifest::read(&manifest)?.job.name;
-            let results = results.unwrap_or_else(|| PathBuf::from("results").join(name));
-            Request::Submit {
-                manifest: std::path::absolute(manifest)?,
-                results: std::path::absolute(results)?,
-            }
-        }
+        // The node runs in a folder of its own, so it needs whole paths.
+        Command::Submit { manifest, results } => Request::Submit {
+            manifest: std::path::absolute(manifest)?,
+            results: results.map(std::path::absolute).transpose()?,
+        },
+        Command::Jobs => Request::ShowJobs,
+        Command::Cancel { job } => Request::Cancel { job },
         Command::Peers => Request::ShowPeers,
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
     };
-    control::ask(&home, request).await
+    let is_job = matches!(request, Request::Submit { .. });
+    tokio::select! {
+        result = control::ask(&home, request) => result,
+        _ = tokio::signal::ctrl_c(), if is_job => {
+            println!("\nthe job goes on: see \"mulo jobs\" and \"mulo cancel\"");
+            Ok(())
+        }
+    }
 }
 
 /// Shows what the node does, and what goes wrong in the libraries it uses. For
@@ -113,6 +124,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
         result = wait_until_asked_to_stop() => result,
     };
     info!("closing");
+    node.jobs.stop_everything().await;
     node.network.close().await;
     node.runner.stop_everything().await?;
     result

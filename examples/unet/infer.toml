@@ -20,3 +20,8 @@ gpu = "preferred"
 cpus = 2
 memory = "2GB"
 timeout = "5m"
+
+[verify]
+# A GPU and a processor do not round numbers in the same way, so the results of
+# two machines may be this far apart: 0.05 is 5%.
+tolerance = 0.05

@@ -10,11 +10,17 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mulo::job::{Manifest, UnitFile, WorkUnit};
+use mulo::machine::Device;
 use mulo::net::NetworkOptions;
 use mulo::node::Node;
 use mulo::progress::Progress;
-use mulo::scheduler::run_job;
+use mulo::runner::Outcome;
+use mulo::store::Store;
+use mulo::submit::run_job;
+use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
+use tokio::sync::mpsc;
 
 const ENDLESS: &str = "while True: pass";
 
@@ -40,6 +46,19 @@ impl TestNode {
         Ok(results.join("unit-0"))
     }
 
+    /// Runs the check of a job on this state, as if a worker had sent it.
+    async fn check(&self, manifest: &Manifest, state: &[u8]) -> Result<(), String> {
+        let check = manifest.verify.check.clone().unwrap();
+        let mut unit = unit_of(manifest, check, &self.node.store);
+        let (hash, size) = self.node.store.add(state).unwrap();
+        unit.files.push(UnitFile { path: "in/result/checkpoint.safetensors".into(), hash, size });
+        let (output, _lines) = mpsc::channel(100);
+        match self.node.runner.run(&unit, Device::Cpu, output).await.unwrap() {
+            Outcome::Finished { .. } => Ok(()),
+            Outcome::Failed { reason } => Err(reason),
+        }
+    }
+
     async fn run(&self, manifest: &Path, results: &Path) -> Result<(), String> {
         let (progress, _lines) = Progress::new();
         run_job(self.node.clone(), manifest, results, progress)
@@ -63,6 +82,21 @@ fn write_job(folder: &Path, name: &str, script: &str, limits: &str) -> PathBuf {
     job.join("job.toml")
 }
 
+/// The first unit of a job, for tests that run it without a scheduler.
+fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
+    WorkUnit {
+        job: manifest.job.name.clone(),
+        unit: 0,
+        units: 1,
+        round: 0,
+        seed: manifest.job.seed,
+        image: manifest.job.image.clone(),
+        run,
+        limits: manifest.limits.clone(),
+        files: manifest.collect_files(store).unwrap(),
+    }
+}
+
 fn containers_of(folder: &Path) -> usize {
     let filter = format!("label=mulo.node={}", folder.join("node/units").display());
     let output = Command::new("docker").args(["ps", "-aq", "--filter", &filter]).output();
@@ -83,6 +117,16 @@ async fn wait_for_containers(folder: &Path, count: usize) {
 fn overlap(metrics: &Path) -> f64 {
     let metrics: serde_json::Value = serde_json::from_slice(&fs::read(metrics).unwrap()).unwrap();
     metrics["overlap"].as_f64().unwrap()
+}
+
+fn with_all_weights_at_zero(checkpoint: &[u8]) -> Vec<u8> {
+    let tensors = SafeTensors::deserialize(checkpoint).unwrap();
+    let zeros = vec![0; checkpoint.len()];
+    let blank = |(name, tensor): (&str, TensorView)| {
+        let (dtype, shape) = (tensor.dtype(), tensor.shape().to_vec());
+        (name.to_owned(), TensorView::new(dtype, shape, &zeros[..tensor.data().len()]).unwrap())
+    };
+    safetensors::serialize(tensors.iter().map(blank), None).unwrap()
 }
 
 /// Copies the example, so that its results do not end up in the repository.
@@ -121,6 +165,39 @@ async fn a_unet_is_trained_and_then_used() {
         let overlap = overlap(&results.join(format!("unet-infer/unit-{unit}/metrics.json")));
         assert!(overlap > 0.8, "unit {unit} only reached {overlap}");
     }
+}
+
+/// The first round is the hardest to check, because nobody knows yet how good
+/// the network can be.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
+    let test = TestNode::start().await;
+    let example = copy_of_the_unet_example(test.folder.path());
+    test.run(&example.join("draw.toml"), &example.join("data")).await.unwrap();
+
+    let train = fs::read_to_string(example.join("train.toml")).unwrap();
+    let train = train.replace("rounds = 5", "rounds = 1").replace("cpus = 4", "cpus = 2");
+    let train_for = async |steps: &str| {
+        let manifest = example.join(format!("train-{steps}.toml"));
+        fs::write(&manifest, train.replace("\"100\"", &format!("\"{steps}\""))).unwrap();
+        let results = test.folder.path().join(steps);
+        test.run(&manifest, &results).await.unwrap();
+        fs::read(results.join("state/checkpoint.safetensors")).unwrap()
+    };
+    let (trained, untouched) = tokio::join!(train_for("100"), train_for("0"));
+
+    let invented = with_all_weights_at_zero(&trained);
+
+    let manifest = Manifest::read(&example.join("train-100.toml")).unwrap();
+    let (trained, untouched, invented) = tokio::join!(
+        test.check(&manifest, &trained),
+        test.check(&manifest, &untouched),
+        test.check(&manifest, &invented),
+    );
+    assert_eq!(trained, Ok(()));
+    assert!(untouched.unwrap_err().contains("the network has not changed"));
+    assert!(invented.unwrap_err().contains("the loss on unseen pictures went from"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -195,6 +272,25 @@ async fn cancelling_a_job_stops_its_units() {
         // Leaving this block drops the job.
     }
     wait_for_containers(folder, 0).await;
+}
+
+/// Docker goes on creating a container even when nobody waits for it any more.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
+    let test = TestNode::start().await;
+    let script = write_job(test.folder.path(), "endless", ENDLESS, "");
+    let manifest = Manifest::read(&script).unwrap();
+    let unit = unit_of(&manifest, manifest.job.run.clone(), &test.node.store);
+    for milliseconds in (0..100).step_by(5) {
+        let (output, _lines) = mpsc::channel(100);
+        let run = test.node.runner.run(&unit, Device::Cpu, output);
+        let moment = Duration::from_millis(milliseconds);
+        assert!(tokio::time::timeout(moment, run).await.is_err());
+    }
+    // Whatever is still on its way arrives in this time.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    wait_for_containers(test.folder.path(), 0).await;
 }
 
 /// This one uses the real commands, and stops the node as a system would.

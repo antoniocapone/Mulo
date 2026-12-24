@@ -2,9 +2,10 @@
 //!
 //! `worker.rs` is the other side of the same conversation.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 
 use crate::job::{Limits, UnitFile, WorkUnit};
 use crate::net::NodeId;
@@ -31,11 +32,13 @@ pub enum Answer {
 }
 
 /// What a worker gave back for a unit. The files are in our store.
+#[derive(Clone, Default)]
 pub struct Delivery {
     pub results: Vec<UnitFile>,
-    pub seconds: f64,
+    /// How much work it took, in billions of multiplications.
+    pub work: f64,
     /// Keeps the files in the store.
-    _kept: Reservation,
+    _kept: Option<Arc<Reservation>>,
 }
 
 /// Why there are no results.
@@ -43,7 +46,7 @@ pub struct Delivery {
 pub enum Failure {
     /// The unit itself went wrong, and would most likely do so elsewhere too.
     Unit(String),
-    /// The worker left, or did not keep to the rules.
+    /// The worker left, or gave back something that we cannot accept.
     Worker(anyhow::Error),
 }
 
@@ -59,6 +62,7 @@ pub async fn ask_for_turn(
     conversation.say(&request).await?;
     match conversation.hear().await? {
         Message::YourTurn(machine) => {
+            ensure!(machine.speed.is_finite() && machine.speed > 0.0, "its speed makes no sense");
             Ok(Answer::Granted(GrantedTurn { worker, machine, conversation }))
         }
         Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
@@ -75,6 +79,7 @@ impl GrantedTurn {
         store: &Store,
         show: impl Fn(String),
     ) -> Result<Delivery, Failure> {
+        let started = Instant::now();
         self.conversation.say(&Message::Run(Box::new(unit.clone()))).await?;
         self.conversation.hand_over(&unit.files, store).await?;
 
@@ -88,9 +93,12 @@ impl GrantedTurn {
         };
 
         results::check(&results, unit.limits.results)?;
-        let kept = store.reserve(&results)?;
+        let kept = Some(Arc::new(store.reserve(&results)?));
         self.conversation.fetch_missing(&results, store).await?;
-        Ok(Delivery { results, seconds, _kept: kept })
+        results::refuse_hidden_code(&results, store)?;
+        // Nobody can have worked for longer than we have waited.
+        let seconds = seconds.min(started.elapsed().as_secs_f64()).max(0.0);
+        Ok(Delivery { results, work: seconds * self.machine.speed, _kept: kept })
     }
 
     async fn wait_for_the_end(&mut self, show: impl Fn(String)) -> Result<Outcome> {

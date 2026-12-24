@@ -1,0 +1,136 @@
+# How to write a job
+
+A job is a folder of scripts and a manifest: the file that tells Mulo what to
+run, how to split it, and what it needs. The four in
+[examples/unet](../examples/unet) are a good start. This page lists everything
+that a manifest can say.
+
+Paths are relative to the folder of the manifest.
+
+## What to run
+
+```toml
+[job]
+name = "unet-train"
+image = "torch"
+code = "code"
+run = ["python", "/job/train.py", "--steps", "100"]
+seed = 1
+
+[inputs]
+data = "data/unit-0"
+
+[work]
+kind = "map"
+units = 4
+```
+
+| Field | Meaning | If left out |
+|---|---|---|
+| `name` | How the job is called. Results go to `results/NAME` | |
+| `image` | The Docker image to run in. Each owner decides which images may be used on their machine, so a job can only name one of those | |
+| `code` | The folder with the scripts. Units find it in `/job` | |
+| `run` | The command that every unit runs | |
+| `seed` | A number that all units receive, for their random choices | `0` |
+| `[inputs]` | Files or folders to give to every unit. This one appears as `/in/data` | nothing |
+
+**What a unit finds.** Its inputs in `/in`, and in the environment which piece
+of the work is its own: `MULO_UNIT` counts from 0 to `MULO_UNITS` - 1.
+[work_unit.py](../examples/unet/code/work_unit.py) explains all variables. A
+unit has no network, so whatever it needs must be in the image or in its
+inputs.
+
+**What a unit leaves.** The files it writes to `/out`. They must be data:
+`safetensors`, `json`, `csv`, `npy` or `png`. Formats that can carry programs,
+such as pickle, are refused, and so are `npy` files that hold Python objects.
+
+## How to split it
+
+Starting a container takes a second or two, so a unit should last at least half
+a minute.
+
+**Independent units**, for inference or to try several settings, use
+`kind = "map"` as above.
+
+**Training** works in rounds. All units of a round start from the same state,
+and Mulo averages the states they arrive at. The next round starts from there.
+
+```toml
+[job]
+name = "unet-train"
+image = "torch"
+code = "code"
+run = ["python", "/job/train.py", "--steps", "100"]
+
+[work]
+kind = "rounds"
+rounds = 5
+units = 1
+state = "checkpoint.safetensors"
+
+[limits]
+gpu = "preferred"
+cpus = 2
+memory = "4GB"
+timeout = "15m"
+results = "1GB"
+
+[verify]
+replicate = 0.1
+check = ["python", "/job/check.py"]
+```
+
+`state` is the file in `/out` that holds the state. From the second round on,
+units find it in `/in/state`. It must be a `safetensors` file.
+
+With one unit per round this is an ordinary training that saves a checkpoint
+after every round. More units learn from more data in the same time, but only
+if each picks different data, for example with a random generator that depends
+on `MULO_UNIT`.
+
+## What it needs
+
+`[limits]` says what one unit may use. A unit that takes more is stopped, and a
+machine that lends less is not asked. The values above are those used when
+nothing is written.
+
+| Field | Meaning |
+|---|---|
+| `gpu` | `"preferred"` uses the GPU of the machines that lend one. `"required"` leaves out all others. `"never"` always uses the processor |
+| `cpus` | How many processors |
+| `memory` | How much memory, such as `"512MB"` or `"4GB"` |
+| `timeout` | How long it may take, such as `"90s"`, `"15m"` or `"2h"` |
+| `results` | How much it may write to `/out` |
+
+## How to know that results are right
+
+Mulo gives some units to a second machine, without telling anyone, and compares
+the results. It does so more often with a machine it does not know well. When
+two results differ, a third run decides, and whoever was wrong gets nothing
+more from the job. This needs no configuration, but it works only if **the same
+unit always gives the same result**:
+
+- give every random choice a seed that depends on `MULO_SEED`;
+- with PyTorch, call `torch.use_deterministic_algorithms(True)`;
+- do not write times or dates to the results.
+
+By default only machines of the same kind are compared, for example two with the
+same GPU, because others round numbers differently. `[verify]` can do more:
+
+| Field | Meaning | If left out |
+|---|---|---|
+| `replicate` | The share of units to repeat even when a machine is well known, from 0 to 1 | `0` |
+| `tolerance` | How far apart the results of different kinds of machine may be. `0.05` is 5%. Only for `kind = "map"` | they are not compared |
+| `check` | A command that decides whether a result is acceptable | nothing is checked |
+
+**Inference** should set a `tolerance`. Numbers are compared by size, also those
+inside `json` and `csv` files, and pictures by colour.
+
+**Training** should have a `check`. Rounding differences grow at every step, so
+two honest machines of different kinds arrive at different weights, and no
+tolerance can help. The check runs on your own machine for every result that
+comes from another. It finds the result in `/in/result`, next to everything the
+unit received, and refuses it by failing.
+[check.py](../examples/unet/code/check.py) measures whether the network still
+works on pictures it has never seen. A check like this stops results that do
+harm, but it cannot notice that someone skipped a few steps.

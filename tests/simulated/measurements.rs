@@ -1,0 +1,60 @@
+//! Measures how well things work. These are not tests, because there is no
+//! right answer: they print the tables in docs/plan.md.
+//!
+//!     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
+
+use mulo::runner::fake::Behaviour;
+use tokio::task::JoinSet;
+
+use crate::cheaters::{CHEATERS, INFERENCE, TRAINING};
+use crate::simulation::{Job, Machine, introduce};
+
+const JOBS: usize = 20;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it measures, so it cannot fail"]
+async fn measure_how_many_cheaters_are_found() {
+    let checked = Job { verify: r#"check = ["check"]"#, ..TRAINING };
+    println!("\nWorkers found out of {JOBS}, and how many units they did before that.\n");
+    println!("| Worker | Same kind | Other kind, with a tolerance | Other kind, with a check |");
+    println!("|---|---|---|---|");
+    for behaviour in CHEATERS.into_iter().chain([Behaviour::Honest]) {
+        print!("| {behaviour:?} |");
+        for (kind, job) in [("laptop", TRAINING), ("pc", INFERENCE), ("pc", checked)] {
+            let jobs: JoinSet<_> =
+                (0..JOBS).map(|_| units_until_found(behaviour, kind, job)).collect();
+            let found: Vec<usize> = jobs.join_all().await.into_iter().flatten().collect();
+            let units = found.iter().sum::<usize>() as f64 / found.len().max(1) as f64;
+            print!(" {}, after {units:.1} units |", found.len());
+        }
+        println!();
+    }
+}
+
+/// Runs a job with a new worker. Returns how many units it got before it was
+/// found out, if it was.
+async fn units_until_found(
+    behaviour: Behaviour,
+    kind: &'static str,
+    job: Job<'static>,
+) -> Option<usize> {
+    let laptop = Machine::named("laptop").start().await;
+    let worker = Machine { behaviour, kind, ..Machine::named("worker") }.start().await;
+    introduce(&laptop, &worker).await;
+    let job = laptop.submit(job).await.unwrap();
+    let is_found = job.has_shown("worker gave a wrong result") || job.has_shown("not using worker");
+    is_found.then(|| job.units_started_on("worker"))
+}
+
+#[test]
+#[ignore = "it measures, so it cannot fail"]
+fn measure_how_much_work_is_repeated() {
+    println!("\n| Units done by a worker | Repeated by others |\n|---|---|");
+    let mut confirmed = 0.0;
+    for unit in 1..=10_000_u32 {
+        confirmed += mulo::verify::chance_of_repeating(confirmed as u32, 0.0);
+        if [10, 100, 1000, 10_000].contains(&unit) {
+            println!("| {unit} | {confirmed:.0} ({:.1}%) |", 100.0 * confirmed / f64::from(unit));
+        }
+    }
+}

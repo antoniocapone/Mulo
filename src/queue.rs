@@ -81,6 +81,22 @@ impl Queue {
         Ok(if use_gpu { Device::Cuda } else { Device::Cpu })
     }
 
+    /// The same limits, reduced to what this machine lends.
+    pub fn reduced_to_fit(&self, limits: &Limits) -> Limits {
+        let settings = &self.settings;
+        let gpu = match limits.gpu {
+            GpuUse::Required => GpuUse::Preferred,
+            other => other,
+        };
+        Limits {
+            gpu,
+            cpus: limits.cpus.min(settings.cpus),
+            memory: limits.memory.min(settings.memory),
+            timeout: limits.timeout.min(settings.longest_unit),
+            results: limits.results,
+        }
+    }
+
     /// Waits until it is this requester's turn.
     pub async fn wait_for_turn(
         self: &Arc<Queue>,

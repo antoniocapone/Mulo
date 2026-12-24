@@ -4,7 +4,8 @@ use std::fs;
 
 use crate::simulation::{Job, Machine, remaining_error};
 
-const INFERENCE: Job = Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "" };
+const INFERENCE: Job =
+    Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "", verify: "" };
 
 #[tokio::test]
 async fn every_unit_leaves_its_own_results() {
@@ -21,7 +22,7 @@ async fn every_unit_leaves_its_own_results() {
 #[tokio::test]
 async fn each_round_continues_from_the_previous_one() {
     let machine = Machine::named("laptop").start().await;
-    let training = |work| Job { run: r#"["train", "40"]"#, work, limits: "" };
+    let training = |work| Job { run: r#"["train", "40"]"#, work, ..INFERENCE };
     let one = "kind = \"rounds\"\nrounds = 1\nunits = 2\nstate = \"state.safetensors\"";
     let five = one.replace("rounds = 1", "rounds = 5");
 

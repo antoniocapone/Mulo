@@ -21,7 +21,7 @@ pub struct Machine {
     pub processor: String,
     pub cpus: u32,
     pub memory: Size,
-    /// The name of the GPU, or the reason why there is none to lend.
+    /// The GPU and the version of its driver, or why there is none to lend.
     pub gpu: Result<String>,
 }
 
@@ -63,8 +63,8 @@ fn total_memory() -> Option<Size> {
 }
 
 fn find_gpu() -> Result<String> {
-    let names = output_of("nvidia-smi", &["--query-gpu=name", "--format=csv,noheader"])
-        .context("no NVIDIA GPU found")?;
+    let query = ["--query-gpu=name,driver_version", "--format=csv,noheader"];
+    let names = output_of("nvidia-smi", &query).context("no NVIDIA GPU found")?;
     let name = names.lines().next().context("no NVIDIA GPU found")?.trim().to_owned();
 
     let toolkit = output_of("nvidia-ctk", &["--version"])

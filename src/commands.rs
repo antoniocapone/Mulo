@@ -11,7 +11,7 @@ use crate::ledger::TrustedNode;
 use crate::net::{self, fingerprint};
 use crate::node::Node;
 use crate::progress::Progress;
-use crate::scheduler;
+use crate::submit;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -35,7 +35,7 @@ pub enum Request {
 pub async fn carry_out(node: Arc<Node>, request: Request, reply: Progress) -> Result<()> {
     match request {
         Request::Submit { manifest, results } => {
-            scheduler::run_job(node, &manifest, &results, reply).await
+            submit::run_job(node, &manifest, &results, reply).await
         }
         Request::ShowPeers => show_peers(&node, &reply),
         Request::Trust { node: other, address } => trust(&node, &other, address, &reply),
@@ -60,7 +60,11 @@ fn show_peers(node: &Node, reply: &Progress) -> Result<()> {
             }
             _ => "trusted, but not around".to_owned(),
         };
-        show(&other.name, other.id, &state);
+        let wrong_results = match node.ledger.reliability(other.id)? {
+            (_, 0) => String::new(),
+            (_, count) => format!(", wrong results so far: {count}"),
+        };
+        show(&other.name, other.id, &(state + &wrong_results));
     }
     for (id, name) in &neighbours {
         show(name, *id, "not trusted");

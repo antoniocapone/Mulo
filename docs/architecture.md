@@ -32,9 +32,10 @@ and lists the job's scripts and inputs. They are copied to the store,
 [store.rs](../src/store.rs), which names each file after its content. From here
 on a file is known by its hash, and nobody ever needs the same one twice.
 
-**3. The scheduler splits the job into units.** `run_job` in
-[scheduler.rs](../src/scheduler.rs) is the heart of the program: read it first.
-For each round it asks the workers for turns, hands out units, and collects
+**3. The job becomes units, and the scheduler runs them.**
+[submit.rs](../src/submit.rs) goes through the job one round after the other.
+`run_round` in [scheduler.rs](../src/scheduler.rs) is the heart of the program:
+it asks the workers for turns, hands out the units of a round, and collects
 what comes back. [round.rs](../src/round.rs) only keeps the books: which units
 are done, running or still to do.
 
@@ -56,10 +57,41 @@ that sees nothing but its inputs, follows what it prints, and stops it if it
 breaks a limit. What it leaves in `/out` goes through
 [results.rs](../src/results.rs), which only lets plain data pass.
 
-**7. The results come back.** The requester fetches the files it does not have.
-When all units of a round are done, [reduce.rs](../src/reduce.rs) averages
-their states into the one that the next round starts from. The rest is saved in
-the results folder.
+**7. The results come back, and are checked.** The requester fetches the files
+it does not have. The next section explains how it knows that they are right.
+
+**8. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
+averages the states of all units into the one that the next round starts from.
+The rest is saved in the results folder.
+
+## Checking the others
+
+A worker could return anything, by mistake or to save effort. Our own machine
+is the only one we take at its word.
+
+**Second opinions.** When the scheduler gives a unit to another worker, it
+decides in secret whether someone else will run it too.
+`chance_of_repeating` in [verify.rs](../src/verify.rs) says how often: always
+for a newcomer, then less and less as its results are confirmed.
+[audit.rs](../src/audit.rs) keeps the books of these units, and its `judge`
+compares the results with the help of [compare.rs](../src/compare.rs):
+
+| The results | What follows |
+|---|---|
+| Agree | Both workers have one more confirmed result |
+| Differ | The unit runs once more, and the largest group that agrees is right. The scheduler stops using whoever was wrong, and its other units are done again |
+| Differ every time, even on our own machine | The job itself is not repeatable. Nobody is accused, and the scheduler stops comparing |
+
+Only machines of the same kind are compared, unless the job has a tolerance. The
+ledger remembers how many results of each node were confirmed since its last
+wrong one.
+
+**The job's own check.** The author of a job can also write a program that looks
+at every result. `find_fault` in `verify.rs` runs it as one more unit, on our
+own machine.
+
+What this cannot do: two workers that agree to lie in the same way are believed,
+and what a liar did in the earlier rounds of a training stays there.
 
 ## Finding the other machines
 
@@ -88,7 +120,8 @@ delete files again.
 | What happens | What the scheduler does |
 |---|---|
 | A worker disappears | Its unit goes back to the ones still to do |
-| A worker fails twice | It gets no more units of this job |
+| A worker fails twice in a row | It gets no more units of this job |
+| A worker gives a wrong result | The same, and its unconfirmed units are done again |
 | A unit fails | It is tried once more, then the job stops and says why |
 | A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown |
 | Nobody can run the job | It waits for another node to arrive |
@@ -104,7 +137,7 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 |---|---|
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
-| `ledger.sqlite` | The nodes that the owner trusts |
+| `ledger.sqlite` | The nodes that the owner trusts, and how reliable they have been |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
 | `speeds.json` | How fast this machine is, measured once for each image |
@@ -115,5 +148,5 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 | Command | What it tries |
 |---|---|
 | `cargo test --lib` | Each module by itself |
-| `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs) |
+| `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |

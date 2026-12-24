@@ -125,6 +125,48 @@ So results are verified in three ways:
 `scripts/compare-machines.sh` repeats the measurement, also between a processor
 and a GPU.
 
+**Comparing results finds every kind of cheater.** A worker that nobody knows
+joins a simulated job of 12 or 20 units. The table shows how many were found out
+of 20, each in a job of its own:
+
+| What the worker does | Same kind of machine | Another kind, with a tolerance | Another kind, with only the job's check |
+|---|---|---|---|
+| Invents the result | 20 | 20 | 20 |
+| Returns what it received | 20 | 20 | 20 |
+| Does half of the work | 20 | 20 | 0 |
+| Adds a little noise | 20 | 20 | 0 |
+| Works honestly | 0 | 0 | 0 |
+
+A cheater of the same kind had received 2 units on average when it was found.
+The last column shows the limit of a check that only asks whether training
+helped: it stops what does harm, not who works less. We also tried a real U-Net
+on two nodes with real containers. A node that secretly trained for half of the
+steps was found at the first comparison, and the results of an honest one were
+identical to ours, bit by bit.
+
+**Checking costs less and less.** This is how many units of an honest worker
+are repeated by someone else:
+
+| Units it has done | Repeated |
+|---|---|
+| 10 | 6 (58%) |
+| 100 | 22 (22%) |
+| 1000 | 75 (7.5%) |
+| 10000 | 242 (2.4%) |
+
+Patience does not pay for a cheater either. After 100 honest units, one that
+starts to lie gets away with about 7 before it is found, and loses its good
+name.
+
+To repeat these two measurements:
+
+    cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
+
+**The loss of an honest training goes up now and then.** Over 33 rounds of the
+U-Net it never grew by more than 6% in a round, so its check accepts up to 25%.
+The first round is different: made-up weights are about as good as a network
+that has learned nothing, so there the loss must at least halve.
+
 ## Not in this version
 
 The Internet, unknown nodes (they need stronger isolation, such as gVisor),

@@ -10,12 +10,13 @@ works, for training as well as for inference.
 
 - [docs/architecture.md](docs/architecture.md): how the code works. Start here
   to read it.
+- [docs/manifest.md](docs/manifest.md): how to write your own job.
 - [docs/plan.md](docs/plan.md): the goal, the decisions and the measurements
   behind them.
 - [docs/protocol.md](docs/protocol.md): what nodes say to each other.
 
-**State of the project:** nodes on the same network find each other and share
-jobs. Checking results and keeping credit come next.
+**State of the project:** nodes on the same network find each other, share jobs
+and check each other's results. Keeping credit comes next.
 
 ## Try it
 
@@ -74,5 +75,5 @@ and the image made for GPUs:
 Copy one of the manifests in [examples/unet](examples/unet) and change it. Your
 script finds its files in `/job` and `/in`, and must write its results to
 `/out` as `safetensors`, `json`, `csv`, `npy` or `png` files.
-[work_unit.py](examples/unet/code/work_unit.py) shows everything else that a
-script needs to know.
+[docs/manifest.md](docs/manifest.md) explains the rest, including how Mulo makes
+sure that other machines give the right results.

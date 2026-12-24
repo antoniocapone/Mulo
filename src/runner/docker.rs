@@ -48,8 +48,9 @@ const SIZE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 const LAST_LINES: usize = 20;
 /// What a program returns when the system killed it.
 const KILLED: i64 = 137;
-/// How Docker answers whoever asks for the same thing twice.
+/// How Docker answers when it is told twice to remove a container.
 const ALREADY_BEING_REMOVED: u16 = 409;
+const ALREADY_GONE: u16 = 404;
 
 pub struct DockerRunner {
     docker: Docker,
@@ -58,7 +59,7 @@ pub struct DockerRunner {
     pub(super) folder: PathBuf,
     images: HashMap<(String, Device), Image>,
     /// Once this is true, no container starts.
-    closing: RwLock<bool>,
+    closing: Arc<RwLock<bool>>,
 }
 
 /// An approved image. It is remembered by its exact content, so giving its
@@ -95,7 +96,7 @@ impl DockerRunner {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
 
-        let (images, closing) = (HashMap::new(), RwLock::new(false));
+        let (images, closing) = (HashMap::new(), Arc::default());
         let mut runner = DockerRunner { docker, store, folder, images, closing };
         // Some may be left from a crash.
         runner.remove_containers().await?;
@@ -189,6 +190,9 @@ impl DockerRunner {
         })
     }
 
+    /// Docker creates a container that it was asked for even if we stop
+    /// listening. So this always goes on to the end, in a task of its own. If
+    /// nobody wants the container by then, it is dropped and thus removed.
     async fn start_container(
         &self,
         image: &Image,
@@ -196,7 +200,7 @@ impl DockerRunner {
         device: Device,
         inputs: &Path,
     ) -> Result<Container> {
-        let closing = self.closing.read().await;
+        let closing = self.closing.clone().read_owned().await;
         ensure!(!*closing, "the node is closing");
         let environment = [
             format!("MULO_UNIT={}", unit.unit),
@@ -219,16 +223,20 @@ impl DockerRunner {
             ..Default::default()
         };
         let name = format!("mulo-{:016x}", rand::random::<u64>());
-        // The container exists for us before it does for Docker, so that it is
-        // removed even if we are interrupted right here.
-        let container = Container { docker: self.docker.clone(), name };
-        let options = CreateContainerOptionsBuilder::default().name(&container.name).build();
-        self.docker
-            .create_container(Some(options), body)
-            .await
-            .context("cannot create a container")?;
-        self.docker.start_container(&container.name, None::<StartContainerOptions>).await?;
-        Ok(container)
+        let docker = self.docker.clone();
+        let start = async move {
+            let options = CreateContainerOptionsBuilder::default().name(&name).build();
+            docker
+                .create_container(Some(options), body)
+                .await
+                .context("cannot create a container")?;
+            let container = Container { docker: docker.clone(), name };
+            docker.start_container(&container.name, None::<StartContainerOptions>).await?;
+            // Until here, a node that is closing waits for us.
+            drop(closing);
+            Ok(container)
+        };
+        tokio::spawn(start).await?
     }
 
     /// Removes all containers of this node, whatever they are doing.
@@ -410,6 +418,7 @@ async fn remove_container(docker: &Docker, name: &str) {
     let options = RemoveContainerOptionsBuilder::default().force(true).v(true).build();
     match docker.remove_container(name, Some(options)).await {
         Ok(()) => {}
+        Err(DockerError::DockerResponseServerError { status_code: ALREADY_GONE, .. }) => {}
         Err(DockerError::DockerResponseServerError {
             status_code: ALREADY_BEING_REMOVED, ..
         }) => {

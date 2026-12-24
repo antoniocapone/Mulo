@@ -1,4 +1,5 @@
-//! What this node remembers about the others: which ones its owner trusts.
+//! What this node remembers about the others: which ones its owner trusts, and
+//! how reliable their results are.
 //!
 //! It is a small SQLite database, `ledger.sqlite` in the node's folder.
 
@@ -7,7 +8,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::net::NodeId;
 
@@ -16,6 +17,11 @@ const TABLES: &str = "
         node    TEXT PRIMARY KEY,
         name    TEXT NOT NULL,
         address TEXT              -- only if the owner had to type it
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS reliability (
+        node      TEXT PRIMARY KEY,
+        confirmed INTEGER NOT NULL,  -- right results since the last wrong one
+        wrong     INTEGER NOT NULL   -- wrong results, ever
     ) STRICT;
 ";
 
@@ -71,6 +77,40 @@ impl Ledger {
         Ok(nodes)
     }
 
+    /// Another machine got the same result as this node.
+    pub fn record_confirmed(&self, node: NodeId) -> Result<()> {
+        self.database().execute(
+            "INSERT INTO reliability (node, confirmed, wrong) VALUES (?, 1, 0)
+             ON CONFLICT (node) DO UPDATE SET confirmed = confirmed + 1",
+            [node.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// This node gave a wrong result, so it has to earn our confidence again.
+    pub fn record_wrong(&self, node: NodeId) -> Result<()> {
+        self.database().execute(
+            "INSERT INTO reliability (node, confirmed, wrong) VALUES (?, 0, 1)
+             ON CONFLICT (node) DO UPDATE SET confirmed = 0, wrong = wrong + 1",
+            [node.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// How many results of this node were confirmed since the last wrong one,
+    /// and how many were wrong.
+    pub fn reliability(&self, node: NodeId) -> Result<(u32, u32)> {
+        let known = self
+            .database()
+            .query_row(
+                "SELECT confirmed, wrong FROM reliability WHERE node = ?",
+                [node.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(known.unwrap_or((0, 0)))
+    }
+
     fn database(&self) -> MutexGuard<'_, Connection> {
         self.database.lock().unwrap()
     }
@@ -79,6 +119,19 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrong_result_cancels_the_right_ones() {
+        let folder = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&folder.path().join("ledger.sqlite")).unwrap();
+        let node = iroh::SecretKey::generate().public();
+        assert_eq!(ledger.reliability(node).unwrap(), (0, 0));
+        ledger.record_confirmed(node).unwrap();
+        ledger.record_confirmed(node).unwrap();
+        assert_eq!(ledger.reliability(node).unwrap(), (2, 0));
+        ledger.record_wrong(node).unwrap();
+        assert_eq!(ledger.reliability(node).unwrap(), (0, 1));
+    }
 
     #[test]
     fn trust_is_remembered_until_it_is_withdrawn() {

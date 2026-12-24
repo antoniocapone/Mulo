@@ -62,4 +62,6 @@ Nobody has to believe the other side:
 - the unit must have the image and the limits announced with `AskForTurn`;
 - the paths of inputs and results cannot lead out of their folder;
 - results must be of an accepted format, and not larger than the job allows;
+- `npy` files must not contain Python objects, which can carry code;
+- a worker cannot claim to have worked for longer than the requester waited;
 - whatever is shown to a person has its control characters removed.

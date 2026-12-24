@@ -8,7 +8,7 @@ use crate::simulation::{Job, Machine, introduce, wait_until};
 
 /// Eight units of half a second each, on the machines used here.
 const LONG_JOB: Job =
-    Job { run: r#"["train", "1000"]"#, work: "kind = \"map\"\nunits = 8", limits: "" };
+    Job { run: r#"["train", "1000"]"#, work: "kind = \"map\"\nunits = 8", limits: "", verify: "" };
 
 #[tokio::test]
 async fn machines_that_trust_each_other_share_the_units_of_a_job() {
@@ -33,7 +33,7 @@ async fn a_job_survives_a_machine_that_loses_power() {
     };
     let (job, ()) = tokio::join!(laptop.submit(LONG_JOB), accident);
     let job = job.unwrap();
-    assert!(job.has_shown("pc did not finish unit"), "{:?}", job.lines);
+    assert!(job.has_shown("pc failed to do unit"), "{:?}", job.lines);
     for unit in 0..8 {
         assert!(job.results.join(format!("unit-{unit}/state.safetensors")).exists());
     }

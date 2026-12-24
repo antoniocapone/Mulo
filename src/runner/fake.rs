@@ -3,12 +3,15 @@
 //! Its training moves a few numbers towards a hidden target. It behaves like a
 //! real one where it matters: a round continues from the previous one, more
 //! steps give a better result, and different kinds of machine disagree.
+//!
+//! The programs are `train STEPS`, `infer STEPS`, `guess STEPS`, which never
+//! gives the same result twice, and `check`, for the results of `train`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -23,6 +26,7 @@ use crate::store::Store;
 /// The result that holds the state of the fake training.
 pub const STATE: &str = "state.safetensors";
 const WEIGHTS: usize = 32;
+const ANSWERS: u32 = 10;
 
 /// What a worker does with the units it receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,15 +70,16 @@ impl Runner for FakeRunner {
         }
         tokio::time::sleep(time_needed).await;
 
-        let (name, content) = match program.as_str() {
-            "train" => (STATE, self.train(unit, steps)?),
-            "infer" => ("answers.json", self.infer(unit)?),
-            "check" => ("verdict.json", check_that_training_helped(&self.store, unit)?),
-            _ => {
-                return Ok(Outcome::Failed {
-                    reason: format!("there is no program \"{program}\""),
-                });
-            }
+        let result = match program.as_str() {
+            "train" => Ok((STATE, self.train(unit, steps)?)),
+            "infer" => Ok(("answers.json", self.infer(unit)?)),
+            "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
+            "check" => self.check(unit)?.map(|()| ("verdict.json", b"{}".to_vec())),
+            _ => Err(format!("there is no program \"{program}\"")),
+        };
+        let (name, content) = match result {
+            Ok(result) => result,
+            Err(reason) => return Ok(Outcome::Failed { reason }),
         };
         let (hash, size) = self.store.add(content.as_slice())?;
         let results = vec![UnitFile { path: name.into(), hash, size }];
@@ -120,26 +125,33 @@ impl FakeRunner {
         write_state(&weights)
     }
 
-    /// Answers differ a little between kinds of machine, as in real inference.
+    /// The answers are 0, 1, 2 and so on across the units. They differ a little
+    /// between kinds of machine, as in real inference.
     fn infer(&self, unit: &WorkUnit) -> Result<Vec<u8>> {
         let mut rounding = random(&self.kind);
-        let error = match self.behaviour {
-            Behaviour::Honest => rounding.random_range(-1e-6..1e-6),
-            _ => rand::rng().random_range(0.5..1.0),
+        let mut answer = |number: u32| {
+            let right = f64::from(unit.unit * ANSWERS + number);
+            let right = right * (1.0 + rounding.random_range(-1e-6..1e-6));
+            match self.behaviour {
+                Behaviour::DoesHalfTheWork if number < ANSWERS / 2 => right,
+                Behaviour::DoesHalfTheWork | Behaviour::SkipsTheWork => 0.0,
+                Behaviour::InventsTheResult => rand::rng().random_range(0.0..100.0),
+                Behaviour::AddsNoise => right * (1.0 + rand::rng().random_range(-0.1..0.1)),
+                Behaviour::Honest => right,
+            }
         };
-        let answers: Vec<f64> = (0..10).map(|n| f64::from(unit.unit * 10 + n) + error).collect();
+        let answers: Vec<f64> = (0..ANSWERS).map(&mut answer).collect();
         Ok(serde_json::to_vec(&HashMap::from([("answers", answers)]))?)
     }
-}
 
-/// Fails unless the result is closer to the target than the starting state.
-fn check_that_training_helped(store: &Store, unit: &WorkUnit) -> Result<Vec<u8>> {
-    let before = read_state(store, &unit.files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
-    let after = read_state(store, &unit.files, "in/result/")?.context("there is no result")?;
-    if distance_from_target(&after) >= distance_from_target(&before) {
-        bail!("training did not help");
+    /// Accepts a trained state if it is better than the one it started from.
+    fn check(&self, unit: &WorkUnit) -> Result<Result<(), String>> {
+        let files = &unit.files;
+        let before = read_state(&self.store, files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
+        let after = read_state(&self.store, files, "in/result/")?.context("there is no result")?;
+        let has_helped = distance_from_target(&after) < distance_from_target(&before);
+        Ok(has_helped.then_some(()).ok_or("training did not help".into()))
     }
-    Ok(b"{}".to_vec())
 }
 
 /// The numbers that the fake training looks for.

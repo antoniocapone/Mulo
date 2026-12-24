@@ -2,7 +2,9 @@
 //!
 //! This is only bookkeeping. `scheduler.rs` talks to the workers.
 
+use crate::audit::Opinion;
 use crate::job::WorkUnit;
+use crate::net::NodeId;
 use crate::requester::Delivery;
 
 /// A unit that fails this many times stops the job.
@@ -20,9 +22,15 @@ struct Progress {
 
 enum State {
     ToDo,
-    /// Running on a machine of this speed.
-    Running(f64),
-    Done(Delivery),
+    Running {
+        worker: NodeId,
+        speed: f64,
+    },
+    Done {
+        opinion: Opinion,
+        /// Whether we know that the result is right.
+        confirmed: bool,
+    },
 }
 
 impl Round {
@@ -32,7 +40,7 @@ impl Round {
     }
 
     pub fn is_over(&self) -> bool {
-        self.units.iter().all(|progress| matches!(progress.state, State::Done(_)))
+        self.units.iter().all(|progress| matches!(progress.state, State::Done { .. }))
     }
 
     /// Whether a machine of this speed should get one of the units left.
@@ -46,101 +54,159 @@ impl Round {
         for progress in &self.units {
             match progress.state {
                 State::ToDo => left += 1.0,
-                State::Running(speed) => fastest = fastest.max(speed),
-                State::Done(_) => {}
+                State::Running { speed, .. } => fastest = fastest.max(speed),
+                State::Done { .. } => {}
             }
         }
         left > 0.0 && speed * left >= fastest
     }
 
     /// Picks the next unit for a machine of this speed.
-    pub fn hand_out(&mut self, speed: f64) -> Option<WorkUnit> {
+    pub fn hand_out(&mut self, worker: NodeId, speed: f64) -> Option<WorkUnit> {
         if !self.has_work_for(speed) {
             return None;
         }
         let next = self.units.iter_mut().find(|progress| matches!(progress.state, State::ToDo))?;
-        next.state = State::Running(speed);
+        next.state = State::Running { worker, speed };
         Some(next.unit.clone())
     }
 
-    pub fn finished(&mut self, unit: u32, delivery: Delivery) {
-        self.units[unit as usize].state = State::Done(delivery);
+    /// Takes note of a result. If two machines ran the unit, the first counts.
+    pub fn finished(&mut self, unit: u32, opinion: Opinion) {
+        let state = &mut self.units[unit as usize].state;
+        if !matches!(state, State::Done { .. }) {
+            *state = State::Done { opinion, confirmed: false };
+        }
     }
 
-    /// The worker is gone: someone else will run the unit.
-    pub fn put_back(&mut self, unit: u32) {
-        self.units[unit as usize].state = State::ToDo;
+    /// This is the right result, whatever we had before.
+    pub fn confirm(&mut self, unit: u32, opinion: Opinion) {
+        self.units[unit as usize].state = State::Done { opinion, confirmed: true };
     }
 
-    /// The unit went wrong. Returns whether it deserves another attempt.
-    pub fn failed(&mut self, unit: u32) -> bool {
-        self.put_back(unit);
+    /// The worker did not finish: someone else will run the unit.
+    pub fn put_back(&mut self, unit: u32, lost: NodeId) {
+        let state = &mut self.units[unit as usize].state;
+        if matches!(state, State::Running { worker, .. } if *worker == lost) {
+            *state = State::ToDo;
+        }
+    }
+
+    /// The unit went wrong. Returns whether it deserves another attempt. A
+    /// second opinion that fails does not count.
+    pub fn deserves_another_attempt(&mut self, unit: u32, failed_on: NodeId) -> bool {
         let progress = &mut self.units[unit as usize];
-        progress.failures += 1;
+        if matches!(progress.state, State::Running { worker, .. } if worker == failed_on) {
+            progress.failures += 1;
+        }
         progress.failures < MOST_FAILURES
+    }
+
+    /// Takes all units away from a liar, except those that we know are right.
+    /// Returns how many there are to do again.
+    pub fn take_back_from(&mut self, liar: NodeId) -> usize {
+        let mut taken_back = 0;
+        for progress in &mut self.units {
+            let worker = match &progress.state {
+                State::Running { worker, .. } => *worker,
+                State::Done { opinion, confirmed: false } => opinion.worker,
+                _ => continue,
+            };
+            if worker == liar {
+                progress.state = State::ToDo;
+                taken_back += 1;
+            }
+        }
+        taken_back
     }
 
     /// What the units gave back, in order.
     pub fn into_deliveries(self) -> Vec<Delivery> {
-        let done = |progress: Progress| match progress.state {
-            State::Done(delivery) => Some(delivery),
+        let delivery = |progress: Progress| match progress.state {
+            State::Done { opinion, .. } => Some(opinion.delivery),
             _ => None,
         };
-        self.units.into_iter().filter_map(done).collect()
+        self.units.into_iter().filter_map(delivery).collect()
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::job::Limits;
 
-    fn round_of(units: u32) -> Round {
-        let unit = |unit| WorkUnit {
+    pub fn unit(unit: u32) -> WorkUnit {
+        WorkUnit {
             job: "job".into(),
             unit,
-            units,
+            units: 100,
             round: 0,
             seed: 0,
             image: "torch".into(),
             run: vec!["python".into()],
             limits: Limits::default(),
             files: vec![],
-        };
+        }
+    }
+
+    pub fn someone(number: u8) -> NodeId {
+        iroh::SecretKey::from_bytes(&[number; 32]).public()
+    }
+
+    fn round_of(units: u32) -> Round {
         Round::new((0..units).map(unit).collect())
+    }
+
+    fn result_of(worker: NodeId) -> Opinion {
+        Opinion { worker, delivery: Delivery::default() }
     }
 
     #[test]
     fn a_unit_whose_worker_disappears_is_handed_out_again() {
         let mut round = round_of(2);
-        assert_eq!(round.hand_out(1.0).unwrap().unit, 0);
-        assert_eq!(round.hand_out(1.0).unwrap().unit, 1);
-        assert!(round.hand_out(1.0).is_none());
-        round.put_back(0);
-        assert_eq!(round.hand_out(1.0).unwrap().unit, 0);
+        assert_eq!(round.hand_out(someone(1), 1.0).unwrap().unit, 0);
+        assert_eq!(round.hand_out(someone(2), 1.0).unwrap().unit, 1);
+        assert!(round.hand_out(someone(3), 1.0).is_none());
+        round.put_back(0, someone(1));
+        assert_eq!(round.hand_out(someone(3), 1.0).unwrap().unit, 0);
     }
 
     #[test]
     fn a_slow_machine_does_not_get_the_last_units() {
         let mut round = round_of(30);
         let (fast, slow) = (100.0, 10.0);
-        round.hand_out(fast).unwrap();
+        round.hand_out(someone(1), fast).unwrap();
         assert!(round.has_work_for(slow), "29 units are left: the slow machine helps");
         for _ in 0..20 {
-            round.hand_out(fast).unwrap();
+            round.hand_out(someone(1), fast).unwrap();
         }
         assert!(!round.has_work_for(slow), "9 units are left: the fast machine is quicker alone");
     }
 
     #[test]
     fn a_slow_machine_works_when_there_is_no_faster_one() {
-        assert!(round_of(1).hand_out(0.1).is_some());
+        assert!(round_of(1).hand_out(someone(1), 0.1).is_some());
     }
 
     #[test]
     fn a_unit_that_keeps_failing_is_given_up() {
         let mut round = round_of(1);
-        assert!(round.failed(0));
-        assert!(!round.failed(0));
+        round.hand_out(someone(1), 1.0).unwrap();
+        assert!(round.deserves_another_attempt(0, someone(1)));
+        assert!(round.deserves_another_attempt(0, someone(2)), "that was a second opinion");
+        assert!(!round.deserves_another_attempt(0, someone(1)));
+    }
+
+    #[test]
+    fn what_a_liar_did_is_done_again_unless_someone_confirmed_it() {
+        let (liar, honest) = (someone(1), someone(2));
+        let mut round = round_of(4);
+        round.finished(0, result_of(liar));
+        round.finished(1, result_of(liar));
+        round.finished(2, result_of(honest));
+        round.confirm(1, result_of(liar));
+        round.hand_out(liar, 1.0).unwrap();
+        assert_eq!(round.take_back_from(liar), 2);
+        assert_eq!(round.into_deliveries().len(), 2);
     }
 }

@@ -13,6 +13,7 @@ clap = { version = "4.6", features = ["derive"] }
 futures-util = "0.3.34"
 iroh = "1.7"
 iroh-mdns-address-lookup = "0.6.1"
+png = "0.18.1"
 rand = "0.10.5"
 rusqlite = { version = "0.44", features = ["bundled"] }
 safetensors = "0.8"

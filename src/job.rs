@@ -263,6 +263,20 @@ mod tests {
     }
 
     #[test]
+    fn the_manifests_in_the_documentation_are_right() {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["draw", "train", "sweep", "infer"] {
+            Manifest::read(&project.join(format!("examples/unet/{name}.toml"))).unwrap();
+        }
+        let page = fs::read_to_string(project.join("docs/manifest.md")).unwrap();
+        let blocks = page.split("```toml").skip(1).map(|rest| rest.split("```").next().unwrap());
+        let manifests: Vec<Manifest> = blocks.map(|text| Manifest::parse(text).unwrap()).collect();
+        assert_eq!(manifests.len(), 2);
+        // The page says that the limits it shows are the default ones.
+        assert_eq!(manifests[1].limits, Limits::default());
+    }
+
+    #[test]
     fn a_misspelled_word_in_a_manifest_is_not_ignored() {
         let error = Manifest::parse(&TRAINING.replace("rounds =", "round =")).unwrap_err();
         assert!(format!("{error:#}").contains("round"), "{error:#}");

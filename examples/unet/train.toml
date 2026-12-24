@@ -25,3 +25,7 @@ gpu = "preferred"
 cpus = 4
 memory = "4GB"
 timeout = "10m"
+
+[verify]
+# Runs on this machine, for every checkpoint that another one sends back.
+check = ["python", "/job/check.py"]

@@ -2,6 +2,8 @@
 //! but they only pretend to compute, so these tests are fast and need nothing
 //! installed.
 
+mod cheaters;
 mod jobs;
+mod measurements;
 mod network;
 mod simulation;

@@ -13,18 +13,21 @@ use mulo::progress::Progress;
 use mulo::quantity::{Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
-use mulo::scheduler::run_job;
 use mulo::settings::Settings;
 use mulo::store::Store;
+use mulo::submit::run_job;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
 use tokio::task::JoinSet;
 
 pub struct Machine {
     pub name: &'static str,
+    /// Machines of the same kind round numbers in the same way.
+    pub kind: &'static str,
     pub cpus: u32,
     /// Steps of the fake training that it does in a second.
     pub speed: f64,
+    pub behaviour: Behaviour,
 }
 
 pub struct SimulatedNode {
@@ -42,6 +45,7 @@ pub struct Job<'a> {
     pub run: &'a str,
     pub work: &'a str,
     pub limits: &'a str,
+    pub verify: &'a str,
 }
 
 pub struct FinishedJob {
@@ -52,7 +56,8 @@ pub struct FinishedJob {
 
 impl Machine {
     pub fn named(name: &'static str) -> Machine {
-        Machine { name, cpus: 4, speed: 2000.0 }
+        let behaviour = Behaviour::Honest;
+        Machine { name, kind: "laptop", cpus: 4, speed: 2000.0, behaviour }
     }
 
     pub async fn start(self) -> SimulatedNode {
@@ -78,8 +83,8 @@ impl Machine {
         let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
         let runner = FakeRunner {
             store: store.clone(),
-            behaviour: Behaviour::Honest,
-            kind: "simulated".into(),
+            behaviour: self.behaviour,
+            kind: self.kind.into(),
             speed: self.speed,
         };
         let key = iroh::SecretKey::generate();
@@ -103,10 +108,10 @@ impl SimulatedNode {
         let folder = tempfile::tempdir_in(&self.folder).unwrap().keep();
         fs::create_dir(folder.join("code")).unwrap();
         fs::write(folder.join("code/script"), "the fake runner ignores this").unwrap();
-        let Job { run, work, limits } = job;
+        let Job { run, work, limits, verify } = job;
         let manifest = format!(
             "[job]\nname = \"job\"\nimage = \"fake\"\ncode = \"code\"\nrun = {run}\n\
-             [work]\n{work}\n[limits]\n{limits}\n"
+             [work]\n{work}\n[limits]\n{limits}\n[verify]\n{verify}\n"
         );
         fs::write(folder.join("job.toml"), manifest).unwrap();
 
@@ -138,6 +143,12 @@ impl SimulatedNode {
         self.node.network.trust_has_changed();
     }
 
+    /// How many results of another node were confirmed since the last wrong
+    /// one, and how many were wrong.
+    pub fn opinion_of(&self, other: &SimulatedNode) -> (u32, u32) {
+        self.node.ledger.reliability(other.node.id).unwrap()
+    }
+
     pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {
         self.node.network.connected().contains(&other.node.id)
     }
@@ -156,12 +167,15 @@ impl Drop for SimulatedNode {
 
 impl FinishedJob {
     pub fn units_started_on(&self, name: &str) -> usize {
-        let start = format!("on {name}: started");
-        self.lines.iter().filter(|line| line.contains(&start)).count()
+        self.times_shown(&format!("on {name}: started"))
     }
 
     pub fn has_shown(&self, text: &str) -> bool {
-        self.lines.iter().any(|line| line.contains(text))
+        self.times_shown(text) > 0
+    }
+
+    pub fn times_shown(&self, text: &str) -> usize {
+        self.lines.iter().filter(|line| line.contains(text)).count()
     }
 }
 

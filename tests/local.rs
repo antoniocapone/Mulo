@@ -100,21 +100,36 @@ fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
     }
 }
 
+/// Counts the containers of the node in this folder, dead or alive.
 fn containers_of(folder: &Path) -> usize {
-    let filter = format!("label=mulo.node={}", folder.join("node/units").display());
-    let output = Command::new("docker").args(["ps", "-aq", "--filter", &filter]).output();
+    count_containers(folder, &["--all"])
+}
+
+fn count_containers(folder: &Path, options: &[&str]) -> usize {
+    let ours = format!("label=mulo.node={}", folder.join("node/units").display());
+    let mut command = Command::new("docker");
+    let output = command.args(["ps", "--quiet", "--filter", &ours]).args(options).output();
     String::from_utf8(output.unwrap().stdout).unwrap().lines().count()
 }
 
-/// Waits until the node in this folder has this many containers.
-async fn wait_for_containers(folder: &Path, count: usize) {
+/// Waits until the node in this folder runs a unit. A dead container does not
+/// count: it may be the one that measured the speed of the machine.
+async fn wait_for_a_running_unit(folder: &Path) {
+    wait_until("a unit runs", || count_containers(folder, &[]) == 1).await;
+}
+
+async fn wait_until_no_container_is_left(folder: &Path) {
+    wait_until("no container is left", || containers_of(folder) == 0).await;
+}
+
+async fn wait_until(what: &str, is_true: impl Fn() -> bool) {
     for _ in 0..100 {
-        if containers_of(folder) == count {
+        if is_true() {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    panic!("expected {count} containers, but there are {}", containers_of(folder));
+    panic!("waited too long until {what}");
 }
 
 fn overlap(metrics: &Path) -> f64 {
@@ -258,7 +273,7 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
         let error = result.unwrap_err();
         assert!(error.contains(explanation), "expected \"{explanation}\" in: {error}");
     }
-    wait_for_containers(test.folder.path(), 0).await;
+    wait_until_no_container_is_left(test.folder.path()).await;
 }
 
 /// Without care, a worker would be too busy telling the requester what the unit
@@ -281,8 +296,8 @@ async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
     ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
     ours.hand_over(&unit.files, &test.node.store).await.unwrap();
 
-    wait_for_containers(folder, 1).await;
-    wait_for_containers(folder, 0).await;
+    wait_for_a_running_unit(folder).await;
+    wait_until_no_container_is_left(folder).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -294,11 +309,11 @@ async fn cancelling_a_job_stops_its_units() {
         let job = test.run_script("endless", ENDLESS, "");
         tokio::select! {
             result = job => panic!("an endless unit cannot end: {result:?}"),
-            () = wait_for_containers(folder, 1) => {}
+            () = wait_for_a_running_unit(folder) => {}
         }
         // Leaving this block drops the job.
     }
-    wait_for_containers(folder, 0).await;
+    wait_until_no_container_is_left(folder).await;
 }
 
 /// Docker goes on creating a container even when nobody waits for it any more.
@@ -317,7 +332,7 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
     }
     // Whatever is still on its way arrives in this time.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    wait_for_containers(test.folder.path(), 0).await;
+    wait_until_no_container_is_left(test.folder.path()).await;
     // On a busy computer it may take longer, and nothing must be left there.
     test.node.runner.stop_everything().await.unwrap();
 }
@@ -340,7 +355,7 @@ async fn stopping_the_node_stops_its_units() {
     let manifest = write_job(folder.path(), "endless", ENDLESS, "");
     let results = folder.path().join("results");
     let mut job = mulo().arg("submit").arg(manifest).arg("--results").arg(results).spawn().unwrap();
-    wait_for_containers(folder.path(), 1).await;
+    wait_for_a_running_unit(folder.path()).await;
 
     Command::new("kill").arg(node.id().unwrap().to_string()).status().unwrap();
     assert!(node.wait().await.unwrap().success());

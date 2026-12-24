@@ -197,3 +197,4 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 | `cargo test --lib` | Each module by itself |
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |
+| `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |

@@ -43,3 +43,4 @@ If a part would need explaining, rewrite it.
     cargo clippy --all-targets -- -D warnings
     cargo test                              # fast, needs nothing installed
     cargo test --test local -- --ignored    # needs Docker and the torch image
+    scripts/check-discovery.sh              # the same, after a cargo build

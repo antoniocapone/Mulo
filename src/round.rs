@@ -46,19 +46,24 @@ impl Round {
     /// Whether a machine of this speed should get one of the units left.
     ///
     /// A slow machine that takes one of the last units keeps everybody
-    /// waiting. It gets one only if the fastest machine at work could not do
-    /// all that is left in the same time.
+    /// waiting. It gets one only if the others, in the time it needs, could
+    /// not finish what they are doing and then do all that is left. This
+    /// counts as if they had just begun, as they have when a round starts.
     pub fn has_work_for(&self, speed: f64) -> bool {
         let mut left = 0.0;
-        let mut fastest: f64 = 0.0;
+        let mut running = 0.0;
+        let mut done_meanwhile = 0.0;
         for progress in &self.units {
             match progress.state {
                 State::ToDo => left += 1.0,
-                State::Running { speed, .. } => fastest = fastest.max(speed),
+                State::Running { speed: other, .. } => {
+                    running += 1.0;
+                    done_meanwhile += (other / speed).floor();
+                }
                 State::Done { .. } => {}
             }
         }
-        left > 0.0 && speed * left >= fastest
+        left > 0.0 && done_meanwhile < running + left
     }
 
     /// Picks the next unit for a machine of this speed.
@@ -181,6 +186,15 @@ pub mod tests {
             round.hand_out(someone(1), fast).unwrap();
         }
         assert!(!round.has_work_for(slow), "9 units are left: the fast machine is quicker alone");
+    }
+
+    #[test]
+    fn machines_that_are_almost_as_fast_share_a_round() {
+        let mut round = round_of(3);
+        round.hand_out(someone(1), 100.0).unwrap();
+        round.hand_out(someone(2), 90.0).unwrap();
+        assert!(round.has_work_for(80.0), "the others are busy for almost as long");
+        assert!(!round.has_work_for(40.0), "the others are done with everything before it");
     }
 
     #[test]

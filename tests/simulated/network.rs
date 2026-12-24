@@ -21,6 +21,23 @@ async fn machines_that_trust_each_other_share_the_units_of_a_job() {
     assert!(job.results.join("unit-7/state.safetensors").exists());
 }
 
+/// Not even two equal machines measure exactly the same speed.
+#[tokio::test]
+async fn machines_of_similar_speed_train_together() {
+    let laptop = Machine { speed: 2000.0, ..Machine::named("laptop") }.start().await;
+    let pc = Machine { speed: 1700.0, ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    let one_unit_at_a_time = "cpus = 4";
+    let training = Job {
+        work: "kind = \"rounds\"\nrounds = 2\nunits = 2\nstate = \"state.safetensors\"",
+        limits: one_unit_at_a_time,
+        ..LONG_JOB
+    };
+    let job = laptop.submit(training).await.unwrap();
+    assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (2, 2));
+}
+
 #[tokio::test]
 async fn a_job_survives_a_machine_that_loses_power() {
     let laptop = Machine::named("laptop").start().await;

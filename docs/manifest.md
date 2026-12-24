@@ -84,9 +84,14 @@ check = ["python", "/job/check.py"]
 units find it in `/in/state`. It must be a `safetensors` file.
 
 With one unit per round this is an ordinary training that saves a checkpoint
-after every round. More units learn from more data in the same time, but only
-if each picks different data, for example with a random generator that depends
-on `MULO_UNIT`.
+after every round. One machine at a time works on it.
+
+With more units, several machines train together and learn from more data in the
+same time. Each unit must pick different data, for example with a random
+generator that depends on `MULO_UNIT`. A round lasts as long as its slowest
+unit, so ask for as many units as you have machines of similar speed. A machine
+that would only keep the others waiting, such as a laptop next to a GPU, gets
+nothing to do.
 
 ## What it needs
 

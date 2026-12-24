@@ -192,12 +192,19 @@ impl Manifest {
 
     /// Copies the job's scripts and inputs into the store.
     pub fn collect_files(&self, store: &Store) -> Result<Vec<UnitFile>> {
-        let mut files = add_all(store, &self.job.code, "job")?;
-        ensure!(!files.is_empty(), "there are no scripts in {}", self.job.code.display());
+        let mut sources = find_files(&self.job.code, "job")?;
+        ensure!(!sources.is_empty(), "there are no scripts in {}", self.job.code.display());
         for (name, path) in &self.inputs {
-            files.extend(add_all(store, path, &format!("in/{name}"))?);
+            sources.extend(find_files(path, &format!("in/{name}"))?);
         }
-        Ok(files)
+        // Better to know now than when the disk is full.
+        store.check_room_for(sources.iter().map(|(source, _)| size_of(source)).sum())?;
+
+        let add = |(source, path): (PathBuf, String)| {
+            let (hash, size) = store.add_file(&source)?;
+            Ok(UnitFile { path, hash, size })
+        };
+        sources.into_iter().map(add).collect()
     }
 }
 
@@ -217,15 +224,15 @@ fn is_plain_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(is_plain)
 }
 
-/// Stores a file, or a folder with everything in it, under a new name.
-fn add_all(store: &Store, source: &Path, name: &str) -> Result<Vec<UnitFile>> {
+/// Finds a file, or all files in a folder, and the path that a unit will see
+/// for each of them. `name` takes the place of the folder.
+fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
     if !source.is_dir() {
-        let (hash, size) = store.add_file(source)?;
         let path = match source.file_name() {
             Some(file_name) => format!("{name}/{}", file_name.to_string_lossy()),
             None => name.to_owned(),
         };
-        return Ok(vec![UnitFile { path, hash, size }]);
+        return Ok(vec![(source.to_owned(), path)]);
     }
 
     let mut files = Vec::new();
@@ -236,13 +243,19 @@ fn add_all(store: &Store, source: &Path, name: &str) -> Result<Vec<UnitFile>> {
             continue;
         }
         if entry.path().is_dir() {
-            files.extend(add_all(store, &entry.path(), &format!("{name}/{entry_name}"))?);
+            files.extend(find_files(&entry.path(), &format!("{name}/{entry_name}"))?);
         } else {
-            files.extend(add_all(store, &entry.path(), name)?);
+            files.extend(find_files(&entry.path(), name)?);
         }
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.sort_by(|(_, a), (_, b)| a.cmp(b));
     Ok(files)
+}
+
+/// A file that cannot be read counts nothing here: the error comes when it is
+/// copied, and says more.
+fn size_of(file: &Path) -> u64 {
+    fs::metadata(file).map_or(0, |details| details.len())
 }
 
 #[cfg(test)]
@@ -296,25 +309,36 @@ mod tests {
         assert!(Manifest::parse(&with_tolerance).is_err());
     }
 
-    #[test]
-    fn scripts_and_inputs_go_where_the_unit_looks_for_them() {
-        let folder = tempfile::tempdir().unwrap();
+    /// Writes a small job to the disk, with everything it needs.
+    fn job_in(folder: &Path) -> Manifest {
         for file in ["code/train.py", "code/parts/net.py", "code/.secret", "data/a.npy", "one.csv"]
         {
-            let path = folder.path().join(file);
+            let path = folder.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, file).unwrap();
         }
-        let manifest_path = folder.path().join("job.toml");
         let inputs = "[inputs]\ndata = \"data\"\ntable = \"one.csv\"";
-        fs::write(&manifest_path, format!("{TRAINING}\n{inputs}")).unwrap();
+        fs::write(folder.join("job.toml"), format!("{TRAINING}\n{inputs}")).unwrap();
+        Manifest::read(&folder.join("job.toml")).unwrap()
+    }
 
+    #[test]
+    fn scripts_and_inputs_go_where_the_unit_looks_for_them() {
+        let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().join("store"), Size::gigabytes(1)).unwrap();
-        let files = Manifest::read(&manifest_path).unwrap().collect_files(&store).unwrap();
+        let files = job_in(folder.path()).collect_files(&store).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(
             paths,
             ["job/parts/net.py", "job/train.py", "in/data/a.npy", "in/table/one.csv"]
         );
+    }
+
+    #[test]
+    fn a_job_with_too_much_data_is_refused_before_anything_is_copied() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("store"), Size(30)).unwrap();
+        assert!(job_in(folder.path()).collect_files(&store).is_err());
+        assert_eq!(fs::read_dir(folder.path().join("store")).unwrap().count(), 0);
     }
 }

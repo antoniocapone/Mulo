@@ -51,6 +51,18 @@ impl Store {
         *self.limit.lock().unwrap() = limit;
     }
 
+    /// Fails if there will never be room for so many bytes.
+    pub fn check_room_for(&self, size: u64) -> Result<()> {
+        let limit = *self.limit.lock().unwrap();
+        ensure!(
+            size <= limit.0,
+            "there would be {} MB of files in use, but this node keeps at most {limit}: \
+             its owner can raise the limit with \"mulo share --cache\"",
+            size >> 20
+        );
+        Ok(())
+    }
+
     pub fn path(&self, hash: FileHash) -> PathBuf {
         self.folder.join(hash.to_string())
     }
@@ -198,14 +210,9 @@ impl Store {
                 deletable.push((details.modified()?, details.len(), entry.path()));
             }
         }
-        let limit = *self.limit.lock().unwrap();
-        ensure!(
-            in_use <= limit.0,
-            "the files in use would take {} MB, but this node keeps at most {limit}: \
-             its owner can raise the limit with \"mulo share --cache\"",
-            in_use >> 20
-        );
+        self.check_room_for(in_use)?;
 
+        let limit = *self.limit.lock().unwrap();
         let mut total = in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
         deletable.sort();
         for (_, size, path) in deletable {

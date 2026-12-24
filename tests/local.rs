@@ -10,6 +10,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use mulo::net::NetworkOptions;
 use mulo::node::Node;
 use mulo::progress::Progress;
 use mulo::scheduler::run_job;
@@ -25,7 +26,8 @@ struct TestNode {
 impl TestNode {
     async fn start() -> TestNode {
         let folder = tempfile::tempdir().unwrap();
-        let node = Node::start(&folder.path().join("node")).await.unwrap();
+        let alone = NetworkOptions { port: 0, discover: false, ..Default::default() };
+        let node = Node::start(&folder.path().join("node"), &alone).await.unwrap();
         TestNode { folder, node }
     }
 
@@ -206,7 +208,7 @@ async fn stopping_the_node_stops_its_units() {
         command.arg("--home").arg(&home).kill_on_drop(true);
         command
     };
-    let mut node = mulo().arg("start").spawn().unwrap();
+    let mut node = mulo().args(["start", "--port", "0"]).spawn().unwrap();
     while !home.join("control.sock").exists() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

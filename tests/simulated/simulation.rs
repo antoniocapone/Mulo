@@ -1,61 +1,105 @@
-//! Builds nodes that pretend to compute, and jobs for them to run.
+//! Builds machines that pretend to compute, and jobs for them to run.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use mulo::ledger::{Ledger, TrustedNode};
+use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::Node;
 use mulo::progress::Progress;
 use mulo::quantity::{Size, TimeSpan};
+use mulo::queue::Queue;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::scheduler::run_job;
 use mulo::settings::Settings;
 use mulo::store::Store;
 use tempfile::TempDir;
+use tokio::runtime::{self, Runtime};
+use tokio::task::JoinSet;
 
-/// Steps of the fake training that a simulated machine does in a second.
-const SPEED: f64 = 2000.0;
+pub struct Machine {
+    pub name: &'static str,
+    pub cpus: u32,
+    /// Steps of the fake training that it does in a second.
+    pub speed: f64,
+}
 
 pub struct SimulatedNode {
     pub node: Arc<Node>,
+    name: &'static str,
+    /// Every machine has a runtime of its own. Without it nothing in the node
+    /// moves any more, as when a real machine loses power.
+    runtime: Option<Runtime>,
     folder: TempDir,
 }
 
 /// What a job is about, in the words of the manifest.
+#[derive(Clone, Copy)]
 pub struct Job<'a> {
     pub run: &'a str,
     pub work: &'a str,
     pub limits: &'a str,
 }
 
-impl SimulatedNode {
-    pub fn start(name: &str) -> SimulatedNode {
+pub struct FinishedJob {
+    pub results: PathBuf,
+    /// What the owner has seen on the screen.
+    pub lines: Vec<String>,
+}
+
+impl Machine {
+    pub fn named(name: &'static str) -> Machine {
+        Machine { name, cpus: 4, speed: 2000.0 }
+    }
+
+    pub async fn start(self) -> SimulatedNode {
         let folder = tempfile::tempdir().unwrap();
-        let store = Store::open(folder.path().join("files"), Size::gigabytes(1)).unwrap();
-        let store = Arc::new(store);
-        let runner = FakeRunner {
-            store: store.clone(),
-            behaviour: Behaviour::Honest,
-            kind: "simulated".into(),
-            speed: SPEED,
-        };
+        let runtime =
+            runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let name = self.name;
+        let node = runtime.spawn(self.build_node(folder.path().to_owned())).await.unwrap();
+        runtime.spawn(net::run(node.clone()));
+        SimulatedNode { node, name, runtime: Some(runtime), folder }
+    }
+
+    async fn build_node(self, folder: PathBuf) -> Arc<Node> {
         let settings = Settings {
-            name: name.into(),
-            cpus: 4,
+            name: self.name.into(),
+            cpus: self.cpus,
             memory: Size::gigabytes(16),
             gpu: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             images: BTreeMap::new(),
         };
+        let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
+        let runner = FakeRunner {
+            store: store.clone(),
+            behaviour: Behaviour::Honest,
+            kind: "simulated".into(),
+            speed: self.speed,
+        };
         let key = iroh::SecretKey::generate();
-        SimulatedNode { node: Node::assemble(key, settings, store, Arc::new(runner)), folder }
+        let options =
+            NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
+        Arc::new(Node {
+            id: key.public(),
+            name: settings.name.clone(),
+            store,
+            ledger: Ledger::open(&folder.join("ledger.sqlite")).unwrap(),
+            network: Network::start(key, self.name, &options).await.unwrap(),
+            queue: Queue::new(settings),
+            runner: Arc::new(runner),
+        })
     }
+}
 
-    /// Runs a job sent by this node. Returns the folder with its results, or
-    /// why it failed.
-    pub async fn submit(&self, job: Job<'_>) -> Result<PathBuf, String> {
+impl SimulatedNode {
+    /// Runs a job sent by this node. Dropping the future cancels the job.
+    pub async fn submit(&self, job: Job<'_>) -> Result<FinishedJob, String> {
         let folder = tempfile::tempdir_in(&self.folder).unwrap().keep();
         fs::create_dir(folder.join("code")).unwrap();
         fs::write(folder.join("code/script"), "the fake runner ignores this").unwrap();
@@ -67,12 +111,76 @@ impl SimulatedNode {
         fs::write(folder.join("job.toml"), manifest).unwrap();
 
         let results = folder.join("results");
-        let (progress, _lines) = Progress::new();
-        run_job(self.node.clone(), &folder.join("job.toml"), &results, progress)
-            .await
-            .map_err(|error| format!("{error:#}"))?;
-        Ok(results)
+        let (progress, mut lines) = Progress::new();
+        let work = {
+            let (node, results) = (self.node.clone(), results.clone());
+            async move { run_job(node, &folder.join("job.toml"), &results, progress).await }
+        };
+        let mut task = JoinSet::new();
+        task.spawn_on(work, self.runtime.as_ref().unwrap().handle());
+        let end = task.join_next().await.unwrap().unwrap();
+        end.map_err(|error| format!("{error:#}"))?;
+
+        let lines = std::iter::from_fn(|| lines.try_recv().ok()).collect();
+        Ok(FinishedJob { results, lines })
     }
+
+    /// Decides to trust another node, as its owner would.
+    pub fn trust(&self, other: &SimulatedNode) {
+        let address = Some(([127, 0, 0, 1], other.node.network.port()).into());
+        let other = TrustedNode { id: other.node.id, name: other.name.into(), address };
+        self.node.ledger.trust(&other).unwrap();
+        self.node.network.trust_has_changed();
+    }
+
+    pub fn distrust(&self, other: &SimulatedNode) {
+        self.node.ledger.distrust(other.node.id).unwrap();
+        self.node.network.trust_has_changed();
+    }
+
+    pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {
+        self.node.network.connected().contains(&other.node.id)
+    }
+
+    /// Switches the machine off without any warning.
+    pub fn pull_the_plug(self) {
+        drop(self);
+    }
+}
+
+impl Drop for SimulatedNode {
+    fn drop(&mut self) {
+        self.runtime.take().unwrap().shutdown_background();
+    }
+}
+
+impl FinishedJob {
+    pub fn units_started_on(&self, name: &str) -> usize {
+        let start = format!("on {name}: started");
+        self.lines.iter().filter(|line| line.contains(&start)).count()
+    }
+
+    pub fn has_shown(&self, text: &str) -> bool {
+        self.lines.iter().any(|line| line.contains(text))
+    }
+}
+
+/// Makes two nodes trust each other, and waits until they are connected.
+pub async fn introduce(one: &SimulatedNode, other: &SimulatedNode) {
+    one.trust(other);
+    other.trust(one);
+    let are_connected = || one.is_connected_to(other) && other.is_connected_to(one);
+    wait_until("the nodes to be connected", are_connected).await;
+}
+
+pub async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    for _ in 0..1000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("waited too long for {what}");
 }
 
 /// How far the state at the end of a training is from a perfect one.

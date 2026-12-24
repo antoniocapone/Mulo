@@ -22,6 +22,8 @@ pub mod round;
 pub mod scheduler;
 
 // Putting it all together.
+pub mod commands;
 pub mod control;
+pub mod ledger;
 pub mod net;
 pub mod node;

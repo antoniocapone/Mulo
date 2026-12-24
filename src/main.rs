@@ -1,14 +1,19 @@
 //! The `mulo` command.
 
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use mulo::control::{self, Request};
+use mulo::commands::Request;
+use mulo::control;
 use mulo::job::Manifest;
+use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::prelude::*;
 
 /// Share computing power for neural networks with the machines around you.
 #[derive(Parser)]
@@ -23,7 +28,11 @@ struct Arguments {
 #[derive(Subcommand)]
 enum Command {
     /// Run the node, which lends this machine and carries out your jobs
-    Start,
+    Start {
+        /// The UDP port where other nodes reach this one
+        #[arg(long, default_value_t = net::DEFAULT_PORT)]
+        port: u16,
+    },
     /// Run a job and save its results
     Submit {
         /// The file that describes the job, such as examples/unet/train.toml
@@ -32,37 +41,70 @@ enum Command {
         #[arg(long, value_name = "FOLDER")]
         results: Option<PathBuf>,
     },
+    /// Show the nodes around this one, and which of them are trusted
+    Peers,
+    /// Let a node use this machine, and use it in return
+    Trust {
+        /// Its fingerprint, as shown by "mulo peers", or its whole key
+        node: String,
+        /// Where it is, if it cannot be found by itself
+        #[arg(long, value_name = "IP:PORT")]
+        address: Option<SocketAddr>,
+    },
+    /// Stop trusting a node
+    Distrust {
+        /// Its fingerprint, as shown by "mulo peers"
+        node: String,
+    },
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_target(false).init();
+    start_logging()?;
     let arguments = Arguments::parse();
     let home = arguments.home.or_else(default_home).context("choose a folder with --home")?;
 
-    match arguments.command {
-        Command::Start => {
-            let node = Node::start(&home).await?;
-            info!("{} is ready", node.name);
-            let result = tokio::select! {
-                result = control::listen(node.clone(), &home) => result,
-                result = wait_until_asked_to_stop() => result,
-            };
-            info!("closing");
-            node.runner.stop_everything().await?;
-            result
-        }
+    let request = match arguments.command {
+        Command::Start { port } => return start(&home, port).await,
         Command::Submit { manifest, results } => {
             // Mistakes in the manifest are best shown before anything starts.
             let name = Manifest::read(&manifest)?.job.name;
             let results = results.unwrap_or_else(|| PathBuf::from("results").join(name));
-            let request = Request::Submit {
+            Request::Submit {
                 manifest: std::path::absolute(manifest)?,
                 results: std::path::absolute(results)?,
-            };
-            control::ask(&home, request).await
+            }
         }
-    }
+        Command::Peers => Request::ShowPeers,
+        Command::Trust { node, address } => Request::Trust { node, address },
+        Command::Distrust { node } => Request::Distrust { node },
+    };
+    control::ask(&home, request).await
+}
+
+/// Shows what the node does, and what goes wrong in the libraries it uses. For
+/// more, set the variable RUST_LOG, for example to "mulo=debug".
+fn start_logging() -> Result<()> {
+    let wanted = std::env::var("RUST_LOG").unwrap_or("warn,mulo=info".into());
+    let wanted: Targets = wanted.parse().context("RUST_LOG is not valid")?;
+    let lines = tracing_subscriber::fmt::layer().with_target(false);
+    tracing_subscriber::registry().with(lines.with_filter(wanted)).init();
+    Ok(())
+}
+
+/// Runs the node until its owner stops it.
+async fn start(home: &Path, port: u16) -> Result<()> {
+    let node = Node::start(home, &NetworkOptions { port, ..Default::default() }).await?;
+    info!("{} is ready, with the fingerprint {}", node.name, fingerprint(node.id));
+    let result = tokio::select! {
+        result = control::listen(node.clone(), home) => result,
+        result = net::run(node.clone()) => result,
+        result = wait_until_asked_to_stop() => result,
+    };
+    info!("closing");
+    node.network.close().await;
+    node.runner.stop_everything().await?;
+    result
 }
 
 /// Returns when the owner presses Ctrl-C, closes the terminal or stops the

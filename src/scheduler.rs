@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::job::{Manifest, UnitFile, Work, WorkUnit};
@@ -17,7 +18,7 @@ use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::Progress;
 use crate::reduce;
-use crate::requester::{self, Delivery, Failure, GrantedTurn};
+use crate::requester::{self, Answer, Delivery, Failure, GrantedTurn};
 use crate::round::Round;
 use crate::store::Reservation;
 
@@ -40,6 +41,10 @@ struct Scheduler {
     granted: Vec<GrantedTurn>,
     /// What we are waiting for. Each task ends with one event.
     events: JoinSet<Event>,
+    /// Reports when nodes arrive or leave.
+    changes: watch::Receiver<()>,
+    /// Nobody can run this job, and we have already said so.
+    is_stuck: bool,
 }
 
 #[derive(Default)]
@@ -54,7 +59,7 @@ struct WorkerStatus {
 }
 
 enum Event {
-    Answered { worker: NodeId, answer: Result<GrantedTurn> },
+    Answered { worker: NodeId, answer: Result<Answer> },
     Ended { worker: NodeId, unit: u32, result: Result<Delivery, Failure> },
 }
 
@@ -92,6 +97,8 @@ pub async fn run_job(
         workers: HashMap::new(),
         granted: Vec::new(),
         events: JoinSet::new(),
+        changes: node.network.changes(),
+        is_stuck: false,
     };
     for round in 0..rounds {
         let units = scheduler.units_of(round, &inputs, &state);
@@ -140,9 +147,10 @@ impl Scheduler {
         let started = tokio::time::Instant::now();
         while !round.is_over() {
             self.ask_for_turns(&round);
-            self.ensure_someone_can_help()?;
+            self.say_if_stuck();
             tokio::select! {
                 Some(event) = self.events.join_next() => self.handle(event?, &mut round)?,
+                Ok(()) = self.changes.changed() => {}
                 () = tokio::time::sleep_until(started + TIME_TO_ANSWER), if !self.granted.is_empty() => {}
             }
             let everyone_answered = self.workers.values().all(|worker| !worker.asked);
@@ -155,7 +163,10 @@ impl Scheduler {
 
     /// Asks every worker that could help, one turn at a time.
     fn ask_for_turns(&mut self, round: &Round) {
-        for worker in self.node.workers() {
+        let present = self.node.workers();
+        // Whoever leaves and comes back later starts afresh.
+        self.workers.retain(|worker, status| status.asked || present.contains(worker));
+        for worker in present {
             let status = self.workers.entry(worker).or_default();
             // Until a worker says how fast it is, assume the best.
             let is_useful = round.has_work_for(status.speed.unwrap_or(f64::INFINITY));
@@ -175,19 +186,14 @@ impl Scheduler {
         }
     }
 
-    fn ensure_someone_can_help(&self) -> Result<()> {
-        if !self.events.is_empty() || !self.granted.is_empty() {
-            return Ok(());
+    /// A job that nobody can run waits for another node to arrive, as a
+    /// download in eMule waits for someone who has the file.
+    fn say_if_stuck(&mut self) {
+        let is_stuck = self.events.is_empty() && self.granted.is_empty();
+        if is_stuck && !self.is_stuck {
+            self.progress.tell("waiting for a node that can run this job".into());
         }
-        let reasons: Vec<String> = self
-            .workers
-            .iter()
-            .filter_map(|(id, status)| {
-                let reason = status.excluded.as_ref()?;
-                Some(format!("- {}: {reason}", self.node.name_of(*id)))
-            })
-            .collect();
-        bail!("no node can run this job:\n{}", reasons.join("\n"))
+        self.is_stuck = is_stuck;
     }
 
     fn handle(&mut self, event: Event, round: &mut Round) -> Result<()> {
@@ -196,11 +202,12 @@ impl Scheduler {
                 let status = self.workers.entry(worker).or_default();
                 status.asked = false;
                 match answer {
-                    Ok(turn) => {
+                    Ok(Answer::Granted(turn)) => {
                         status.speed = Some(turn.machine.speed);
                         self.granted.push(turn);
                     }
-                    Err(error) => self.exclude(worker, format!("{error:#}")),
+                    Ok(Answer::Refused(reason)) => self.exclude(worker, reason),
+                    Err(error) => self.count_failure(worker, &error),
                 }
             }
             Event::Ended { unit, result: Ok(delivery), .. } => round.finished(unit, delivery),
@@ -213,14 +220,25 @@ impl Scheduler {
                 round.put_back(unit);
                 let name = self.node.name_of(worker);
                 self.progress.tell(format!("{name} did not finish unit {unit}: {error:#}"));
-                let status = self.workers.entry(worker).or_default();
-                status.failures += 1;
-                if status.failures >= MOST_FAILURES {
-                    self.exclude(worker, format!("it failed {MOST_FAILURES} times"));
-                }
+                self.count_failure(worker, &error);
             }
         }
         Ok(())
+    }
+
+    fn count_failure(&mut self, worker: NodeId, error: &anyhow::Error) {
+        let status = self.workers.entry(worker).or_default();
+        status.failures += 1;
+        if status.failures >= MOST_FAILURES {
+            self.exclude(worker, format!("it failed {MOST_FAILURES} times: {error:#}"));
+        }
+    }
+
+    fn describe(&self, unit: &WorkUnit) -> String {
+        match self.manifest.work {
+            Work::Map { .. } => format!("unit {}", unit.unit),
+            Work::Rounds { .. } => format!("round {}, unit {}", unit.round, unit.unit),
+        }
     }
 
     fn exclude(&mut self, worker: NodeId, reason: String) {
@@ -237,7 +255,7 @@ impl Scheduler {
         for turn in turns {
             let Some(unit) = round.hand_out(turn.machine.speed) else { continue };
             let worker = turn.worker;
-            let label = format!("unit {} on {}", unit.unit, self.node.name_of(worker));
+            let label = format!("{} on {}", self.describe(&unit), self.node.name_of(worker));
             self.progress.tell(format!("{label}: started ({})", turn.machine.device.name()));
 
             let (node, progress) = (self.node.clone(), self.progress.clone());

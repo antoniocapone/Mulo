@@ -14,15 +14,9 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 use tracing::warn;
 
+use crate::commands::{self, Request};
 use crate::node::Node;
 use crate::progress::Progress;
-use crate::scheduler;
-
-#[derive(Debug, Serialize, Deserialize)]
-pub enum Request {
-    /// Run a job. It is cancelled if whoever asked for it leaves.
-    Submit { manifest: PathBuf, results: PathBuf },
-}
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Reply {
@@ -68,7 +62,7 @@ async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
     let request = serde_json::from_str(&request).context("this command is of another version")?;
 
     let (progress, mut lines) = Progress::new();
-    let mut work = Box::pin(carry_out(node, request, progress));
+    let mut work = Box::pin(commands::carry_out(node, request, progress));
     let result = loop {
         tokio::select! {
             // Show what happened before saying that it is over.
@@ -84,14 +78,6 @@ async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
     }
     let end = result.map_or_else(|error| Reply::Failed(format!("{error:#}")), |()| Reply::Done);
     send(&mut to, end).await
-}
-
-async fn carry_out(node: Arc<Node>, request: Request, progress: Progress) -> Result<()> {
-    match request {
-        Request::Submit { manifest, results } => {
-            scheduler::run_job(node, &manifest, &results, progress).await
-        }
-    }
 }
 
 async fn send(to: &mut (impl AsyncWriteExt + Unpin), reply: Reply) -> Result<()> {

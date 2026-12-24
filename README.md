@@ -8,11 +8,14 @@ get.
 A job is a folder of scripts, run in a container without network. Any network
 works, for training as well as for inference.
 
+- [docs/architecture.md](docs/architecture.md): how the code works. Start here
+  to read it.
 - [docs/plan.md](docs/plan.md): the goal, the decisions and the measurements
   behind them.
+- [docs/protocol.md](docs/protocol.md): what nodes say to each other.
 
-**State of the project:** a node runs jobs on its own machine. Working together
-over the network comes next.
+**State of the project:** nodes on the same network find each other and share
+jobs. Checking results and keeping credit come next.
 
 ## Try it
 
@@ -39,6 +42,32 @@ each row shows a picture, the right answer and the network's answer.
 
 `mulo submit examples/unet/sweep.toml` trains with four learning rates to see
 which works best.
+
+## Use more machines
+
+Start a node on each machine. They find each other by themselves:
+
+    $ mulo peers
+    laptop               4d3a-a6e1-7381-4d91  this node
+    pc                   17f2-81f4-11e8-6651  not trusted
+
+A node refuses everyone until its owner says otherwise, because whoever it
+trusts can run programs on it. Check that the other machine shows the same
+fingerprint, and trust it. Do this on both machines:
+
+    mulo trust 17f2-81f4-11e8-6651
+
+That is all. From now on `mulo submit` uses both machines, and a job survives if
+one of them is switched off.
+
+There is no port to open. A firewall only has to let mDNS through, as `ufw`
+does by default. Where that is not possible, `mulo peers` explains how to
+connect by hand.
+
+**With an NVIDIA GPU** you also need `nvidia-container-toolkit` 1.17.8 or newer,
+and the image made for GPUs:
+
+    docker build --tag mulo/torch:cuda --file images/torch/Dockerfile.cuda images/torch
 
 ## Write your own job
 

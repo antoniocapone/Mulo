@@ -24,6 +24,12 @@ pub struct GrantedTurn {
     conversation: Conversation,
 }
 
+pub enum Answer {
+    Granted(GrantedTurn),
+    /// This worker cannot run such a unit, for this reason.
+    Refused(String),
+}
+
 /// What a worker gave back for a unit. The files are in our store.
 pub struct Delivery {
     pub results: Vec<UnitFile>,
@@ -48,12 +54,15 @@ pub async fn ask_for_turn(
     mut conversation: Conversation,
     image: &str,
     limits: &Limits,
-) -> Result<GrantedTurn> {
+) -> Result<Answer> {
     let request = Message::AskForTurn { image: image.to_owned(), limits: limits.clone() };
     conversation.say(&request).await?;
     match conversation.hear().await? {
-        Message::YourTurn(machine) => Ok(GrantedTurn { worker, machine, conversation }),
-        other => Err(refusal(other)),
+        Message::YourTurn(machine) => {
+            Ok(Answer::Granted(GrantedTurn { worker, machine, conversation }))
+        }
+        Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
+        _ => Err(out_of_place()),
     }
 }
 
@@ -90,17 +99,15 @@ impl GrantedTurn {
                 // The worker may be anyone: never trust what it wants to show.
                 Message::Output(line) => show(printable(&line)),
                 Message::Ended(outcome) => return Ok(outcome),
-                other => return Err(refusal(other)),
+                Message::Refuse { reason } => return Err(anyhow!(printable(&reason))),
+                _ => return Err(out_of_place()),
             }
         }
     }
 }
 
-fn refusal(message: Message) -> anyhow::Error {
-    match message {
-        Message::Refuse { reason } => anyhow!(printable(&reason)),
-        _ => anyhow!("it said something out of place"),
-    }
+fn out_of_place() -> anyhow::Error {
+    anyhow!("it said something out of place")
 }
 
 impl From<anyhow::Error> for Failure {

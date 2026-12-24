@@ -1,0 +1,97 @@
+//! What happens between machines that trust each other, or do not.
+
+use std::time::Duration;
+
+use mulo::net::fingerprint;
+
+use crate::simulation::{Job, Machine, introduce, wait_until};
+
+/// Eight units of half a second each, on the machines used here.
+const LONG_JOB: Job =
+    Job { run: r#"["train", "1000"]"#, work: "kind = \"map\"\nunits = 8", limits: "" };
+
+#[tokio::test]
+async fn machines_that_trust_each_other_share_the_units_of_a_job() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    let job = laptop.submit(LONG_JOB).await.unwrap();
+    assert!(job.units_started_on("laptop") > 0 && job.units_started_on("pc") > 0);
+    assert!(job.results.join("unit-7/state.safetensors").exists());
+}
+
+#[tokio::test]
+async fn a_job_survives_a_machine_that_loses_power() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    let accident = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pc.pull_the_plug();
+    };
+    let (job, ()) = tokio::join!(laptop.submit(LONG_JOB), accident);
+    let job = job.unwrap();
+    assert!(job.has_shown("pc did not finish unit"), "{:?}", job.lines);
+    for unit in 0..8 {
+        assert!(job.results.join(format!("unit-{unit}/state.safetensors")).exists());
+    }
+}
+
+#[tokio::test]
+async fn a_job_waits_until_a_machine_large_enough_arrives() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { cpus: 16, ..Machine::named("pc") }.start().await;
+
+    let arrival = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        introduce(&laptop, &pc).await;
+    };
+    let large = Job { limits: "cpus = 16", ..LONG_JOB };
+    let (job, ()) = tokio::join!(laptop.submit(large), arrival);
+    let job = job.unwrap();
+    assert!(job.has_shown("not using laptop: it lends 4 CPUs, but the job needs 16"));
+    assert!(job.has_shown("waiting for a node that can run this job"));
+    assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (0, 8));
+}
+
+#[tokio::test]
+async fn cancelling_a_job_frees_the_machines_it_was_using() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { cpus: 16, ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    let endless = Job { run: r#"["train", "1000000"]"#, limits: "cpus = 16", ..LONG_JOB };
+    let patience = Duration::from_millis(500);
+    assert!(tokio::time::timeout(patience, laptop.submit(endless)).await.is_err());
+
+    let quick = Job { run: r#"["infer"]"#, limits: "cpus = 16", ..LONG_JOB };
+    let job = tokio::time::timeout(patience, pc.submit(quick)).await;
+    assert!(job.expect("the machine is still busy").is_ok());
+}
+
+#[tokio::test]
+async fn trust_must_be_mutual() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    laptop.trust(&pc);
+
+    let problem = || laptop.node.network.problem_with(pc.node.id);
+    wait_until("the connection to be refused", || problem().is_some()).await;
+    let advice = format!("run \"mulo trust {}\" there", fingerprint(laptop.node.id));
+    assert!(problem().unwrap().contains(&advice), "{:?}", problem());
+    assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
+}
+
+#[tokio::test]
+async fn a_node_that_is_no_longer_trusted_is_cut_off() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+
+    pc.distrust(&laptop);
+    let problem = || laptop.node.network.problem_with(pc.node.id);
+    wait_until("the laptop to be cut off", || problem().is_some()).await;
+    assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
+}

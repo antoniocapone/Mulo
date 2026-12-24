@@ -1,9 +1,25 @@
 # What nodes say to each other
 
-A conversation is about one work unit. The requester opens it, and it ends when
-either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
+## Before the first word
+
+Nodes connect with QUIC, through the `iroh` library. A node is known by its
+public key, and the connection proves that whoever answers has the secret key
+that goes with it. All traffic is encrypted.
+
+1. Both nodes call each other, from the same UDP port where they listen (47600
+   unless changed). Thanks to this, firewalls take the other's call for an
+   answer to ours, and let it in.
+2. Whoever is called looks up the caller among the nodes it trusts. If it is
+   there, the node opens a stream that says `welcome`. If not, it closes the
+   connection with error 1.
+
+The connection then stays open, and either node can start conversations on it.
+Each conversation has a stream of its own, so many go on at the same time.
 
 ## A whole conversation
+
+A conversation is about one work unit. The requester opens it, and it ends when
+either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
 
     requester                                 worker
 

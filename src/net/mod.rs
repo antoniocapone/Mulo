@@ -1,7 +1,326 @@
-//! Talking to workers. For now the only one is this machine.
+//! Connections with the nodes that this one trusts.
+//!
+//! A connection works in both directions, so two nodes need only one. Both try
+//! to open it, because a firewall may protect either of them. Everything is
+//! encrypted, and each side proves who it is.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::join_all;
+use iroh::endpoint::{
+    Connection, ConnectionError, Incoming, PortmapperConfig, QuicTransportConfig, VarInt, presets,
+};
+use iroh::{Endpoint, EndpointAddr, SecretKey};
+use tokio::sync::{Notify, watch};
+use tracing::{debug, info};
+
+use crate::ledger::TrustedNode;
+use crate::node::Node;
+use crate::worker;
+use discovery::Neighbours;
+use protocol::Conversation;
+
+pub mod discovery;
 pub mod protocol;
 
 /// The public key of a node. It is also its name: nobody can pretend to have
 /// this name without the secret key that goes with it.
 pub type NodeId = iroh::PublicKey;
+
+pub const DEFAULT_PORT: u16 = 47600;
+/// Nodes only understand each other if this text is the same.
+const PROTOCOL: &[u8] = b"mulo/0";
+const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
+const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
+const MOST_CONVERSATIONS: u32 = 64;
+/// Why a connection was closed.
+const NOT_TRUSTED: VarInt = VarInt::from_u32(1);
+
+pub struct NetworkOptions {
+    pub port: u16,
+    /// Whether to look for other nodes. Tests introduce them by hand instead.
+    pub discover: bool,
+    /// A node that says nothing for this long is considered gone.
+    pub longest_silence: Duration,
+}
+
+pub struct Network {
+    endpoint: Endpoint,
+    pub neighbours: Neighbours,
+    /// Two nodes that call each other at the same time end up with two
+    /// connections. That does no harm, because both are served.
+    connections: Mutex<Vec<Connection>>,
+    /// Why some of the trusted nodes could not be reached.
+    problems: Mutex<BTreeMap<NodeId, String>>,
+    /// Changes whenever a node arrives or leaves.
+    changes: watch::Sender<()>,
+    trust_changed: Notify,
+}
+
+impl Default for NetworkOptions {
+    fn default() -> NetworkOptions {
+        NetworkOptions {
+            port: DEFAULT_PORT,
+            discover: true,
+            longest_silence: Duration::from_secs(15),
+        }
+    }
+}
+
+impl Network {
+    pub async fn start(key: SecretKey, name: &str, options: &NetworkOptions) -> Result<Network> {
+        let silence = options.longest_silence;
+        let transport = QuicTransportConfig::builder()
+            .max_idle_timeout(Some(silence.try_into()?))
+            .keep_alive_interval(silence / 4)
+            .max_concurrent_bidi_streams(MOST_CONVERSATIONS.into())
+            .build();
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .secret_key(key)
+            .alpns(vec![PROTOCOL.to_vec()])
+            .transport_config(transport)
+            // Never ask the router to let the Internet in.
+            .portmapper_config(PortmapperConfig::Disabled)
+            .clear_ip_transports()
+            .bind_addr((Ipv4Addr::UNSPECIFIED, options.port))?
+            .bind()
+            .await
+            .with_context(|| {
+                format!("cannot use the UDP port {}: choose another with --port", options.port)
+            })?;
+        let neighbours = match options.discover {
+            true => Neighbours::watch(&endpoint, name).await?,
+            false => Neighbours::default(),
+        };
+        Ok(Network {
+            endpoint,
+            neighbours,
+            connections: Mutex::default(),
+            problems: Mutex::default(),
+            changes: watch::Sender::new(()),
+            trust_changed: Notify::new(),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.endpoint.bound_sockets().first().map_or(0, SocketAddr::port)
+    }
+
+    /// The trusted nodes that can be reached right now.
+    pub fn connected(&self) -> BTreeSet<NodeId> {
+        self.connections.lock().unwrap().iter().map(|other| other.remote_id()).collect()
+    }
+
+    /// Why a trusted node cannot be reached, if we know.
+    pub fn problem_with(&self, node: NodeId) -> Option<String> {
+        self.problems.lock().unwrap().get(&node).cloned()
+    }
+
+    /// Reports when nodes arrive or leave.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// To be called when the owner has changed the nodes to trust. Without
+    /// this, connections would follow a few seconds later.
+    pub fn trust_has_changed(&self) {
+        self.trust_changed.notify_one();
+    }
+
+    /// Starts a conversation about one work unit.
+    pub async fn talk_to(&self, node: NodeId) -> Result<Conversation> {
+        let connection = {
+            let connections = self.connections.lock().unwrap();
+            // If the other machine has just restarted, the older connections
+            // lead nowhere, but we have not noticed yet.
+            let newest = connections.iter().rev().find(|other| other.remote_id() == node);
+            newest.cloned().context("it is gone")?
+        };
+        let (to, from) = connection.open_bi().await?;
+        Ok(Conversation::new(from, to))
+    }
+
+    /// Says goodbye to everyone, so that they do not have to wait to notice.
+    pub async fn close(&self) {
+        self.endpoint.close().await;
+    }
+
+    /// Connects to a node that we trust. It fails if that node does not trust
+    /// us in return.
+    async fn connect(&self, other: &TrustedNode) -> Result<Connection> {
+        let mut address = EndpointAddr::new(other.id);
+        if let Some(known) = other.address {
+            address = address.with_ip_addr(known);
+        }
+        let connection = self.endpoint.connect(address, PROTOCOL).await?;
+        // The other node looks us up, and opens a stream if it trusts us.
+        match connection.accept_uni().await {
+            Ok(_) => Ok(connection),
+            Err(ConnectionError::ApplicationClosed(reason)) if reason.error_code == NOT_TRUSTED => {
+                let own = fingerprint(self.endpoint.id());
+                bail!("it does not trust this node yet: run \"mulo trust {own}\" there")
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn accept(&self, incoming: Incoming, node: &Node) -> Result<Connection> {
+        let connection = incoming.await?;
+        let other = connection.remote_id();
+        if !node.ledger.trusted_nodes()?.iter().any(|trusted| trusted.id == other) {
+            connection.close(NOT_TRUSTED, b"not trusted");
+            bail!("{} is not trusted", node.name_of(other));
+        }
+        let mut welcome = connection.open_uni().await?;
+        welcome.write_all(b"welcome").await?;
+        welcome.finish()?;
+        Ok(connection)
+    }
+
+    fn add(&self, connection: Connection, name: &str) {
+        let other = connection.remote_id();
+        if !self.connected().contains(&other) {
+            info!("connected to {name}");
+        }
+        self.connections.lock().unwrap().push(connection);
+        self.problems.lock().unwrap().remove(&other);
+        self.changes.send_replace(());
+    }
+
+    fn remove(&self, connection: &Connection, name: &str) {
+        let is_another = |other: &Connection| other.stable_id() != connection.stable_id();
+        self.connections.lock().unwrap().retain(is_another);
+        if !self.connected().contains(&connection.remote_id()) {
+            info!("{name} is gone");
+        }
+        self.changes.send_replace(());
+    }
+
+    /// Closes the connections with nodes that are not among the trusted ones.
+    fn close_untrusted(&self, trusted: &[TrustedNode]) {
+        for connection in self.connections.lock().unwrap().iter() {
+            if !trusted.iter().any(|node| node.id == connection.remote_id()) {
+                connection.close(NOT_TRUSTED, b"no longer trusted");
+            }
+        }
+    }
+}
+
+/// Keeps this node connected with those it trusts, and serves their requests,
+/// until the network is closed.
+pub async fn run(node: Arc<Node>) -> Result<()> {
+    tokio::select! {
+        result = keep_connected(&node) => result,
+        () = accept_connections(&node) => Ok(()),
+    }
+}
+
+async fn accept_connections(node: &Arc<Node>) {
+    while let Some(incoming) = node.network.endpoint.accept().await {
+        let node = node.clone();
+        tokio::spawn(async move {
+            match node.network.accept(incoming, &node).await {
+                Ok(connection) => serve(node, connection).await,
+                Err(error) => debug!("refused a connection: {error:#}"),
+            }
+        });
+    }
+}
+
+/// Regularly tries to reach the trusted nodes that are missing.
+async fn keep_connected(node: &Arc<Node>) -> Result<()> {
+    loop {
+        let trusted = node.ledger.trusted_nodes()?;
+        node.network.close_untrusted(&trusted);
+
+        let connected = node.network.connected();
+        let neighbours = node.network.neighbours.list();
+        let missing = trusted.into_iter().filter(|other| {
+            let can_be_found = neighbours.contains_key(&other.id) || other.address.is_some();
+            can_be_found && !connected.contains(&other.id)
+        });
+        join_all(missing.map(|other| try_to_reach(node, other))).await;
+
+        tokio::select! {
+            () = tokio::time::sleep(TIME_BETWEEN_ATTEMPTS) => {}
+            () = node.network.trust_changed.notified() => {}
+        }
+    }
+}
+
+async fn try_to_reach(node: &Arc<Node>, other: TrustedNode) {
+    let attempt = tokio::time::timeout(TIME_TO_CONNECT, node.network.connect(&other)).await;
+    let problem = match attempt {
+        Ok(Ok(connection)) => {
+            tokio::spawn(serve(node.clone(), connection));
+            return;
+        }
+        Ok(Err(error)) => format!("{error:#}"),
+        Err(_) => "it does not answer".into(),
+    };
+    node.network.problems.lock().unwrap().insert(other.id, problem);
+}
+
+/// Serves the units that the other node sends, until the connection ends.
+async fn serve(node: Arc<Node>, connection: Connection) {
+    let other = connection.remote_id();
+    let name = node.name_of(other);
+    node.network.add(connection.clone(), &name);
+    while let Ok((to, from)) = connection.accept_bi().await {
+        let (node, name) = (node.clone(), name.clone());
+        tokio::spawn(async move {
+            let conversation = Conversation::new(from, to);
+            if let Err(error) = worker::serve(&node, other, conversation).await {
+                info!("could not run a unit for {name}: {error:#}");
+            }
+        });
+    }
+    node.network.remove(&connection, &name);
+}
+
+/// The beginning of a node's key: short enough for a person to compare, but
+/// making another key that starts the same way would take thousands of years.
+pub fn fingerprint(node: NodeId) -> String {
+    let start = &node.to_string()[..16];
+    let groups: Vec<&str> = (0..4).map(|group| &start[group * 4..group * 4 + 4]).collect();
+    groups.join("-")
+}
+
+/// Finds a node from its whole key, or from its fingerprint if it is one of
+/// those that we `know`.
+pub fn find(text: &str, know: impl IntoIterator<Item = NodeId>) -> Result<NodeId> {
+    if let Ok(node) = text.parse() {
+        return Ok(node);
+    }
+    let start = text.replace('-', "").to_lowercase();
+    ensure!(start.len() >= 16, "\"{text}\" is too short: write the whole fingerprint");
+    know.into_iter()
+        .find(|node| node.to_string().starts_with(&start))
+        .with_context(|| format!("no node with the fingerprint {text} is around"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_node_is_found_from_its_fingerprint_or_its_whole_key() {
+        let [node, other] = [7, 8].map(|seed| SecretKey::from_bytes(&[seed; 32]).public());
+        let fingerprint = fingerprint(node);
+        assert_eq!(fingerprint.len(), 19);
+        assert_eq!(find(&fingerprint, [other, node]).unwrap(), node);
+        assert_eq!(find(&fingerprint.to_uppercase(), [other, node]).unwrap(), node);
+        assert_eq!(find(&node.to_string(), []).unwrap(), node);
+        assert!(find(&fingerprint, [other]).is_err());
+    }
+
+    #[test]
+    fn part_of_a_fingerprint_is_refused_because_it_could_be_imitated() {
+        let node = SecretKey::from_bytes(&[7; 32]).public();
+        assert!(find(&fingerprint(node)[..9], [node]).is_err());
+    }
+}

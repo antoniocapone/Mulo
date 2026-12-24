@@ -16,6 +16,7 @@ open. [plan.md](plan.md) explains why things are done this way.
 | round | A set of units that start from the same state |
 | state | What one round leaves to the next, such as a network's weights |
 | turn | Permission to run one unit on a worker |
+| peer | Another node nearby. It is only used if both owners trust each other |
 
 ## Following a job
 
@@ -40,7 +41,9 @@ are done, running or still to do.
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
 is the other, and [protocol.rs](../src/net/protocol.rs) holds what they can
-say. [protocol.md](protocol.md) shows a whole conversation. The machine that
+say. [protocol.md](protocol.md) shows a whole conversation.
+
+`talk_to` in [node.rs](../src/node.rs) opens the conversation. The machine that
 sent the job is a worker too, and is spoken to in the same way, only through
 memory instead of the network.
 
@@ -57,6 +60,17 @@ breaks a limit. What it leaves in `/out` goes through
 When all units of a round are done, [reduce.rs](../src/reduce.rs) averages
 their states into the one that the next round starts from. The rest is saved in
 the results folder.
+
+## Finding the other machines
+
+[discovery.rs](../src/net/discovery.rs) announces this node on the local
+network and listens for others. What it hears proves nothing, so it is only
+used to know where to call.
+
+[net/mod.rs](../src/net/mod.rs) keeps a connection open with every node that
+our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection
+proves who is on the other side. `serve` then waits for the other node to start
+conversations, and hands each one to `worker.rs`.
 
 ## Stopping
 
@@ -77,6 +91,10 @@ delete files again.
 | A worker fails twice | It gets no more units of this job |
 | A unit fails | It is tried once more, then the job stops and says why |
 | A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown |
+| Nobody can run the job | It waits for another node to arrive |
+
+A machine that loses power cannot say goodbye. It counts as gone after 15
+seconds of silence.
 
 ## What a node keeps on disk
 
@@ -86,6 +104,7 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 |---|---|
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
+| `ledger.sqlite` | The nodes that the owner trusts |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
 | `speeds.json` | How fast this machine is, measured once for each image |
@@ -96,5 +115,5 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 | Command | What it tries |
 |---|---|
 | `cargo test --lib` | Each module by itself |
-| `cargo test --test simulated` | Whole jobs on real nodes that only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs) |
+| `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs) |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |

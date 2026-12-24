@@ -29,7 +29,8 @@ Build the image that jobs run in, and the `mulo` command:
     docker build --tag mulo/torch:cpu --file images/torch/Dockerfile.cpu images/torch
     cargo install --path .
 
-Start the node, and leave it running:
+If your terminal cannot find `mulo` afterwards, add `~/.cargo/bin` to your
+`PATH`. Start the node, and leave it running:
 
     mulo start
 

@@ -2,7 +2,8 @@
 
 This page follows one job through the code, from the command that sends it to
 its results. Read it with the source next to you: every step names the file to
-open. [plan.md](plan.md) explains why things are done this way.
+open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
+[plan.md](plan.md) explains why things are done this way.
 
 ## The words
 
@@ -26,7 +27,8 @@ open. [plan.md](plan.md) explains why things are done this way.
 
 **1. The command meets the node.** [main.rs](../src/main.rs) reads the command
 and passes it on, because the work is done by the node that is already running.
-They talk through a socket file, see [control.rs](../src/control.rs). If you
+They talk through a socket file, see [control.rs](../src/control.rs), and
+[commands.rs](../src/commands.rs) lists all that the node can be asked. If you
 press Ctrl-C the socket closes, and the node cancels the job.
 
 **2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
@@ -56,7 +58,8 @@ much of the machine its owner lends ([settings.rs](../src/settings.rs)) and how
 much is in use. A requester waits there until it is its turn. If several are
 waiting, their credit decides who is next, as explained below.
 
-**6. The unit runs.** [docker.rs](../src/runner/docker.rs) starts a container
+**6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
+means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container
 that sees nothing but its inputs, follows what it prints, and stops it if it
 breaks a limit. What it leaves in `/out` goes through
 [results.rs](../src/results.rs), which only lets plain data pass.
@@ -107,7 +110,9 @@ itself credit.
 **Earning.** Once nobody is going to repeat a unit any more, `pay` in
 `scheduler.rs` adds its price to what we owe the worker, and sends the worker a
 receipt. [payment.rs](../src/payment.rs) finds the price: all units of a job are
-worth the same, so a slow machine does not earn more than a fast one.
+worth the same, so a slow machine does not earn more than a fast one. Work is
+speed multiplied by time, and every node measures its own speed with a small
+training, in [speed.rs](../src/runner/speed.rs).
 
 **Spending.** When that worker sends us a job of its own, it waits in our queue
 like anyone else, but it gets more turns than those to whom we owe less.
@@ -136,8 +141,9 @@ because then nothing but our own measures counts.
 ## Finding the other machines
 
 [discovery.rs](../src/net/discovery.rs) announces this node on the local
-network and listens for others. What it hears proves nothing, so it is only
-used to know where to call.
+network and listens for others. It starts again when the network changes, as
+happens to laptops. What it hears proves nothing, so it is only used to know
+where to call.
 
 [net/mod.rs](../src/net/mod.rs) keeps a connection open with every node that
 our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection

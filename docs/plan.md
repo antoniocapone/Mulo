@@ -182,6 +182,20 @@ U-Net it never grew by more than 6% in a round, so its check accepts up to 25%.
 The first round is different: made-up weights are about as good as a network
 that has learned nothing, so there the loss must at least halve.
 
+## Still to try on a GPU
+
+Everything above was measured on processors. On a machine with an NVIDIA GPU,
+these are the first things to look at:
+
+1. `mulo start` says that the image is ready on `cuda`. If not, it says why.
+2. A training sent from another machine says `started (cuda)`, and the network
+   it returns passes the check in `check.py`.
+3. An inference that both a GPU and a processor work on accuses neither. If it
+   does, they differ by more than the `tolerance` in `infer.toml`, which is too
+   strict.
+4. `scripts/compare-machines.sh` shows how far training drifts apart between the
+   two. We expect about as much as between two different processors.
+
 ## Not in this version
 
 The Internet, unknown nodes (they need stronger isolation, such as gVisor),

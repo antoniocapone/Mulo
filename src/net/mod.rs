@@ -104,8 +104,9 @@ impl Network {
             trust_changed: Notify::new(),
         };
         if options.discover {
-            let (neighbours, own_id) = (network.neighbours.clone(), network.endpoint.id());
-            tokio::spawn(neighbours.watch(own_id, name.to_owned(), network.port()));
+            let (neighbours, own_address) =
+                (network.neighbours.clone(), network.endpoint.watch_addr());
+            tokio::spawn(neighbours.watch(own_address, name.to_owned(), network.port()));
         }
         Ok(network)
     }

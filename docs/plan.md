@@ -32,6 +32,7 @@ spreading work that is independent.
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
 | Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
+| After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 
@@ -187,6 +188,13 @@ U-Net it never grew by more than 6% in a round, so its check accepts up to 25%.
 The first round is different: made-up weights are about as good as a network
 that has learned nothing, so there the loss must at least halve.
 
+**Being ready for a crash costs milliseconds.** A result only counts as done
+once it is on the disk for good. For a small file this takes 3 milliseconds, 2
+of them to write it down in the diary, and for a file of 200 MB a tenth of a
+second. When we killed the node in the third round of a U-Net training and
+started it again, the network came out the same, bit by bit, as without the
+crash.
+
 ## Still to try on a GPU
 
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
@@ -205,5 +213,4 @@ these are the first things to look at:
 
 The Internet, unknown nodes (they need stronger isolation, such as gVisor),
 credit shared between more than two nodes, Windows and macOS, images brought by
-jobs, networks split across machines, jobs that go on after their node has
-stopped, and using the page from another device.
+jobs, networks split across machines, and using the page from another device.

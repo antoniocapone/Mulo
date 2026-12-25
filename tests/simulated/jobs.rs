@@ -37,6 +37,23 @@ async fn each_round_continues_from_the_previous_one() {
 }
 
 #[tokio::test]
+async fn a_training_can_start_from_the_state_that_another_has_left() {
+    let machine = Machine::named("laptop").start().await;
+    let work = "kind = \"rounds\"\nrounds = 1\nunits = 1\nstate = \"state.safetensors\"";
+    let training = Job { run: r#"["train", "40"]"#, work, ..INFERENCE };
+    let first = machine.submit(training).await.unwrap();
+
+    let manifest = machine.write_manifest(training);
+    let inputs = format!("[inputs]\nstate = {:?}\n", first.results.join("state"));
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, inputs + &text).unwrap();
+    let second = machine.start_from(&manifest).unwrap().number;
+    let second = machine.wait_for(second).await.unwrap();
+    let (first, second) = (remaining_error(&first.results), remaining_error(&second.results));
+    assert!(second < first / 2.0, "the error only went from {first} to {second}");
+}
+
+#[tokio::test]
 async fn a_unit_that_keeps_failing_stops_the_job_and_says_why() {
     let machine = Machine::named("laptop").start().await;
     let job = machine.submit(Job { run: r#"["nonsense"]"#, ..INFERENCE }).await;

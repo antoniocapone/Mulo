@@ -21,7 +21,7 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS jobs (
         number   INTEGER PRIMARY KEY AUTOINCREMENT,
         path     TEXT NOT NULL,  -- where the manifest is
-        manifest TEXT NOT NULL,  -- what it said when the job was sent
+        manifest TEXT NOT NULL,  -- what it said when the job was sent, or resumed
         results  TEXT NOT NULL,  -- the folder where they go
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left

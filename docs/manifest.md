@@ -93,6 +93,23 @@ unit, so ask for as many units as you have machines of similar speed. A machine
 that would only keep the others waiting, such as a laptop next to a GPU, gets
 nothing to do.
 
+To start from a state that you already have, give it as an input called `state`,
+for example with `state = "results/unet-train/state"` under `[inputs]`. The first
+round finds it in `/in/state`, as if another round had left it there.
+
+## How to go on with it
+
+If the node stops, its jobs go on by themselves when it starts again, just as
+they were sent. A job that failed, was cancelled or is done goes on when you say
+so, with `mulo resume`. The manifest, the scripts and the inputs are then read
+again, so you can change them first. What is done stays as it is:
+
+- **A training** goes on from the end of its last round, and a larger number of
+  `rounds` makes it longer. A round that was interrupted starts again from its
+  beginning, so with short rounds there is less to lose.
+- **Independent units** that are done are not repeated, so their number cannot
+  change. To have one done again, delete its folder from the results.
+
 ## What it needs
 
 `[limits]` says what one unit may use. A unit that takes more is stopped, and a

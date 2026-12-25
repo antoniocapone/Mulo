@@ -48,9 +48,14 @@ and the network's answer.
 `mulo submit examples/unet/sweep.toml` trains with four learning rates to see
 which works best.
 
-A job goes on even if you close the terminal that sent it, for as long as the
-node is running. `mulo jobs` shows how it is going, and `mulo cancel` stops it.
-Either way, the results that were ready are already saved.
+A job goes on even if you close the terminal that sent it. If the node stops,
+even because the power is cut, its jobs go on when it starts again: a training
+from its last round. `mulo jobs` shows how they are going, and `mulo cancel`
+stops one.
+
+A job that failed or was cancelled keeps what was ready. Once you have corrected
+what was wrong, `mulo resume` goes on from there. It can also make a training
+longer: write a larger number of `rounds` in its manifest first.
 
 ## Use it from a page
 
@@ -71,8 +76,8 @@ logged in, stop the node in the terminal and run:
 
     mulo install
 
-Run it again after an update of Mulo. This starts the node anew, so the jobs
-that are running stop. `mulo uninstall` undoes it.
+Run it again after an update of Mulo: the node starts anew, and its jobs go on.
+`mulo uninstall` undoes it.
 
 If a machine only lends its power, and nobody is usually logged in, run
 `loginctl enable-linger` on it too: its node will start with the computer.

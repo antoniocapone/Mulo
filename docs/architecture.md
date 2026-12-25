@@ -32,7 +32,8 @@ They talk through a socket file, see [control.rs](../src/control.rs), and
 in the browser asks for the same things, as explained [below](#the-page).
 
 From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
-going even if you close the terminal. The job writes how it is going in a
+going even if you close the terminal, or if the node stops and
+[starts again](#going-on-after-a-stop). The job writes how it is going in a
 report, [progress.rs](../src/progress.rs), and the terminal reads it there.
 
 **2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
@@ -79,6 +80,8 @@ keeps what was ready.
 
 **9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
+It is saved too, and the [diary](../src/diary.rs) writes down that the round is
+over.
 
 ## Checking the others
 
@@ -207,7 +210,34 @@ a worker disappears, seen from the other side.
 
 This is why several types have a `Drop` with a purpose: `Container` removes
 itself, `Turn` frees its part of the machine, `Reservation` lets the store
-delete files again, `ResultsFolder` leaves no empty folder behind.
+delete files again.
+
+## Going on after a stop
+
+A node may stop at any moment: its owner logs out, Mulo is updated, the power is
+cut. So [diary.rs](../src/diary.rs) keeps on the disk which jobs there are, the
+files that each of them started with, and what is done.
+
+**What counts as done.** If the units are independent, each one whose results
+are saved. In a training only whole rounds count, because what a round leaves is
+all that the next one needs. The round that was interrupted starts again from
+its beginning. On the same kind of machine a unit always gives the same result,
+so the training ends as if nothing had happened.
+
+**In which order.** `saving.rs` puts the results on the disk first, and only
+then tells the diary that they are done. When it has to delete some, it tells
+the diary first. So whenever the node stops, at worst something is done twice.
+
+**By itself.** When the node starts, `go_on` in `jobs.rs` takes up the jobs that
+have not ended. They use the manifest, the scripts and the inputs that they were
+sent with, whatever has happened to those files since. First they wait half a
+minute at most for the machines that our owner trusts, because a node that has
+just started has not found them yet.
+
+**When our owner says so.** `resume` takes up a job that has ended: it failed,
+was cancelled, or is done but could do more rounds. This time the manifest, the
+scripts and the inputs are read again, because our owner may have corrected
+them.
 
 ## When something goes wrong
 
@@ -234,6 +264,7 @@ this folder while it runs, so there is never a second one.
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
 | `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, and the credit of each |
+| `jobs.sqlite` | The diary: the last 50 jobs, and how far each of them has got |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
 | `speeds.json` | How fast this machine is, measured once for each image |
@@ -245,7 +276,7 @@ this folder while it runs, so there is never a second one.
 |---|---|
 | `cargo test --lib` | Each module by itself |
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
-| `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |
+| `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, what a unit is not allowed to do, and a training whose node is killed |
 | `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |
 
 The simulated tests also use the page as a browser would, but they do not look

@@ -8,15 +8,18 @@ use std::time::Duration;
 
 use chrono::{DateTime, DurationRound, Local, TimeDelta, Timelike};
 
-use crate::quantity::Hours;
+use crate::quantity::{Hours, TimeSpan};
 
+/// With a longer one, a time such as 23:30 would not say on which day.
+pub const LONGEST_NOTICE: TimeSpan = TimeSpan::minutes(24 * 60);
 /// The clock may jump, for example when a computer wakes up after a night, and
 /// a program that sleeps until a given time would not notice.
 const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Availability {
     /// Others may use the machine, with no end in sight.
+    #[default]
     Always,
     Until(DateTime<Local>),
     NotNow,
@@ -38,6 +41,30 @@ impl Availability {
         end.map_or(Availability::Always, Availability::Until)
     }
 
+    /// For how long the machine is still lent. Missing if no end is in sight.
+    pub fn time_left(self) -> Option<TimeSpan> {
+        match self {
+            Availability::Always => None,
+            Availability::Until(end) => {
+                let time_left = (end - Local::now()).to_std().unwrap_or_default();
+                Some(TimeSpan(time_left.as_secs_f64().ceil() as u64))
+            }
+            Availability::NotNow => Some(TimeSpan(0)),
+        }
+    }
+
+    /// The opposite: how a machine is lent if this is the time left.
+    pub fn from_time_left(time_left: Option<TimeSpan>) -> Availability {
+        match time_left {
+            Some(TimeSpan(0)) => Availability::NotNow,
+            Some(time) if time <= LONGEST_NOTICE => {
+                Availability::Until(Local::now() + time.as_duration())
+            }
+            // An end so far away changes nothing for now.
+            _ => Availability::Always,
+        }
+    }
+
     /// How long to wait before looking at the clock again.
     pub fn time_to_look_again(self) -> Duration {
         match self {
@@ -48,6 +75,13 @@ impl Availability {
             _ => TIME_BETWEEN_LOOKS,
         }
     }
+}
+
+/// Writes a time such as `23:30`. It is the nearest minute, because whoever has
+/// heard "in ten minutes" from someone else may be a moment early.
+pub fn on_the_clock(time: DateTime<Local>) -> String {
+    let minute = time.duration_round(TimeDelta::minutes(1)).unwrap_or(time);
+    minute.format("%H:%M").to_string()
 }
 
 /// When the hours that have already begun end. Those of the whole day never do.
@@ -94,5 +128,42 @@ mod tests {
         assert_eq!(when(tomorrow_at(22), at(23, 30)), Availability::NotNow);
         // Taking it back later than the hours end changes nothing for tonight.
         assert_eq!(when(at(7, 55), at(8, 5)), Availability::Until(at(8, 0)));
+    }
+
+    #[test]
+    fn whoever_hears_the_time_left_knows_when_the_machine_is_taken_back() {
+        for availability in [Availability::Always, Availability::NotNow] {
+            assert_eq!(Availability::from_time_left(availability.time_left()), availability);
+        }
+        let end = Local::now() + TimeDelta::minutes(10);
+        let Availability::Until(heard) =
+            Availability::from_time_left(Availability::Until(end).time_left())
+        else {
+            panic!("it has an end");
+        };
+        assert!((heard - end).abs() < TimeDelta::seconds(2), "{end} became {heard}");
+        // While it is lent, nobody hears that it is not.
+        let last_moment = Availability::Until(Local::now() + TimeDelta::milliseconds(300));
+        assert_eq!(last_moment.time_left(), Some(TimeSpan(1)));
+    }
+
+    #[test]
+    fn an_end_that_is_too_far_away_does_not_count() {
+        assert!(matches!(
+            Availability::from_time_left(Some(LONGEST_NOTICE)),
+            Availability::Until(_)
+        ));
+        for seconds in [LONGEST_NOTICE.0 + 1, u64::MAX] {
+            assert_eq!(Availability::from_time_left(Some(TimeSpan(seconds))), Availability::Always);
+        }
+    }
+
+    #[test]
+    fn a_time_is_written_as_the_nearest_minute() {
+        let almost = at(23, 30) - TimeDelta::milliseconds(700);
+        for time in [almost, at(23, 30), at(23, 30) + TimeDelta::seconds(29)] {
+            assert_eq!(on_the_clock(time), "23:30");
+        }
+        assert_eq!(on_the_clock(at(23, 59) + TimeDelta::seconds(45)), "00:00");
     }
 }

@@ -215,11 +215,22 @@ impl Queue {
 
     /// Waits until this requester may no longer use the machine. We always may.
     pub async fn wait_until_taken_back_from(&self, requester: NodeId) {
+        let is_ours = requester == self.us;
+        self.wait_for_availability(|now| !is_ours && now == Availability::NotNow).await;
+    }
+
+    /// Waits until the machine is lent in another way than this.
+    pub async fn wait_for_a_change_of(&self, availability: Availability) {
+        self.wait_for_availability(|now| now != availability).await;
+    }
+
+    /// Waits until the machine is lent as somebody wants.
+    async fn wait_for_availability(&self, is_wanted: impl Fn(Availability) -> bool) {
         loop {
             // Listen before looking, or we could miss a change in between.
             let changed = self.changed.notified();
             let availability = self.availability();
-            if requester != self.us && availability == Availability::NotNow {
+            if is_wanted(availability) {
                 return;
             }
             let _ = timeout(availability.time_to_look_again(), changed).await;

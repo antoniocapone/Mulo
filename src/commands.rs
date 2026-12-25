@@ -11,6 +11,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::availability::on_the_clock;
 use crate::desktop;
 use crate::jobs;
 use crate::ledger::TrustedNode;
@@ -231,14 +232,18 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
     let peers = status::peers(node)?;
     for peer in &peers {
         let state = match &peer.state {
-            PeerState::Connected => "trusted, connected".into(),
+            PeerState::Connected { until: None } => "trusted, connected".into(),
+            PeerState::Connected { until: Some(time) } => {
+                format!("trusted, connected, lent until {time}")
+            }
+            PeerState::Resting => "trusted, connected, not lent at the moment".into(),
             PeerState::Waiting => format!(
                 "trusted, but it does not trust this node yet: run \"mulo trust {own_code}\" there"
             ),
             PeerState::Incompatible => {
                 "trusted, but it has another version of Mulo: update both machines".into()
             }
-            PeerState::Unreachable(reason) => format!("trusted, but {reason}"),
+            PeerState::Unreachable { why } => format!("trusted, but {why}"),
             PeerState::Away => "trusted, but not around".into(),
             PeerState::Stranger => "not trusted".into(),
             PeerState::Asking => "not trusted, but it trusts this node".into(),
@@ -334,7 +339,7 @@ fn describe_hours(lent: &Settings) -> String {
         Some(time) if time <= Local::now() => {
             format!("{}, but you have taken the machine back", lent.hours)
         }
-        Some(time) => format!("{}, but only until {}", lent.hours, time.format("%H:%M")),
+        Some(time) => format!("{}, but only until {}", lent.hours, on_the_clock(time)),
     }
 }
 

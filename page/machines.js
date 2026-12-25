@@ -46,7 +46,8 @@ function rowOf(peer, us) {
 
 function describe({ state, wrong }) {
   const text = {
-    connected: "Ready",
+    connected: state.until ? `Ready until ${state.until}` : "Ready",
+    resting: "Not lent at the moment",
     waiting: "Now answer the request on that machine. It must show this code:",
     incompatible: "It has another version of Mulo: update both machines",
     unreachable: `Cannot be reached: ${state.why}`,

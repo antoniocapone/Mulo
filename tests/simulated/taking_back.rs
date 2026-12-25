@@ -12,7 +12,7 @@ use mulo::runner::MachineInfo;
 use mulo::settings::Changes;
 use mulo::worker;
 
-use crate::names::connect_to;
+use crate::names::{connect_to, say};
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until};
 
 /// A unit takes two seconds, and a machine runs two of them at a time.
@@ -23,15 +23,15 @@ const LONG_UNITS: Job = Job {
     verify: "",
 };
 
-async fn share(machine: &SimulatedNode, changes: Changes) -> String {
+pub async fn share(machine: &SimulatedNode, changes: Changes) -> String {
     machine.command(Request::Share(changes)).await.unwrap()
 }
 
-async fn take_back(machine: &SimulatedNode, time: &str) -> String {
+pub async fn take_back(machine: &SimulatedNode, time: &str) -> String {
     share(machine, Changes { stop_in: Some(time.parse().unwrap()), ..Default::default() }).await
 }
 
-async fn lend_again(machine: &SimulatedNode) -> String {
+pub async fn lend_again(machine: &SimulatedNode) -> String {
     share(machine, Changes { hours: Some("always".parse().unwrap()), ..Default::default() }).await
 }
 
@@ -141,6 +141,7 @@ async fn a_unit_stops_even_if_its_files_are_still_arriving() {
 }
 
 /// A node that grants every turn, and stops every unit as soon as it gets it.
+/// Then it says at once that it is lent again.
 async fn take_back_every_unit(connection: Connection) -> u32 {
     let mut stopped = 0;
     while let Ok((to, from)) = connection.accept_bi().await {
@@ -151,6 +152,10 @@ async fn take_back_every_unit(connection: Connection) -> u32 {
         if let Ok(Message::Run(_)) = conversation.hear().await {
             stopped += 1;
             conversation.say(&Message::TakenBack).await.unwrap();
+            for lent_for in ["\"0s\"", "null"] {
+                let news = format!(r#"{{"name": "pc", "lent_for": {lent_for}}}"#);
+                say(&connection, news.as_bytes()).await;
+            }
         }
     }
     stopped

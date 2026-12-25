@@ -10,6 +10,7 @@ mod libraries;
 mod measurements;
 mod names;
 mod network;
+mod notices;
 mod page;
 mod restarts;
 mod resuming;

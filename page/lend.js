@@ -1,6 +1,6 @@
 // The section where our owner decides how much of this machine to lend.
 
-import { count, find, make, show } from "./draw.js";
+import { button, count, find, make, show } from "./draw.js";
 import { command } from "./node.js";
 
 const form = find("lending");
@@ -9,6 +9,8 @@ const { hours, from, to, cpus, memory, gpu, longest, cache, libraries } = form.e
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
 const LONGEST_UNITS = ["15m", "30m", "1h", "2h", "4h", "8h", "24h"];
 const DISK_SPACES = ["5GB", "10GB", "20GB", "50GB", "100GB"];
+/** How early our owner can say that the machine will be theirs again. */
+const NOTICES = { "10m": "In 10 minutes", "30m": "In 30 minutes", "1h": "In an hour" };
 
 /** What to ask the node when our owner touches each control. */
 const changes = {
@@ -26,6 +28,9 @@ const changes = {
 
 /** The libraries that our owner saw before writing others. */
 let allowed = [];
+
+/** Whether our owner takes the machine back, as the node said last. */
+let stop = {};
 
 /** How many changes the node has yet to confirm. */
 let changesOnTheirWay = 0;
@@ -51,7 +56,9 @@ export function showLending({ lending, guests }) {
   find("ring").classList.toggle("turning", lending.is_open);
   // A slider must not run away from whoever is moving it.
   if (!changesOnTheirWay && !form.querySelector("input:active")) moveControls(lending);
+  stop = lending;
   describe();
+  show(find("taking-back"), ...waysToTakeItBack(lending));
 
   const nobody = make("p", { class: "soft" }, "Nobody. Your own jobs always come first.");
   show(find("guests"), ...(guests.length ? guests.map(rowOfGuest) : [nobody]));
@@ -82,6 +89,16 @@ function moveControls(lending) {
   }
 }
 
+/** Our owner can take the machine back, or lend it again in the same hours. */
+function waysToTakeItBack({ hours, is_open, stops_at, is_taken_back }) {
+  const lendAgain = (text) => button(text, () => command({ Share: { hours } }));
+  if (is_taken_back) return [lendAgain("Lend it again")];
+  if (stops_at) return [lendAgain("Keep lending it")];
+  if (!is_open) return [];
+  const notice = ([time, text]) => button(text, () => command({ Share: { stop_in: time } }));
+  return [make("span", {}, "Take it back"), ...Object.entries(NOTICES).map(notice)];
+}
+
 /** Lets our owner choose among these values, and the one in use. */
 function offer(select, values, current, write = (value) => value) {
   const all = values.includes(current) ? values : [current, ...values];
@@ -94,15 +111,20 @@ function describe() {
   find("cpus-text").textContent = `${cpus.value} of ${cpus.max}`;
   find("memory-text").textContent = `${memory.value} of ${memory.max} GB`;
   find("range").hidden = hours.value !== "some";
-  const [start, end] = [from, to].map((select) => onTheClock(select.value));
-  find("lending-text").textContent = {
-    never: "Only your own jobs run here",
-    some: `The machines that you trust may use it from ${start} to ${end}`,
-    always: "The machines that you trust may use it at any time",
-  }[hours.value];
+  find("lending-text").textContent = describeHours();
 
   drawSegments(find("all-cpus"), cpus.max);
-  drawSegments(find("lent-cpus"), hours.value === "never" ? 0 : cpus.value);
+  const isLent = hours.value !== "never" && !stop.is_taken_back;
+  drawSegments(find("lent-cpus"), isLent ? cpus.value : 0);
+}
+
+function describeHours() {
+  if (hours.value === "never") return "Only your own jobs run here";
+  if (stop.is_taken_back) return "You have taken it back: only your own jobs run here";
+  const [start, end] = [from, to].map((select) => onTheClock(select.value));
+  const when = hours.value === "some" ? `from ${start} to ${end}` : "at any time";
+  const until = stop.stops_at ? `, but only until ${stop.stops_at}` : "";
+  return `The machines that you trust may use it ${when}${until}`;
 }
 
 /** Draws the first segments of a ring that has one for each CPU. */

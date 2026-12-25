@@ -100,6 +100,7 @@ nav svg { flex: none; width: 24px; height: 24px; }
 .choice :checked + span { background: var(--tonal); color: var(--on-tonal); font-weight: 500; }
 .choice :focus-visible + span { outline: 3px solid var(--primary); outline-offset: -3px; }
 #range { margin-bottom: 12px; }
+#taking-back { justify-content: center; align-items: center; margin-top: 12px; }
 .slide { display: grid; grid-template-columns: 1fr auto; margin-bottom: 14px; }
 .slide input { grid-column: 1 / -1; }
 #gpu-text { flex: 1; text-align: right; font-size: 14px; }
@@ -122,7 +123,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .options button[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }
 .machine { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .machine > svg { flex: none; width: 34px; height: 34px; color: var(--primary); }
-.machine:is(.away, .unreachable, .incompatible) > svg { color: var(--line); }
+.machine:is(.resting, .away, .unreachable, .incompatible) > svg { color: var(--line); }
 .machine > div { flex: 1; min-width: min-content; overflow-wrap: anywhere; }
 .machine > button { flex: none; }
 .machine p { font-size: 14px; color: var(--soft); }

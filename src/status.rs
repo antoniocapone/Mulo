@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::Result;
+use chrono::{DateTime, Local};
 use serde::Serialize;
 
-use crate::availability::Availability;
+use crate::availability::{Availability, on_the_clock};
 use crate::job::Work;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
@@ -40,6 +41,10 @@ pub struct Lending {
     pub hours: Hours,
     /// Whether others may use it at this moment.
     pub is_open: bool,
+    /// Our owner takes it back at this time, such as `23:30`.
+    pub stops_at: Option<String>,
+    /// Our owner has taken it back, and has not lent it again.
+    pub is_taken_back: bool,
     pub cpus: u32,
     pub all_cpus: u32,
     pub gigabytes: f64,
@@ -89,15 +94,18 @@ pub struct Peer {
 }
 
 #[derive(Debug, PartialEq, Serialize)]
-#[serde(tag = "is", content = "why", rename_all = "lowercase")]
+#[serde(tag = "is", rename_all = "lowercase")]
 pub enum PeerState {
-    Connected,
+    /// We can use it, but only until this time if there is one, such as `23:30`.
+    Connected { until: Option<String> },
+    /// It is connected too, but its owner is not lending it at the moment.
+    Resting,
     /// We trust it, but it does not trust us yet.
     Waiting,
     /// We trust it, but its version of Mulo does not understand ours.
     Incompatible,
-    /// We trust it, but we cannot reach it, for this reason.
-    Unreachable(String),
+    /// We trust it, but we cannot reach it.
+    Unreachable { why: String },
     /// We trust it, but it is not around.
     Away,
     /// It is around, but we do not trust it.
@@ -108,7 +116,7 @@ pub enum PeerState {
 
 impl PeerState {
     pub fn is_out_of_reach(&self) -> bool {
-        matches!(self, PeerState::Away | PeerState::Unreachable(_))
+        matches!(self, PeerState::Away | PeerState::Unreachable { .. })
     }
 }
 
@@ -170,9 +178,12 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
 fn lending(node: &Node) -> Lending {
     let (lent, machine) = (node.queue.lent(), &node.machine);
     let gigabytes = |size: Size| size.0 as f64 / Size::gigabytes(1).0 as f64;
+    let is_over = |time: &DateTime<Local>| *time <= Local::now();
     Lending {
         hours: lent.hours,
         is_open: lent.availability() != Availability::NotNow,
+        stops_at: lent.stop_at.filter(|time| !is_over(time)).map(on_the_clock),
+        is_taken_back: lent.stop_at.as_ref().is_some_and(is_over),
         cpus: lent.cpus,
         all_cpus: machine.cpus,
         gigabytes: gigabytes(lent.memory),
@@ -229,10 +240,10 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
     let describe = |other: TrustedNode| {
         let may_be_reached = neighbours.contains_key(&other.id) || other.address.is_some();
         let state = match node.network.problem_with(other.id) {
-            _ if connected.contains(&other.id) => PeerState::Connected,
+            _ if connected.contains(&other.id) => state_of_connected(node, other.id),
             Some(Problem::NotTrusted) if may_be_reached => PeerState::Waiting,
             Some(Problem::Incompatible) if may_be_reached => PeerState::Incompatible,
-            Some(Problem::Other(reason)) if may_be_reached => PeerState::Unreachable(reason),
+            Some(Problem::Other(why)) if may_be_reached => PeerState::Unreachable { why },
             _ => PeerState::Away,
         };
         let history = histories[&other.id];
@@ -249,6 +260,14 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
         })
     };
     trusted.into_iter().map(describe).collect()
+}
+
+fn state_of_connected(node: &Node, other: NodeId) -> PeerState {
+    match node.network.availability_of(other) {
+        Availability::Always => PeerState::Connected { until: None },
+        Availability::Until(end) => PeerState::Connected { until: Some(on_the_clock(end)) },
+        Availability::NotNow => PeerState::Resting,
+    }
 }
 
 fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {

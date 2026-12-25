@@ -58,6 +58,16 @@ impl TimeSpan {
     pub fn as_duration(self) -> Duration {
         Duration::from_secs(self.0)
     }
+
+    /// Says it as people do when they need not be exact, such as `15 minutes`.
+    pub fn in_words(self) -> String {
+        let (name, unit) = match self.0 {
+            0..120 => ("second", 1.0),
+            120..7200 => ("minute", 60.0),
+            _ => ("hour", 3600.0),
+        };
+        count((self.0 as f64 / unit).round() as u64, name)
+    }
 }
 
 impl Hours {
@@ -226,6 +236,24 @@ mod tests {
         for hours in ["always", "never", "22-8"] {
             assert_eq!(hours.parse::<Hours>().unwrap().to_string(), hours);
         }
+    }
+
+    #[test]
+    fn a_time_is_said_as_people_do() {
+        let times = [0, 1, 119, 120, 880, 7199, 7200, 5 * 3600 - 600];
+        assert_eq!(
+            times.map(|seconds| TimeSpan(seconds).in_words()),
+            [
+                "0 seconds",
+                "1 second",
+                "119 seconds",
+                "2 minutes",
+                "15 minutes",
+                "120 minutes",
+                "2 hours",
+                "5 hours"
+            ]
+        );
     }
 
     #[test]

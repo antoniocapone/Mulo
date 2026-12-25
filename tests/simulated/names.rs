@@ -9,8 +9,10 @@ use mulo::commands::Request;
 use mulo::ledger::TrustedNode;
 use mulo::net::{PROTOCOL, fingerprint};
 use mulo::settings::Changes;
+use serde_json::json;
 
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
+use crate::taking_back::take_back;
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 2", limits: "", verify: "" };
@@ -82,6 +84,15 @@ pub async fn connect_to(machine: &SimulatedNode) -> (Endpoint, Connection) {
     (us, connection)
 }
 
+/// Says something on a stream that goes one way, as machines do to introduce
+/// themselves.
+pub async fn say(connection: &Connection, text: &[u8]) {
+    let mut stream = connection.open_uni().await.unwrap();
+    // If it is too long, nobody listens to the end.
+    let _ = stream.write_all(text).await;
+    let _ = stream.finish();
+}
+
 /// The next thing that a machine says on a stream that goes one way.
 async fn hear(connection: &Connection) -> String {
     let listen = async {
@@ -92,34 +103,34 @@ async fn hear(connection: &Connection) -> String {
 }
 
 #[tokio::test]
-async fn a_machine_says_welcome_and_then_its_name() {
+async fn a_machine_says_welcome_and_then_introduces_itself() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
     assert_eq!(hear(&connection).await, "welcome");
-    assert_eq!(hear(&connection).await, "laptop");
+    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null}"#);
     rename(&laptop, "old laptop").await.unwrap();
-    assert_eq!(hear(&connection).await, "old laptop");
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null}"#);
+    take_back(&laptop, "0s").await;
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s"}"#);
 }
 
 #[tokio::test]
 async fn a_strange_name_does_no_harm() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
-    let names: [(&[u8], &str); 5] = [
-        (b"\x1b[2Jpc\r\n", "pc"),
-        (b"\xffpc", "\u{fffd}pc"),
-        (&[b'x'; 100], &"x".repeat(40)),
-        (b" \t ", &fingerprint(us.id())),
-        (b"pc", "pc"),
+    let names = [
+        ("\x1b[2Jpc\r\n", "pc"),
+        (&"x".repeat(100), &"x".repeat(40)),
+        (&"\u{1f434}".repeat(40), &"\u{1f434}".repeat(40)),
+        (" \t ", &fingerprint(us.id())),
+        ("pc", "pc"),
     ];
     for (name, expected) in names {
-        // It is too long to be a name, so nobody listens to the end.
-        let mut stream = connection.open_uni().await.unwrap();
-        let _ = stream.write_all(&[b'y'; 1 << 20]).await;
-
-        let mut stream = connection.open_uni().await.unwrap();
-        stream.write_all(name).await.unwrap();
-        stream.finish().unwrap();
+        let nonsense: [&[u8]; 4] = [b"", b"pc", b"{\"name\": \"\xff\"}", &[b'y'; 1 << 20]];
+        for text in nonsense {
+            say(&connection, text).await;
+        }
+        say(&connection, json!({"name": name}).to_string().as_bytes()).await;
         let is_known = || laptop.node.name_of(us.id()) == expected;
         wait_until("the name to be known", is_known).await;
     }

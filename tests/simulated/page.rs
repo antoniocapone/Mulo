@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::libraries::WITH_TIMM;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until, wait_until_seen};
 
 /// Half a second for each unit.
 const JOB: Job = Job {
@@ -185,6 +185,37 @@ async fn an_owner_sees_on_the_page_who_would_like_to_bring_a_library_and_allows_
     let status = owner.status().await;
     assert_eq!(status["wishes"], json!([]));
     assert_eq!(status["lending"]["libraries"], json!(["timm"]));
+}
+
+#[tokio::test]
+async fn the_page_shows_when_each_owner_takes_the_machine_back() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let (ours, theirs) = (Browser::open(&laptop).await, Browser::open(&pc).await);
+    let ours = &ours;
+    let wait_to_see = |is_right: fn(&Value) -> bool| {
+        let look = move || async move { is_right(&ours.status().await["peers"][0]["state"]) };
+        wait_until_seen("the news about the pc", look)
+    };
+
+    theirs.command(json!({"Share": {"stop_in": "10m"}})).await.unwrap();
+    let lending = &theirs.status().await["lending"];
+    let time = lending["stops_at"].as_str().unwrap();
+    assert_eq!((time.len(), &time[2..3]), (5, ":"), "{time}");
+    assert_eq!((&lending["is_open"], &lending["is_taken_back"]), (&json!(true), &json!(false)));
+    wait_to_see(|state| state["is"] == "connected" && state["until"].is_string()).await;
+
+    theirs.command(json!({"Share": {"stop_in": "0s"}})).await.unwrap();
+    let lending = &theirs.status().await["lending"];
+    assert_eq!((&lending["is_open"], &lending["is_taken_back"]), (&json!(false), &json!(true)));
+    assert_eq!((&lending["stops_at"], &lending["hours"]), (&json!(null), &json!("always")));
+    wait_to_see(|state| *state == json!({"is": "resting"})).await;
+
+    theirs.command(json!({"Share": {"hours": "always"}})).await.unwrap();
+    let lending = &theirs.status().await["lending"];
+    assert_eq!((&lending["is_open"], &lending["is_taken_back"]), (&json!(true), &json!(false)));
+    wait_to_see(|state| *state == json!({"is": "connected", "until": null})).await;
 }
 
 #[tokio::test]

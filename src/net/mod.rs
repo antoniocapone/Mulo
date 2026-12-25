@@ -20,6 +20,7 @@ use tokio::sync::{Notify, watch};
 use tracing::{debug, info};
 
 use crate::asking::Asking;
+use crate::availability::Availability;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
 use crate::payment::{Receipt, SignedReceipt};
@@ -28,6 +29,7 @@ use discovery::Neighbours;
 use protocol::Conversation;
 
 pub mod discovery;
+mod introductions;
 pub mod names;
 pub mod protocol;
 
@@ -81,7 +83,9 @@ pub struct Network {
     connections: Mutex<Vec<Connection>>,
     /// Why some of the trusted nodes could not be reached.
     problems: Mutex<BTreeMap<NodeId, Problem>>,
-    /// Changes whenever a node arrives or leaves.
+    /// Until when the other nodes are lent, as each of them said last.
+    availabilities: Mutex<BTreeMap<NodeId, Availability>>,
+    /// Changes whenever a node arrives, leaves, or is lent in another way.
     changes: watch::Sender<()>,
     trust_changed: Notify,
 }
@@ -128,6 +132,7 @@ impl Network {
             asking: Asking::new(MOST_ASKING, TIME_TO_GIVE_UP),
             connections: Mutex::default(),
             problems: Mutex::default(),
+            availabilities: Mutex::default(),
             changes: watch::Sender::new(()),
             trust_changed: Notify::new(),
         };
@@ -158,7 +163,18 @@ impl Network {
         self.problems.lock().unwrap().get(&node).cloned()
     }
 
-    /// Reports when nodes arrive or leave.
+    /// Until when another machine is lent, as far as we know.
+    pub fn availability_of(&self, node: NodeId) -> Availability {
+        self.availabilities.lock().unwrap().get(&node).copied().unwrap_or_default()
+    }
+
+    /// A node that is connected has said until when it is lent.
+    fn has_said(&self, node: NodeId, availability: Availability) {
+        self.availabilities.lock().unwrap().insert(node, availability);
+        self.changes.send_replace(());
+    }
+
+    /// Reports when nodes arrive, leave, or are lent in another way.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }
@@ -335,8 +351,8 @@ async fn serve(node: Arc<Node>, connection: Connection) {
     let other = connection.remote_id();
     node.network.add(connection.clone(), &node.name_of(other));
     tokio::join!(
-        names::tell_ours(&node, &connection),
-        names::learn_theirs(&node, &connection),
+        introductions::tell_ours(&node, &connection),
+        introductions::learn_theirs(&node, &connection),
         run_units(&node, &connection),
     );
     node.network.remove(&connection, &node.name_of(other));

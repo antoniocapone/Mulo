@@ -175,7 +175,7 @@ impl Scheduler {
         let may_be_finished = current.round.is_over() && !current.audit.is_under_way();
         let must_explain = !self.has_explained && self.is_idle(current);
         tokio::select! {
-            turn = self.team.wait_for_turn() => self.granted.extend(turn?),
+            turn = self.team.wait_for_turn(self.price.now()) => self.granted.extend(turn?),
             Some(end) = current.runs.join_next() => {
                 current.last_end = Instant::now();
                 self.handle_end(end??, current).await?;
@@ -241,7 +241,7 @@ impl Scheduler {
             Ok(delivery) => delivery,
             Err(failure) => return self.handle_failure(turn, &unit, failure, current).await,
         };
-        self.team.count_success(worker);
+        self.team.count_success(worker, delivery.work);
         if worker == self.node.id {
             self.price.learn(delivery.work, true);
         } else {

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::future::ready;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -385,8 +386,13 @@ pub async fn introduce(one: &SimulatedNode, other: &SimulatedNode) {
 }
 
 pub async fn wait_until(what: &str, condition: impl Fn() -> bool) {
+    wait_until_seen(what, || ready(condition())).await;
+}
+
+/// The same, for what our owner sees only after asking the node.
+pub async fn wait_until_seen<Look: Future<Output = bool>>(what: &str, look: impl Fn() -> Look) {
     for _ in 0..1000 {
-        if condition() {
+        if look().await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

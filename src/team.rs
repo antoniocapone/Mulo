@@ -10,10 +10,12 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::availability::{Availability, on_the_clock};
 use crate::job::Needs;
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
+use crate::quantity::TimeSpan;
 use crate::requester::{self, Answer, GrantedTurn};
 use crate::runner::MachineInfo;
 
@@ -22,6 +24,8 @@ const MOST_FAILURES: u32 = 2;
 /// A worker that refuses is asked again after this time. Its owner may lend
 /// more by then, or the hours in which it lends may have begun.
 const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
+/// A unit may take this many times longer than the ones before it.
+const MARGIN: f64 = 1.25;
 
 pub struct Team {
     node: Arc<Node>,
@@ -31,7 +35,7 @@ pub struct Team {
     liars: BTreeSet<NodeId>,
     /// The answers that we are waiting for, after asking for a turn.
     answers: JoinSet<(NodeId, Result<Answer>)>,
-    /// Reports when nodes arrive or leave.
+    /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
 }
 
@@ -41,15 +45,23 @@ struct Member {
     asked: bool,
     /// Known once it has given us the first turn.
     machine: Option<MachineInfo>,
+    /// Until when it was lent when we asked, as far as we knew.
+    availability: Availability,
+    /// How much work its last unit took. This says more than the units of
+    /// others, because no machine is as fast as its speed in everything.
+    last_work: Option<f64>,
     /// How many times in a row it has failed.
     failures: u32,
+    /// Its owner has taken it back, so it gets nothing before this time.
+    resting_until: Option<Instant>,
     /// Why it gets no units, if so.
     problem: Option<Problem>,
 }
 
 struct Problem {
     reason: String,
-    /// If this is missing, the worker has to leave and come back.
+    /// The worker is asked again at this time, or earlier if it is lent in
+    /// another way. If this is missing, it has to leave and come back.
     ask_again: Option<Instant>,
 }
 
@@ -78,11 +90,16 @@ impl Team {
         self.members.retain(|worker, member| member.asked || present.contains(worker));
         for worker in present {
             let member = self.members.entry(worker).or_default();
+            let availability = self.node.network.availability_of(worker);
+            if member.availability != availability {
+                member.may_have_changed_its_mind();
+            }
             let is_welcome = member.is_welcome() && !self.liars.contains(&worker);
             if member.asked || !is_welcome || !can_help(worker, member.machine.as_ref()) {
                 continue;
             }
             member.asked = true;
+            member.availability = availability;
             let (node, needs) = (self.node.clone(), needs.clone());
             self.answers.spawn(async move {
                 let answer = match node.talk_to(worker).await {
@@ -94,17 +111,17 @@ impl Team {
         }
     }
 
-    /// Waits until a worker gives us a turn. Returns nothing if something else
-    /// happens that makes it worth asking again.
-    pub async fn wait_for_turn(&mut self) -> Result<Option<GrantedTurn>> {
+    /// Waits until a worker gives us a turn, and has time to use it for a unit
+    /// that takes the `usual_work`. Returns nothing if something else happens
+    /// that makes it worth asking again.
+    pub async fn wait_for_turn(&mut self, usual_work: f64) -> Result<Option<GrantedTurn>> {
         let now = Instant::now();
-        let problems = self.members.values().filter_map(|member| member.problem.as_ref());
-        let times = problems.filter_map(|problem| problem.ask_again).filter(|time| *time > now);
-        let ask_again = times.min();
+        let times = self.members.values().flat_map(Member::times_to_ask_again);
+        let ask_again = times.filter(|time| *time > now).min();
         tokio::select! {
             Some(answer) = self.answers.join_next() => {
                 let (worker, answer) = answer?;
-                Ok(self.handle_answer(worker, answer))
+                Ok(self.handle_answer(worker, answer, usual_work))
             }
             Ok(()) = self.changes.changed() => Ok(None),
             () = tokio::time::sleep_until(ask_again.unwrap_or(now)), if ask_again.is_some() => {
@@ -113,7 +130,13 @@ impl Team {
         }
     }
 
-    fn handle_answer(&mut self, worker: NodeId, answer: Result<Answer>) -> Option<GrantedTurn> {
+    fn handle_answer(
+        &mut self,
+        worker: NodeId,
+        answer: Result<Answer>,
+        usual_work: f64,
+    ) -> Option<GrantedTurn> {
+        let availability = self.node.network.availability_of(worker);
         let member = self.members.entry(worker).or_default();
         member.asked = false;
         // Something may have gone wrong there since we asked for this turn, which
@@ -121,17 +144,23 @@ impl Team {
         if !member.is_welcome() {
             return None;
         }
-        match answer {
+        let reason = match answer {
             Ok(Answer::Granted(turn)) => {
                 member.machine = Some(turn.machine.clone());
-                member.problem = None;
-                return Some(turn);
+                let work = member.last_work.unwrap_or(usual_work);
+                let Some(reason) = lack_of_time(availability, work / turn.machine.speed) else {
+                    member.problem = None;
+                    return Some(turn);
+                };
+                reason
             }
-            Ok(Answer::Refused(reason)) => {
-                self.leave_out(worker, reason, Some(Instant::now() + TIME_TO_ASK_AGAIN));
+            Ok(Answer::Refused(reason)) => reason,
+            Err(error) => {
+                self.count_failure(worker, &error);
+                return None;
             }
-            Err(error) => self.count_failure(worker, &error),
-        }
+        };
+        self.leave_out(worker, reason, Some(Instant::now() + TIME_TO_ASK_AGAIN));
         None
     }
 
@@ -144,15 +173,11 @@ impl Team {
         }
     }
 
-    /// Its owner has taken it back. It may still give us turns, but if it takes
-    /// them back every time, it must not keep the job busy.
+    /// Its owner has taken it back. Whatever it says, it gets nothing for a
+    /// while: if it stops every unit, it must not keep the job busy.
     pub fn leave_alone(&mut self, worker: NodeId) {
         let member = self.members.entry(worker).or_default();
-        if member.is_welcome() {
-            let reason = "its owner has taken it back".into();
-            let ask_again = Some(Instant::now() + TIME_TO_ASK_AGAIN);
-            member.problem = Some(Problem { reason, ask_again });
-        }
+        member.resting_until = Some(Instant::now() + TIME_TO_ASK_AGAIN);
     }
 
     pub fn count_failure(&mut self, worker: NodeId, error: &anyhow::Error) {
@@ -165,8 +190,10 @@ impl Team {
         }
     }
 
-    pub fn count_success(&mut self, worker: NodeId) {
-        self.members.entry(worker).or_default().failures = 0;
+    pub fn count_success(&mut self, worker: NodeId, work: f64) {
+        let member = self.members.entry(worker).or_default();
+        member.failures = 0;
+        member.last_work = Some(work);
     }
 
     pub fn exclude_liar(&mut self, worker: NodeId) {
@@ -203,8 +230,56 @@ impl Team {
 
 impl Member {
     fn is_welcome(&self) -> bool {
-        let is_over =
-            |problem: &Problem| problem.ask_again.is_some_and(|time| time <= Instant::now());
-        self.problem.as_ref().is_none_or(is_over)
+        let is_over = |time: Instant| time <= Instant::now();
+        let may_be_solved = |problem: &Problem| problem.ask_again.is_some_and(is_over);
+        self.resting_until.is_none_or(is_over) && self.problem.as_ref().is_none_or(may_be_solved)
+    }
+
+    fn times_to_ask_again(&self) -> impl Iterator<Item = Instant> {
+        let problem = self.problem.as_ref();
+        self.resting_until.into_iter().chain(problem.and_then(|problem| problem.ask_again))
+    }
+
+    /// Its owner now lends it in another way than when we asked. So it is worth
+    /// asking again, even if its refusal has only just arrived.
+    fn may_have_changed_its_mind(&mut self) {
+        if let Some(Problem { ask_again: Some(time), .. }) = &mut self.problem {
+            *time = Instant::now();
+        }
+    }
+}
+
+/// Says why a unit that takes this many seconds would not end before its worker
+/// is taken back, if so. As long as nobody knows how long a unit takes, it is
+/// worth trying: then it seems to take none.
+fn lack_of_time(availability: Availability, seconds: f64) -> Option<String> {
+    let Availability::Until(end) = availability else { return None };
+    let time_left = availability.time_left()?.0 as f64;
+    let time_needed = TimeSpan(seconds.round() as u64).in_words();
+    (seconds * MARGIN > time_left).then(|| {
+        format!("it is lent until {}, and a unit takes about {time_needed}", on_the_clock(end))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Local;
+
+    use super::*;
+
+    #[test]
+    fn a_unit_needs_some_time_to_spare() {
+        let ten_minutes = Duration::from_secs(600);
+        let lent = Availability::Until(Local::now() + ten_minutes);
+        for minutes in [0.0, 1.0, 7.9] {
+            assert_eq!(lack_of_time(lent, 60.0 * minutes), None, "{minutes}");
+        }
+        let reason = lack_of_time(lent, 60.0 * 8.2).unwrap();
+        assert!(reason.ends_with(", and a unit takes about 8 minutes"), "{reason}");
+        assert!(lack_of_time(lent, f64::INFINITY).is_some());
+        // Whoever gives us a turn is lent, whatever it said before.
+        for unknown in [Availability::Always, Availability::NotNow] {
+            assert_eq!(lack_of_time(unknown, f64::INFINITY), None);
+        }
     }
 }

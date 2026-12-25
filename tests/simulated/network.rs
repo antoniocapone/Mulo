@@ -177,7 +177,7 @@ async fn a_node_that_trusts_another_only_has_to_wait_for_its_answer() {
     let decision = Request::Trust { node: peers[0].fingerprint.clone(), address: None };
     answer(&pc.node, decision).await.unwrap();
     wait_until("the nodes to be connected", || pc.is_connected_to(&laptop)).await;
-    assert_eq!(status::peers(&pc.node).unwrap()[0].state, PeerState::Connected);
+    assert_eq!(status::peers(&pc.node).unwrap()[0].state, PeerState::Connected { until: None });
 }
 
 /// They would not understand each other's messages.

@@ -34,5 +34,6 @@ export function machineButtons(status, chosen, choose) {
 /** Only the others have a state. */
 function describe({ name, state }) {
   if (!state) return `${name} (this one)`;
-  return state.is === "connected" ? name : `${name} (not ready)`;
+  if (state.is !== "connected") return `${name} (not ready)`;
+  return state.until ? `${name} (until ${state.until})` : name;
 }

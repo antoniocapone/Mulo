@@ -12,13 +12,10 @@ use chrono::{DateTime, Local};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
-use crate::availability::Availability;
+use crate::availability::{Availability, LONGEST_NOTICE};
 use crate::libraries::LibraryName;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
-
-/// With a longer one, a time such as 23:30 would not say on which day.
-const LONGEST_NOTICE: TimeSpan = TimeSpan::minutes(24 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

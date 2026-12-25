@@ -176,7 +176,7 @@ async fn try_to_open_page(home: &Path) -> Result<()> {
     let mut address = String::new();
     control::ask(home, Request::OpenPage, |line| address = line).await?;
     println!("The page is at this address, which works once and for a minute:\n{address}");
-    desktop::open(address).await
+    desktop::open(&address).await
 }
 
 async fn install(home: &Path, port: u16) -> Result<()> {

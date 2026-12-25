@@ -1,6 +1,5 @@
 //! Shows things on the screen of our owner, in the programs that they prefer.
 
-use std::ffi::OsStr;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -12,9 +11,13 @@ use tokio::time::timeout;
 const TIME_TO_FAIL: Duration = Duration::from_secs(2);
 
 /// Opens a folder, or the address of a page.
-pub async fn open(what: impl AsRef<OsStr>) -> Result<()> {
-    let mut opener = opener()
-        .arg(what)
+pub async fn open(what: &str) -> Result<()> {
+    let mut opener = Command::new("xdg-open");
+    opener.arg(what);
+    if systemd_started_us() {
+        opener = ask_systemd_to_open(what);
+    }
+    let mut opener = opener
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -32,14 +35,12 @@ pub async fn open(what: impl AsRef<OsStr>) -> Result<()> {
 /// A node that systemd started cannot open anything by itself. It was there
 /// before the desktop, so it does not know which screen to use, and all that it
 /// opens would close with it. systemd can do it instead.
-fn opener() -> Command {
-    if !systemd_started_us() {
-        return Command::new("xdg-open");
-    }
-    let mut systemd = Command::new("systemd-run");
-    systemd.args(["--user", "--quiet", "--collect", "--wait", "--property=KillMode=process"]);
-    systemd.arg("xdg-open");
-    systemd
+fn ask_systemd_to_open(what: &str) -> Command {
+    let mut command = Command::new("systemd-run");
+    command.args(["--user", "--quiet", "--collect", "--wait", "--property=KillMode=process"]);
+    // systemd takes a dollar for the start of a variable, unless it is doubled.
+    command.args(["xdg-open", &what.replace('$', "$$")]);
+    command
 }
 
 fn systemd_started_us() -> bool {

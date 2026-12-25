@@ -137,10 +137,10 @@ async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
 }
 
 async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {
-    let folder = &node.jobs.find(job)?.results;
-    let advice = || format!("the results are in {}", folder.display());
-    desktop::open(folder).await.with_context(advice)?;
-    Ok(vec![advice()])
+    let folder = node.jobs.find(job)?.results.display().to_string();
+    let answer = format!("the results are in {folder}");
+    desktop::open(&folder).await.context(answer.clone())?;
+    Ok(vec![answer])
 }
 
 fn show_peers(node: &Node) -> Result<Vec<String>> {

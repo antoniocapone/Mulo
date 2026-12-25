@@ -177,7 +177,7 @@ impl SimulatedNode {
     /// Answers the commands that arrive at the node's folder, from now on.
     pub fn listen(&self) {
         let (node, folder) = (self.node.clone(), self.node.folder.clone());
-        self.handle.spawn(async move { control::listen(node, &folder).await });
+        self.handle.spawn(async move { control::serve(node, control::listen(&folder)?).await });
     }
 
     /// Lets browsers use this node, from now on.

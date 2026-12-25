@@ -27,14 +27,18 @@ enum Reply {
     Failed(String),
 }
 
-/// Answers the commands of this machine's owner.
-pub async fn listen(node: Arc<Node>, folder: &Path) -> Result<()> {
+/// Opens the place where the commands of this machine's owner arrive.
+pub fn listen(folder: &Path) -> Result<UnixListener> {
     let path = socket_path(folder);
     // No other node can be running in this folder, so this is what a crash left
     // behind.
     let _ = fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)
-        .with_context(|| format!("cannot create the socket {}", path.display()))?;
+    UnixListener::bind(&path)
+        .with_context(|| format!("cannot create the socket {}", path.display()))
+}
+
+/// Answers the commands that arrive there.
+pub async fn serve(node: Arc<Node>, listener: UnixListener) -> Result<()> {
     let mut commands = JoinSet::new();
     loop {
         tokio::select! {
@@ -55,7 +59,10 @@ async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
     let (from, mut to) = stream.into_split();
     let mut from = BufReader::new(from);
     let mut request = String::new();
-    from.read_line(&mut request).await?;
+    if from.read_line(&mut request).await? == 0 {
+        // Someone only wanted to know whether the node is running.
+        return Ok(());
+    }
     let request = serde_json::from_str(&request).context("this command is of another version")?;
 
     let (listener, mut lines) = mpsc::channel(LINES_WAITING);
@@ -83,11 +90,14 @@ async fn send(to: &mut (impl AsyncWriteExt + Unpin), reply: Reply) -> Result<()>
     Ok(to.write_all(&line).await?)
 }
 
+pub async fn node_is_running(folder: &Path) -> bool {
+    UnixStream::connect(socket_path(folder)).await.is_ok()
+}
+
 /// Gives a command to the node, and shows its answer line by line.
 pub async fn ask(folder: &Path, request: Request, mut show: impl FnMut(String)) -> Result<()> {
-    let stream = UnixStream::connect(socket_path(folder))
-        .await
-        .context("the node is not running: start it with \"mulo start\"")?;
+    let stream = UnixStream::connect(socket_path(folder)).await.ok();
+    let stream = stream.context("the node is not running: start it with \"mulo start\"")?;
     let (from, mut to) = stream.into_split();
     let mut line = serde_json::to_vec(&request)?;
     line.push(b'\n');

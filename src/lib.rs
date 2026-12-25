@@ -36,6 +36,7 @@ pub mod verify;
 pub mod commands;
 pub mod control;
 pub mod desktop;
+pub mod install;
 pub mod ledger;
 pub mod net;
 pub mod node;

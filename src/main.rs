@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use mulo::commands::Request;
+use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{control, desktop};
+use mulo::{control, desktop, install};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -72,6 +73,15 @@ enum Command {
     Share(Changes),
     /// Show how much work the other nodes did for this one, and the opposite
     Credits,
+    /// Put Mulo in the menu of programs, and run the node whenever you are
+    /// logged in
+    Install {
+        /// The same as in "mulo start"
+        #[arg(long, default_value_t = net::DEFAULT_PORT)]
+        port: u16,
+    },
+    /// Undo "mulo install". The node keeps its identity, settings and credits
+    Uninstall,
 }
 
 #[tokio::main]
@@ -79,10 +89,16 @@ async fn main() -> Result<()> {
     start_logging()?;
     let arguments = Arguments::parse();
     let home = arguments.home.or_else(default_home).context("choose a folder with --home")?;
+    let home = std::path::absolute(home)?;
 
     let request = match arguments.command {
-        Command::Start { port } => return start(&home, port).await,
+        Command::Start { port } => {
+            let result = start(&home, port).await;
+            return result.inspect_err(|error| tell_systemd(News::Failed(error)));
+        }
         Command::Open => return open_page(&home).await,
+        Command::Install { port } => return install(&home, port).await,
+        Command::Uninstall => return uninstall(&home),
         // The node runs in a folder of its own, so it needs whole paths.
         Command::Submit { manifest, results } => Request::Submit {
             manifest: std::path::absolute(manifest)?,
@@ -124,10 +140,12 @@ fn start_logging() -> Result<()> {
 async fn start(home: &Path, port: u16) -> Result<()> {
     let node = Node::start(home, &NetworkOptions { port, ..Default::default() }).await?;
     let browsers = OwnerOnly::listen(node.network.port()).await?;
+    let commands = control::listen(home)?;
     info!("{} is ready, with the fingerprint {}", node.name, fingerprint(node.id));
     info!("to use it from a page in the browser, run \"mulo open\"");
+    tell_systemd(News::Ready);
     let result = tokio::select! {
-        result = control::listen(node.clone(), home) => result,
+        result = control::serve(node.clone(), commands) => result,
         result = page::serve(node.clone(), browsers) => result,
         result = net::run(node.clone()) => result,
         result = wait_until_asked_to_stop() => result,
@@ -139,12 +157,40 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     result
 }
 
-/// Opens the page of the node that is running.
+/// Opens the page of the node. Whoever does this from the menu of programs has
+/// no terminal, so what goes wrong must also appear on the screen.
 async fn open_page(home: &Path) -> Result<()> {
+    let result = try_to_open_page(home).await;
+    if let Err(error) = &result
+        && !io::stderr().is_terminal()
+    {
+        desktop::notify(&format!("{error:#}")).await;
+    }
+    result
+}
+
+async fn try_to_open_page(home: &Path) -> Result<()> {
+    if !control::node_is_running(home).await && install::is_installed(home) {
+        install::start_node()?;
+    }
     let mut address = String::new();
     control::ask(home, Request::OpenPage, |line| address = line).await?;
     println!("The page is at this address, which works once and for a minute:\n{address}");
     desktop::open(address).await
+}
+
+async fn install(home: &Path, port: u16) -> Result<()> {
+    install::install(home, port).await?;
+    println!("Mulo is in the menu of programs, and its node runs whenever you are logged in.");
+    println!("It is running now. To undo this, run \"mulo uninstall\".");
+    Ok(())
+}
+
+fn uninstall(home: &Path) -> Result<()> {
+    install::uninstall(home)?;
+    println!("The node has stopped, and Mulo is no longer in the menu of programs.");
+    println!("Its identity, settings and credits are still in {}.", home.display());
+    Ok(())
 }
 
 /// Returns when the owner presses Ctrl-C, closes the terminal or stops the

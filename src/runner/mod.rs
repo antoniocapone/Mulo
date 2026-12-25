@@ -80,7 +80,20 @@ pub trait Runner: Send + Sync {
 pub fn printable(line: &str) -> String {
     // Progress bars rewrite the same line: only their last state matters.
     let last_state = line.trim_end().rsplit('\r').next().unwrap_or_default();
-    last_state.chars().filter(|letter| !letter.is_control()).take(LONGEST_LINE).collect()
+    let text = without_colours(last_state);
+    text.chars().filter(|letter| !letter.is_control()).take(LONGEST_LINE).collect()
+}
+
+/// Many programs write in colour. The code of a colour goes from "\x1b[" to the
+/// next letter.
+fn without_colours(line: &str) -> String {
+    let mut parts = line.split("\x1b[");
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let end_of_code = part.find(|letter: char| letter.is_ascii_alphabetic());
+        text.push_str(end_of_code.map_or("", |end| &part[end + 1..]));
+    }
+    text
 }
 
 #[cfg(test)]
@@ -89,8 +102,19 @@ mod tests {
 
     #[test]
     fn a_program_cannot_take_control_of_the_terminal() {
-        assert_eq!(printable("loss 0.5\x1b[2J\x07\n"), "loss 0.5[2J");
+        assert_eq!(printable("loss 0.5\x1b[2J\x07\n"), "loss 0.5");
+        assert_eq!(printable("loss\x1b]0;a title\x07 0.5\n"), "loss]0;a title 0.5");
         assert_eq!(printable("\r 10%\r 20%\n"), " 20%");
         assert_eq!(printable(&"x".repeat(10_000)).len(), LONGEST_LINE);
+    }
+
+    #[test]
+    fn colours_leave_no_trace() {
+        let line = "\x1b[34m\x1b[1mtrain: \x1b[0m480 images [0 empty]\x1b[38;5;1m!\x1b[K";
+        assert_eq!(printable(line), "train: 480 images [0 empty]!");
+        assert_eq!(
+            printable("cut in the middle of a colour \x1b[3"),
+            "cut in the middle of a colour "
+        );
     }
 }

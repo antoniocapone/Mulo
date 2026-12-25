@@ -106,7 +106,7 @@ async fn a_strange_name_does_no_harm() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     let names: [(&[u8], &str); 5] = [
-        (b"\x1b[2Jpc\r\n", "[2Jpc"),
+        (b"\x1b[2Jpc\r\n", "pc"),
         (b"\xffpc", "\u{fffd}pc"),
         (&[b'x'; 100], &"x".repeat(40)),
         (b" \t ", &fingerprint(us.id())),

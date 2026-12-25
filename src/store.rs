@@ -41,9 +41,17 @@ pub struct Reservation {
 }
 
 impl Store {
+    /// Opens the store in a folder that nobody else is using.
     pub fn open(folder: PathBuf, limit: Size) -> Result<Store> {
         fs::create_dir_all(&folder)
             .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            // Someone was writing this file when the node crashed.
+            if entry.file_name().to_string_lossy().starts_with(".tmp") {
+                fs::remove_file(entry.path())?;
+            }
+        }
         Ok(Store { folder, limit: Mutex::new(limit), reserved: Arc::default() })
     }
 
@@ -314,6 +322,15 @@ mod tests {
         let (_folder, store) = store_of(1000);
         assert_eq!(add(&store, "weights").hash, add(&store, "weights").hash);
         assert_eq!(fs::read_dir(&store.folder).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn files_that_a_crash_left_half_written_are_deleted() {
+        let (_folder, store) = store_of(1000);
+        let whole = add(&store, "whole");
+        let (_, half) = NamedTempFile::new_in(&store.folder).unwrap().keep().unwrap();
+        let store = Store::open(store.folder, Size(1000)).unwrap();
+        assert!(store.has(&whole) && !half.exists());
     }
 
     #[test]

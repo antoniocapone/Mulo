@@ -250,7 +250,10 @@ same GPU, because others round numbers differently. `[verify]` can do more:
 | `check` | A command that decides whether a result is acceptable | nothing is checked |
 
 **Inference** should set a `tolerance`. Numbers are compared by size, also those
-inside `json` and `csv` files, and pictures by colour.
+inside `json` and `csv` files, and pictures by colour. But do not set it if a
+tiny difference can change the result a lot. A detector, for example, leaves out
+what it is not sure enough of: what one machine barely finds may be missing on
+another, and an honest owner would pass for a cheat.
 
 **Training** should have a `check`. Rounding differences grow at every step, so
 two honest machines of different kinds arrive at different weights, and no

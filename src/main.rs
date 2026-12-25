@@ -268,7 +268,9 @@ mod tests {
 
     #[test]
     fn the_commands_in_the_guides_are_right() {
-        for guide in ["README.md", "docs/architecture.md", "docs/manifest.md"].map(read) {
+        let guides =
+            ["README.md", "docs/architecture.md", "docs/manifest.md", "examples/yolo/README.md"];
+        for guide in guides.map(read) {
             // Some are on a line of their own, ready to be copied.
             let lines = guide.lines().map(|line| line.trim_start_matches([' ', '$']));
             for command in lines.filter(|line| line.starts_with("mulo ")) {

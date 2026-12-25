@@ -1,4 +1,4 @@
-# Draws the pictures that the other examples need. Run it first:
+# Draws the pictures that the other jobs of this example need. Run it first:
 #
 #   mulo submit examples/unet/draw.toml
 

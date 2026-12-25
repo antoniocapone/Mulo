@@ -1,0 +1,28 @@
+# Finds shapes in pictures that the network has not learnt from. Two units share
+# the pictures. It uses the network trained by train.toml.
+
+[job]
+name = "yolo-find"
+image = "torch"
+code = "code"
+run = ["python", "/job/find.py"]
+libraries = ["ultralytics-opencv-headless==8.4.258"]
+
+[inputs]
+state = "results/yolo-train/state"
+# Without this, the job draws the pictures that it looks at.
+# pictures = "my-new-pictures"
+
+[work]
+kind = "map"
+units = 2
+
+[limits]
+gpu = "preferred"
+cpus = 2
+memory = "2GB"
+timeout = "10m"
+
+# There is no tolerance here, so Mulo only compares machines of the same kind.
+# Another kind may miss a shape that YOLO is barely sure of, and an honest owner
+# would pass for a cheat.

@@ -1,7 +1,7 @@
 //! Runs real jobs in real containers, on this machine only.
 //!
-//! These tests need Docker and the "torch" image, so they run on request. One
-//! of them also needs the Internet:
+//! These tests need Docker and the "torch" image, so they run on request. Two
+//! of them also need the Internet:
 //!
 //!     cargo test --test local -- --ignored
 
@@ -43,6 +43,20 @@ step = np.random.default_rng(int(os.environ["MULO_ROUND"])).normal(size=1000)
 time.sleep(1)
 save_file({"weights": np.tanh(weights + step)}, "/out/state.safetensors")
 json.dump(time.time(), open("/out/time.json", "w"))
+"#;
+/// What the check of the YOLO example says of two networks: the one that a
+/// round began with, and one that is a little different.
+const YOLO_CHECK: &str = r#"
+import json, pathlib
+from safetensors.torch import load_file, save_file
+from check import find_fault
+
+before = pathlib.Path("/in/state/state.safetensors")
+tensors = load_file(before)
+tensors["network.model.0.conv.weight"] *= 1.001
+after = pathlib.Path("/tmp/after.safetensors")
+save_file(tensors, after)
+json.dump([find_fault(before, before), find_fault(before, after)], open("/out/faults.json", "w"))
 "#;
 
 struct TestNode {
@@ -218,10 +232,10 @@ fn with_all_weights_at_zero(checkpoint: &[u8]) -> Vec<u8> {
     safetensors::serialize(tensors.iter().map(blank), None).unwrap()
 }
 
-/// Copies the example, so that its results do not end up in the repository.
-fn copy_of_the_unet_example(folder: &Path) -> PathBuf {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/unet");
-    let copy = folder.join("examples/unet");
+/// Copies an example, so that its results do not end up in the repository.
+fn copy_of_the_example(name: &str, folder: &Path) -> PathBuf {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(name);
+    let copy = folder.join("examples").join(name);
     fs::create_dir_all(copy.join("code")).unwrap();
     for part in ["", "code"] {
         for entry in fs::read_dir(example.join(part)).unwrap() {
@@ -238,7 +252,7 @@ fn copy_of_the_unet_example(folder: &Path) -> PathBuf {
 #[ignore = "needs Docker and the torch image"]
 async fn a_unet_is_trained_and_then_used() {
     let test = TestNode::start().await;
-    let example = copy_of_the_unet_example(test.folder.path());
+    let example = copy_of_the_example("unet", test.folder.path());
     test.run(&example.join("draw.toml")).await.unwrap();
 
     // Two units per round, so that this also tries averaging.
@@ -260,7 +274,7 @@ async fn a_unet_is_trained_and_then_used() {
 #[ignore = "needs Docker and the torch image"]
 async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
     let test = TestNode::start().await;
-    let example = copy_of_the_unet_example(test.folder.path());
+    let example = copy_of_the_example("unet", test.folder.path());
     test.run(&example.join("draw.toml")).await.unwrap();
 
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
@@ -383,6 +397,41 @@ async fn a_job_brings_a_library_that_its_image_does_not_have() {
     fs::write(&path, manifest.replace("code = ", libraries)).unwrap();
     let results = test.run(&path).await.unwrap();
     assert_eq!(fs::read_to_string(results.join("unit-0/v.json")).unwrap(), "\"0.8.2\"");
+}
+
+/// This training is too short to learn anything, but it uses every part of the
+/// example. Two units share each round, so that this also tries averaging.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker, the torch image and the Internet"]
+async fn yolo_goes_on_from_round_to_round_and_is_then_used() {
+    let test = TestNode::start().await;
+    let example = copy_of_the_example("yolo", test.folder.path());
+    let train = fs::read_to_string(example.join("train.toml")).unwrap();
+    let train = train.replace("rounds = 6", "rounds = 2").replace("units = 1", "units = 2");
+    let train = train.replace("\"5\", \"epochs=30\"", "\"1\", \"epochs=2\", \"fraction=0.2\"");
+    fs::write(example.join("train.toml"), train.replace("cpus = 4", "cpus = 2")).unwrap();
+    let job = test.start_job(&example.join("train.toml"));
+    let end = tokio::time::timeout(LONGEST_JOB, job.progress.wait_for_the_end()).await;
+    assert_eq!(end, Ok(End::Done));
+    // The second round goes on from the first, and does not begin again.
+    for epoch in ["epoch 1 of 2", "epoch 2 of 2"] {
+        let units = job.progress.report().lines.iter().filter(|line| line.contains(epoch)).count();
+        assert_eq!(units, 2, "{epoch}");
+    }
+
+    let results = test.run(&example.join("find.toml")).await.unwrap();
+    for unit in ["unit-0", "unit-1"] {
+        let table = fs::read_to_string(results.join(unit).join("found.csv")).unwrap();
+        assert!(table.starts_with("picture,name,confidence"), "{table}");
+    }
+
+    let find = fs::read_to_string(example.join("find.toml")).unwrap();
+    let check = find.replace("find.py", "try_check.py").replace("yolo-find", "yolo-check");
+    fs::write(example.join("check.toml"), check).unwrap();
+    fs::write(example.join("code/try_check.py"), YOLO_CHECK).unwrap();
+    let results = test.run(&example.join("check.toml")).await.unwrap();
+    let faults = fs::read_to_string(results.join("unit-0/faults.json")).unwrap();
+    assert_eq!(faults, r#"["the network has not changed", null]"#);
 }
 
 #[tokio::test(flavor = "multi_thread")]

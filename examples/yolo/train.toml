@@ -1,0 +1,33 @@
+# Trains YOLO to find circles, squares and triangles in small pictures.
+#
+# README.md says how to train it on your own pictures.
+
+[job]
+name = "yolo-train"
+image = "torch"
+code = "code"
+# The settings of ultralytics come last, and speak of the whole training: here
+# 30 epochs, which are 6 rounds of 5 epochs each.
+run = ["python", "/job/train.py", "--epochs-per-round", "5", "epochs=30", "model=yolo26n.yaml", "imgsz=160", "nbs=16"]
+libraries = ["ultralytics-opencv-headless==8.4.258"]
+seed = 1
+
+[inputs]
+# Without this, the job draws the pictures that it learns from.
+# data = "my-pictures"
+
+[work]
+kind = "rounds"
+rounds = 6
+units = 1
+state = "state.safetensors"
+
+[limits]
+gpu = "preferred"
+cpus = 4
+memory = "4GB"
+timeout = "15m"
+
+[verify]
+# Runs on this machine, for every network that another one sends back.
+check = ["python", "/job/check.py"]

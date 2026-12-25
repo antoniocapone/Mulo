@@ -1,5 +1,7 @@
 /target/
 __pycache__/
 
-# What the jobs in examples/unet leave.
-/examples/unet/results/
+# What the jobs in the examples leave.
+/examples/*/results/
+# Networks that start a training, or come out of it.
+/examples/*/*.pt

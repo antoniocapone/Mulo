@@ -51,6 +51,9 @@ and the network's answer.
 `mulo submit examples/unet/sweep.toml` trains with four learning rates. To see
 which works best, compare the `metrics.json` that each of them leaves.
 
+[examples/yolo](examples/yolo) trains YOLO to find things in pictures, also in
+your own.
+
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
 from its last round. `mulo jobs` shows how they are going, and `mulo cancel`
@@ -197,10 +200,10 @@ Then start the node again, and lend the GPU:
 
 ## Write your own job
 
-Copy one of the manifests in [examples/unet](examples/unet) and change it. Your
-script finds its files in `/job` and `/in`, and must write its results to
-`/out` as `safetensors`, `json`, `csv`, `npy` or `png` files. If it imports
-something that is not in the image, name it in the manifest:
+Copy one of the manifests in [examples](examples) and change it. Your script
+finds its files in `/job` and `/in`, and must write its results to `/out` as
+`safetensors`, `json`, `csv`, `npy` or `png` files. If it imports something that
+is not in the image, name it in the manifest:
 
     libraries = ["timm", "einops"]
 

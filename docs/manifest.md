@@ -2,8 +2,9 @@
 
 A job is a folder of scripts and a manifest: the file that tells Mulo what to
 run, how to split it, and what it needs. The four in
-[examples/unet](../examples/unet) are a good start. This page lists everything
-that a manifest can say.
+[examples/unet](../examples/unet) are a good start, and
+[examples/yolo](../examples/yolo) shows how to use a library that the image does
+not have. This page lists everything that a manifest can say.
 
 Paths are relative to the folder of the manifest.
 

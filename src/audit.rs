@@ -75,7 +75,8 @@ impl Audit {
         repeat: bool,
     ) {
         if let Some(position) = self.cases.iter().position(|case| case.unit.unit == unit.unit) {
-            // Whoever had the unit before left, but its second run goes on.
+            // It is to do again because a liar did it first, but someone else
+            // has already said something about it.
             if self.can_help(&self.cases[position], worker, Some(machine)) {
                 self.cases[position].give_to(worker);
             }

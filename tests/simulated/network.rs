@@ -64,6 +64,29 @@ async fn a_job_survives_a_machine_that_loses_power() {
     }
 }
 
+/// The laptop has room for another unit, so nothing but good sense keeps it from
+/// starting the same one twice.
+#[tokio::test]
+async fn a_unit_that_someone_is_repeating_does_not_start_again_when_its_machine_leaves() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { speed: 4000.0, ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    // It takes three seconds on the laptop, which repeats whatever a newcomer
+    // does, and half of that on the pc.
+    let single_unit =
+        Job { run: r#"["train", "6000"]"#, work: "kind = \"map\"\nunits = 1", ..LONG_JOB };
+    let accident = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pc.pull_the_plug();
+    };
+    let (job, ()) = tokio::join!(laptop.submit(single_unit), accident);
+    let job = job.unwrap();
+    assert!(job.has_shown("pc failed to do unit 0"), "{:?}", job.lines);
+    assert_eq!(job.times_shown("unit 0 on laptop: repeating it"), 1);
+    assert_eq!(job.units_started_on("laptop"), 0);
+}
+
 #[tokio::test]
 async fn a_job_waits_until_a_machine_large_enough_arrives() {
     let laptop = Machine::named("laptop").start().await;

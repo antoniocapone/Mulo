@@ -19,23 +19,25 @@ pub struct Round {
 
 struct Progress {
     unit: WorkUnit,
-    state: State,
+    /// The machines that are running it. The second one, if any, repeats it to
+    /// compare the results.
+    runs: Vec<Run>,
+    /// Missing until one of them has finished.
+    done: Option<Done>,
     failures: u32,
 }
 
-enum State {
-    ToDo,
-    Running {
-        worker: NodeId,
-        speed: f64,
-    },
-    Done {
-        opinion: Opinion,
-        /// Whether we know that the result is right.
-        confirmed: bool,
-        /// Whether it is already in the results folder.
-        saved: bool,
-    },
+struct Run {
+    worker: NodeId,
+    speed: f64,
+}
+
+struct Done {
+    opinion: Opinion,
+    /// Whether we know that the result is right.
+    confirmed: bool,
+    /// Whether it is already in the results folder.
+    saved: bool,
 }
 
 impl Round {
@@ -43,18 +45,18 @@ impl Round {
     /// the job goes on after a stop. What they gave back is saved.
     pub fn new(units: Vec<WorkUnit>, done_by: &BTreeMap<u32, NodeId>) -> Round {
         let start = |unit: WorkUnit| {
-            let state = done_by.get(&unit.unit).map_or(State::ToDo, |worker| State::Done {
+            let done = done_by.get(&unit.unit).map(|worker| Done {
                 opinion: Opinion { worker: *worker, delivery: Delivery::default() },
                 confirmed: false,
                 saved: true,
             });
-            Progress { unit, state, failures: 0 }
+            Progress { unit, runs: Vec::new(), done, failures: 0 }
         };
         Round { units: units.into_iter().map(start).collect() }
     }
 
     pub fn is_over(&self) -> bool {
-        self.units.iter().all(|progress| matches!(progress.state, State::Done { .. }))
+        self.units.iter().all(|progress| progress.done.is_some())
     }
 
     /// Whether a machine of this speed should get one of the units left.
@@ -67,14 +69,12 @@ impl Round {
         let mut left = 0.0;
         let mut running = 0.0;
         let mut done_meanwhile = 0.0;
-        for progress in &self.units {
-            match progress.state {
-                State::ToDo => left += 1.0,
-                State::Running { speed: other, .. } => {
-                    running += 1.0;
-                    done_meanwhile += (other / speed).floor();
-                }
-                State::Done { .. } => {}
+        for progress in self.units.iter().filter(|progress| progress.done.is_none()) {
+            if let Some(run) = progress.runs.first() {
+                running += 1.0;
+                done_meanwhile += (run.speed / speed).floor();
+            } else {
+                left += 1.0;
             }
         }
         left > 0.0 && done_meanwhile < running + left
@@ -85,37 +85,40 @@ impl Round {
         if !self.has_work_for(speed) {
             return None;
         }
-        let next = self.units.iter_mut().find(|progress| matches!(progress.state, State::ToDo))?;
-        next.state = State::Running { worker, speed };
+        let next = self.units.iter_mut().find(|progress| progress.is_to_do())?;
+        next.runs.push(Run { worker, speed });
         Some(next.unit.clone())
+    }
+
+    /// Takes note that one more machine is running a unit, to compare the
+    /// results.
+    pub fn is_repeated_by(&mut self, unit: u32, worker: NodeId, speed: f64) {
+        self.units[unit as usize].runs.push(Run { worker, speed });
     }
 
     /// Takes note of a result. If two machines ran the unit, the first counts.
     pub fn finished(&mut self, unit: u32, opinion: Opinion) {
-        let state = &mut self.units[unit as usize].state;
-        if !matches!(state, State::Done { .. }) {
-            *state = State::Done { opinion, confirmed: false, saved: false };
-        }
+        self.stopped(unit, opinion.worker);
+        let done = &mut self.units[unit as usize].done;
+        done.get_or_insert(Done { opinion, confirmed: false, saved: false });
     }
 
     /// This is the right result, whatever we had before.
     pub fn confirm(&mut self, unit: u32, opinion: Opinion) {
-        self.units[unit as usize].state = State::Done { opinion, confirmed: true, saved: false };
+        self.units[unit as usize].done = Some(Done { opinion, confirmed: true, saved: false });
     }
 
-    /// The worker did not finish: someone else will run the unit.
-    pub fn put_back(&mut self, unit: u32, lost: NodeId) {
-        let state = &mut self.units[unit as usize].state;
-        if matches!(state, State::Running { worker, .. } if *worker == lost) {
-            *state = State::ToDo;
-        }
+    /// Takes note that a worker is no longer running a unit. If nobody else is,
+    /// and nobody has finished it, the unit is still to do.
+    pub fn stopped(&mut self, unit: u32, worker: NodeId) {
+        self.units[unit as usize].runs.retain(|run| run.worker != worker);
     }
 
     /// The unit went wrong. Returns whether it deserves another attempt. A
     /// second opinion that fails does not count.
     pub fn deserves_another_attempt(&mut self, unit: u32, failed_on: NodeId) -> bool {
         let progress = &mut self.units[unit as usize];
-        if matches!(progress.state, State::Running { worker, .. } if worker == failed_on) {
+        if progress.done.is_none() && progress.first_worker() == Some(failed_on) {
             progress.failures += 1;
         }
         progress.failures < MOST_FAILURES
@@ -126,15 +129,15 @@ impl Round {
     pub fn take_back_from(&mut self, liar: NodeId) -> Vec<WorkUnit> {
         let mut taken_back = Vec::new();
         for progress in &mut self.units {
-            let worker = match &progress.state {
-                State::Running { worker, .. } => *worker,
-                State::Done { opinion, confirmed: false, .. } => opinion.worker,
-                _ => continue,
+            let is_theirs = match &progress.done {
+                Some(done) => !done.confirmed && done.opinion.worker == liar,
+                None => progress.first_worker() == Some(liar),
             };
-            if worker == liar {
-                progress.state = State::ToDo;
+            if is_theirs {
+                progress.done = None;
                 taken_back.push(progress.unit.clone());
             }
+            progress.runs.retain(|run| run.worker != liar);
         }
         taken_back
     }
@@ -143,13 +146,13 @@ impl Round {
     /// they have been saved before.
     pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(WorkUnit, Opinion)> {
         let mut results = Vec::new();
-        for Progress { unit, state, .. } in &mut self.units {
-            if let State::Done { opinion, saved, .. } = state
-                && !*saved
+        for Progress { unit, done, .. } in &mut self.units {
+            if let Some(done) = done
+                && !done.saved
                 && is_settled(unit.unit)
             {
-                *saved = true;
-                results.push((unit.clone(), opinion.clone()));
+                done.saved = true;
+                results.push((unit.clone(), done.opinion.clone()));
             }
         }
         results
@@ -157,21 +160,28 @@ impl Round {
 
     /// What has become of each unit, in order.
     pub fn states(&self) -> Vec<UnitState> {
-        let state = |progress: &Progress| match &progress.state {
-            State::ToDo => UnitState::ToDo,
-            State::Running { worker, .. } => UnitState::RunningOn(*worker),
-            State::Done { opinion, .. } => UnitState::DoneBy(opinion.worker),
+        let state = |progress: &Progress| match (&progress.done, progress.first_worker()) {
+            (Some(done), _) => UnitState::DoneBy(done.opinion.worker),
+            (None, Some(worker)) => UnitState::RunningOn(worker),
+            (None, None) => UnitState::ToDo,
         };
         self.units.iter().map(state).collect()
     }
 
     /// What the units gave back, and who did them, in order.
     pub fn into_opinions(self) -> Vec<Opinion> {
-        let opinion = |progress: Progress| match progress.state {
-            State::Done { opinion, .. } => Some(opinion),
-            _ => None,
-        };
-        self.units.into_iter().filter_map(opinion).collect()
+        let done = self.units.into_iter().filter_map(|progress| progress.done);
+        done.map(|done| done.opinion).collect()
+    }
+}
+
+impl Progress {
+    fn is_to_do(&self) -> bool {
+        self.done.is_none() && self.runs.is_empty()
+    }
+
+    fn first_worker(&self) -> Option<NodeId> {
+        self.runs.first().map(|run| run.worker)
     }
 }
 
@@ -217,8 +227,21 @@ pub mod tests {
         assert_eq!(round.hand_out(someone(1), 1.0).unwrap().unit, 0);
         assert_eq!(round.hand_out(someone(2), 1.0).unwrap().unit, 1);
         assert!(round.hand_out(someone(3), 1.0).is_none());
-        round.put_back(0, someone(1));
+        round.stopped(0, someone(1));
         assert_eq!(round.hand_out(someone(3), 1.0).unwrap().unit, 0);
+    }
+
+    #[test]
+    fn a_unit_that_someone_is_repeating_goes_on_there_if_its_worker_disappears() {
+        let mut round = round_of(1);
+        round.hand_out(someone(1), 1.0).unwrap();
+        round.is_repeated_by(0, someone(2), 1.0);
+        round.stopped(0, someone(1));
+        assert!(round.hand_out(someone(3), 1.0).is_none());
+        assert_eq!(round.states(), [UnitState::RunningOn(someone(2))]);
+
+        round.stopped(0, someone(2));
+        assert!(round.hand_out(someone(3), 1.0).is_some(), "now nobody is running it");
     }
 
     #[test]

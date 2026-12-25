@@ -201,6 +201,7 @@ impl Scheduler {
             // Second opinions come first: the sooner a liar is found, the less
             // there is to do again.
             if let Some(unit) = current.audit.hand_out(turn.worker, &turn.machine) {
+                current.round.is_repeated_by(unit.unit, turn.worker, turn.machine.speed);
                 self.start(unit, turn, "repeating it, to compare the results", current);
             } else if let Some(unit) = current.round.hand_out(turn.worker, turn.machine.speed) {
                 let repeat = self.should_be_repeated(turn.worker);
@@ -278,7 +279,7 @@ impl Scheduler {
                 let _ = turn.refuse_to_pay(format!("{error:#}")).await;
             }
         }
-        current.round.put_back(unit.unit, worker);
+        current.round.stopped(unit.unit, worker);
         current.audit.withdraw(unit.unit, worker);
         Ok(())
     }

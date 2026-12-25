@@ -278,6 +278,10 @@ impl Scheduler {
                 // It may be gone, and then there is nobody to tell.
                 let _ = turn.refuse_to_pay(format!("{error:#}")).await;
             }
+            Failure::TakenBack => {
+                self.tell(format!("{name} has stopped {label}: its owner has taken it back"));
+                self.team.leave_alone(worker);
+            }
         }
         current.round.stopped(unit.unit, worker);
         current.audit.withdraw(unit.unit, worker);

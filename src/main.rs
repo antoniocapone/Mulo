@@ -183,9 +183,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
         result = wait_until_asked_to_stop() => result,
     };
     info!("closing");
-    node.jobs.stop_everything().await;
-    node.network.close().await;
-    node.runner.stop_everything().await?;
+    node.close().await?;
     result
 }
 

@@ -83,6 +83,15 @@ impl Node {
         }))
     }
 
+    /// Stops everything that runs here, for our owner and for others, and says
+    /// goodbye to the other nodes.
+    pub async fn close(&self) -> Result<()> {
+        self.queue.close();
+        self.jobs.stop_everything().await;
+        self.network.close().await;
+        self.runner.stop_everything().await
+    }
+
     /// Changes what this node lends, from now on and when it starts again.
     pub fn share(&self, changes: &Changes) -> Result<Settings> {
         let _alone = self.changing_settings.lock().unwrap();

@@ -8,12 +8,17 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
+use crate::availability::Availability;
 use crate::libraries::LibraryName;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
+
+/// With a longer one, a time such as 23:30 would not say on which day.
+const LONGEST_NOTICE: TimeSpan = TimeSpan::minutes(24 * 60);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +31,10 @@ pub struct Settings {
     /// When others may use this machine. Our own jobs run at any time.
     #[serde(default)]
     pub hours: Hours,
+    /// When the machine goes back to its owner alone, until they choose its
+    /// hours again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_at: Option<DateTime<Local>>,
     /// The longest that one work unit may take.
     pub longest_unit: TimeSpan,
     /// How much disk space the files of jobs may take.
@@ -66,6 +75,10 @@ pub struct Changes {
     /// When others may use this machine: always, never, or hours such as 22-8
     #[arg(long)]
     pub hours: Option<Hours>,
+    /// Take the machine back after this time, such as 10m. What others run
+    /// then stops
+    #[arg(long, value_name = "TIME")]
+    pub stop_in: Option<TimeSpan>,
     /// The longest that one work unit may take, such as 1h
     #[arg(long, value_name = "TIME")]
     pub longest: Option<TimeSpan>,
@@ -110,6 +123,7 @@ impl Settings {
             memory: Size::gigabytes((machine.memory.0 >> 31).max(1)),
             gpu: machine.gpu.is_ok(),
             hours: Hours::Always,
+            stop_at: None,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
@@ -145,12 +159,33 @@ impl Settings {
             bail!("this machine cannot lend a GPU: {reason:#}");
         }
         self.gpu = (self.gpu || changes.gpu) && !changes.no_gpu;
-        self.hours = changes.hours.unwrap_or(self.hours);
+        if let Some(hours) = changes.hours {
+            (self.hours, self.stop_at) = (hours, None);
+        }
+        if let Some(time) = changes.stop_in {
+            self.stop_in(time)?;
+        }
         self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
         self.cache = changes.cache.unwrap_or(self.cache);
         self.libraries.retain(|name| !changes.forbid.contains(name));
         self.libraries.extend(changes.allow.iter().cloned());
         Ok(())
+    }
+
+    fn stop_in(&mut self, time: TimeSpan) -> Result<()> {
+        ensure!(time <= LONGEST_NOTICE, "\"--stop-in\" can be {LONGEST_NOTICE} at most");
+        ensure!(
+            self.availability() != Availability::NotNow,
+            "others cannot use this machine now, so there is nothing to stop: to lend it for some \
+             time, add \"--hours always\""
+        );
+        self.stop_at = Some(Local::now() + time.as_duration());
+        Ok(())
+    }
+
+    /// Whether others may use this machine, and until when.
+    pub fn availability(&self) -> Availability {
+        Availability::at(Local::now(), self.hours, self.stop_at)
     }
 
     /// The same settings, without a GPU if the machine cannot lend it now.
@@ -211,6 +246,30 @@ mod tests {
             let allowed: Vec<_> = settings.libraries.iter().map(ToString::to_string).collect();
             assert_eq!(allowed, expected);
         }
+    }
+
+    #[test]
+    fn a_machine_that_was_taken_back_is_lent_again_only_if_its_owner_says_so() {
+        let machine = machine();
+        let mut settings = Settings::default_for(&machine);
+        let stop_in = |text: &str| Changes { stop_in: text.parse().ok(), ..Default::default() };
+        let hours = |text: &str| Changes { hours: text.parse().ok(), ..Default::default() };
+
+        settings.change(&stop_in("10m"), &machine).unwrap();
+        assert!(matches!(settings.availability(), Availability::Until(_)));
+        settings.change(&stop_in("0s"), &machine).unwrap();
+        settings.change(&Changes { cpus: Some(1), ..Default::default() }, &machine).unwrap();
+        assert_eq!(settings.availability(), Availability::NotNow);
+
+        let error = settings.change(&stop_in("10m"), &machine).unwrap_err().to_string();
+        assert!(error.contains("add \"--hours always\""), "{error}");
+        settings.change(&hours("always"), &machine).unwrap();
+        assert_eq!(settings.availability(), Availability::Always);
+
+        let for_two_hours = Changes { stop_in: stop_in("2h").stop_in, ..hours("always") };
+        settings.change(&for_two_hours, &machine).unwrap();
+        assert!(matches!(settings.availability(), Availability::Until(_)));
+        assert!(settings.change(&stop_in("25h"), &machine).is_err());
     }
 
     #[test]

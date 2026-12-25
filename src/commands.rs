@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -17,7 +18,7 @@ use crate::libraries::LibraryName;
 use crate::net::{self, NodeId, fingerprint};
 use crate::node::Node;
 use crate::progress::End;
-use crate::settings::Changes;
+use crate::settings::{Changes, Settings};
 use crate::status::{self, PeerState, Wish};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -302,7 +303,7 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
         format!("  CPUs       {} of {}", lent.cpus, machine.cpus),
         format!("  memory     {} of {}GB", lent.memory, machine.memory.0 >> 30),
         format!("  GPU        {gpu}"),
-        format!("  hours      {}", lent.hours),
+        format!("  hours      {}", describe_hours(&lent)),
         format!("  longest    {} for one work unit", lent.longest_unit),
         format!("  cache      {} of disk for the files of jobs", lent.cache),
         format!(
@@ -313,6 +314,10 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
             }
         ),
     ];
+    if lent.stop_at.is_some() {
+        let lend_again = format!("mulo share --hours {}", lent.hours);
+        lines.push(format!("\nIf you change your mind, run \"{lend_again}\"."));
+    }
     for Wish { name, libraries } in status::wishes(node)? {
         lines.push(format!(
             "\n{name} would like to bring {}. To allow it, run \"mulo share --allow {}\"",
@@ -321,6 +326,16 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
         ));
     }
     Ok(lines)
+}
+
+fn describe_hours(lent: &Settings) -> String {
+    match lent.stop_at {
+        None => lent.hours.to_string(),
+        Some(time) if time <= Local::now() => {
+            format!("{}, but you have taken the machine back", lent.hours)
+        }
+        Some(time) => format!("{}, but only until {}", lent.hours, time.format("%H:%M")),
+    }
 }
 
 fn list<'a>(names: impl IntoIterator<Item = &'a LibraryName>, separator: &str) -> String {

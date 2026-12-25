@@ -38,7 +38,7 @@ pub type NodeId = iroh::PublicKey;
 pub const DEFAULT_PORT: u16 = 47600;
 /// Nodes only connect if this text is the same. Its number has to grow when a
 /// message changes so much that earlier versions would not understand it.
-pub const PROTOCOL: &[u8] = b"mulo/1";
+pub const PROTOCOL: &[u8] = b"mulo/2";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one for every unit that waits for its turn, runs, or
@@ -322,6 +322,12 @@ fn means_another_version(error: &anyhow::Error) -> bool {
         Some(ConnectionError::ConnectionClosed(reason)) => reason.error_code == refusal,
         _ => false,
     }
+}
+
+/// Whether a conversation has ended because the other node closed the connection
+/// on purpose: it is stopping, or no longer trusts us.
+pub fn means_goodbye(error: &anyhow::Error) -> bool {
+    matches!(error.root_cause().downcast_ref(), Some(ConnectionError::ApplicationClosed(_)))
 }
 
 /// Does all that there is to do with another node, until the connection ends.

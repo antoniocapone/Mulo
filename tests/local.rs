@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mulo::job::{Manifest, UnitFile, WorkUnit};
 use mulo::jobs;
@@ -19,7 +19,9 @@ use mulo::net::NetworkOptions;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::node::Node;
 use mulo::progress::End;
+use mulo::quantity::TimeSpan;
 use mulo::runner::Outcome;
+use mulo::settings::Changes;
 use mulo::store::Store;
 use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
@@ -91,6 +93,24 @@ impl TestNode {
             Outcome::Finished { .. } => Ok(()),
             Outcome::Failed { reason } => Err(reason),
         }
+    }
+
+    /// Starts a unit that never stops writing, for someone who never reads.
+    async fn run_for_a_stranger_who_does_not_listen(&self, limits: &str) -> Conversation {
+        let folder = self.folder.path();
+        let script = write_job(folder, "chatty", "while True: print('x' * 400)", limits);
+        let manifest = Manifest::read(&script).unwrap();
+        let unit = unit_of(&manifest, manifest.job.run.clone(), &self.node.store);
+
+        let (mut ours, theirs) = Conversation::within_this_node();
+        let (node, stranger) = (self.node.clone(), iroh::SecretKey::generate().public());
+        tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
+        ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
+        assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
+        ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
+        ours.hand_over(&unit.files, &self.node.store).await.unwrap();
+        wait_for_a_running_unit(folder).await;
+        ours
     }
 
     fn start_job(&self, manifest: &Path) -> Arc<jobs::Job> {
@@ -365,21 +385,19 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
 #[ignore = "needs Docker and the torch image"]
 async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
     let test = TestNode::start().await;
-    let folder = test.folder.path();
-    let script = write_job(folder, "chatty", "while True: print('x' * 400)", "timeout = \"3s\"");
-    let manifest = Manifest::read(&script).unwrap();
-    let unit = unit_of(&manifest, manifest.job.run.clone(), &test.node.store);
+    let _stranger = test.run_for_a_stranger_who_does_not_listen("timeout = \"3s\"").await;
+    wait_until_no_container_is_left(test.folder.path()).await;
+}
 
-    let (mut ours, theirs) = Conversation::within_this_node();
-    let (node, stranger) = (test.node.clone(), iroh::SecretKey::generate().public());
-    tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
-    ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
-    assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
-    ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
-    ours.hand_over(&unit.files, &test.node.store).await.unwrap();
-
-    wait_for_a_running_unit(folder).await;
-    wait_until_no_container_is_left(folder).await;
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_unit_stops_at_once_when_the_owner_takes_the_machine_back() {
+    let test = TestNode::start().await;
+    let _stranger = test.run_for_a_stranger_who_does_not_listen("").await;
+    let (start, now) = (Instant::now(), Some(TimeSpan(0)));
+    test.node.share(&Changes { stop_in: now, ..Default::default() }).unwrap();
+    wait_until_no_container_is_left(test.folder.path()).await;
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
 }
 
 /// The unit itself has no network, so the node has to get the library before.

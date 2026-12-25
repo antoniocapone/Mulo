@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::Serialize;
 
+use crate::availability::Availability;
 use crate::job::Work;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
@@ -171,7 +172,7 @@ fn lending(node: &Node) -> Lending {
     let gigabytes = |size: Size| size.0 as f64 / Size::gigabytes(1).0 as f64;
     Lending {
         hours: lent.hours,
-        is_open: lent.hours.include_now(),
+        is_open: lent.availability() != Availability::NotNow,
         cpus: lent.cpus,
         all_cpus: machine.cpus,
         gigabytes: gigabytes(lent.memory),

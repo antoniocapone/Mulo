@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
 use tokio::sync::Notify;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 use tracing::warn;
 
 use crate::asking::Asking;
+use crate::availability::Availability;
 use crate::job::{GpuUse, Limits, Needs};
 use crate::ledger::Ledger;
 use crate::libraries::LibraryName;
@@ -132,9 +133,11 @@ impl Queue {
             settings.cache
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
-        if requester != self.us && !settings.hours.include_now() {
-            match settings.hours {
-                Hours::Between { from, to } => bail!("it only lends itself from {from} to {to}"),
+        if requester != self.us && settings.availability() == Availability::NotNow {
+            match (settings.hours, settings.stop_at) {
+                (Hours::Between { from, to }, None) => {
+                    bail!("it only lends itself from {from} to {to}")
+                }
                 _ => bail!("its owner is not lending it at the moment"),
             }
         }
@@ -188,7 +191,8 @@ impl Queue {
         }
     }
 
-    /// Lends this much from now on. Units that are running are left alone.
+    /// Lends this much from now on. Units that are running are left alone, unless
+    /// the machine is no longer lent at all.
     pub fn change_settings(&self, settings: Settings) {
         *self.settings() = settings;
         self.changed.notify_waiters();
@@ -197,6 +201,29 @@ impl Queue {
     /// What the owner lends at the moment.
     pub fn lent(&self) -> Settings {
         self.settings().clone()
+    }
+
+    /// Whether others may use this machine, and until when.
+    pub fn availability(&self) -> Availability {
+        self.settings().availability()
+    }
+
+    /// Takes the machine back from the others, because the node is closing.
+    pub fn close(&self) {
+        self.change_settings(Settings { hours: Hours::Never, ..self.lent() });
+    }
+
+    /// Waits until this requester may no longer use the machine. We always may.
+    pub async fn wait_until_taken_back_from(&self, requester: NodeId) {
+        loop {
+            // Listen before looking, or we could miss a change in between.
+            let changed = self.changed.notified();
+            let availability = self.availability();
+            if requester != self.us && availability == Availability::NotNow {
+                return;
+            }
+            let _ = timeout(availability.time_to_look_again(), changed).await;
+        }
     }
 
     pub fn units_of_others(&self) -> Vec<UnitOfOthers> {
@@ -236,7 +263,10 @@ impl Queue {
             if self.start_if_next(turn.ticket) {
                 return Ok(turn);
             }
-            changed.await;
+            tokio::select! {
+                () = changed => {}
+                () = self.wait_until_taken_back_from(requester) => {}
+            }
         }
     }
 
@@ -265,9 +295,11 @@ impl Queue {
         let place = state.claims.iter().position(|claim| claim.ticket == ticket);
         let Claim { requester, usage, .. } = state.claims.remove(place.unwrap());
         drop(state);
-        // The requester has used the machine, whatever came out of it.
+        // The requester has used the machine, whatever came out of it. But if our
+        // owner has just taken it back, that was for nothing.
         if let Some(usage) = usage
             && requester != self.us
+            && self.availability() != Availability::NotNow
             && let Err(error) = self.ledger.record_given(requester, usage.work)
         {
             warn!("could not record the work done for others: {error:#}");
@@ -361,6 +393,7 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use chrono::Local;
     use futures_util::poll;
     use tokio::time::sleep;
 
@@ -376,6 +409,7 @@ mod tests {
             memory: Size::gigabytes(8),
             gpu: false,
             hours: Hours::Always,
+            stop_at: None,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
@@ -499,6 +533,18 @@ mod tests {
         assert!(waiting.await.is_err());
         let ours = queue.device_for(someone(0), &unit_with(limits(4)));
         assert!(ours.is_ok(), "our own jobs still run");
+    }
+
+    /// Nothing else happens there, because our own unit goes on.
+    #[tokio::test]
+    async fn whoever_is_waiting_is_told_when_the_time_to_lend_is_over() {
+        let queue = queue();
+        let _ours = wait_for_turn(&queue, 0, 4).await.unwrap();
+        let stop_at = Some(Local::now() + Duration::from_millis(100));
+        queue.change_settings(Settings { stop_at, ..settings() });
+        let waiting = wait_for_turn(&queue, 1, 4);
+        let answer = timeout(Duration::from_secs(1), waiting).await.expect("nobody tells it");
+        assert!(answer.err().unwrap().to_string().contains("not lending it"));
     }
 
     #[test]

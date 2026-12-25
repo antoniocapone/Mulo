@@ -10,7 +10,7 @@ async-trait = "0.1.92"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 blake3 = "1"
 bollard = "0.22"
-chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde"] }
 clap = { version = "4.6", features = ["derive"] }
 futures-util = "0.3.34"
 iroh = "1.7"

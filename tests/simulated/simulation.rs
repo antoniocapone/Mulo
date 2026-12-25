@@ -110,6 +110,7 @@ impl Machine {
             memory: Size::gigabytes(16),
             gpu: false,
             hours: Hours::Always,
+            stop_at: None,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
@@ -312,6 +313,12 @@ impl SimulatedNode {
 
     pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {
         self.node.network.connected().contains(&other.node.id)
+    }
+
+    /// Stops the node as its owner would.
+    pub async fn close(&self) {
+        let node = self.node.clone();
+        self.handle.spawn(async move { node.close().await }).await.unwrap().unwrap();
     }
 
     /// Switches the machine off without any warning.

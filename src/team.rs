@@ -116,9 +116,9 @@ impl Team {
     fn handle_answer(&mut self, worker: NodeId, answer: Result<Answer>) -> Option<GrantedTurn> {
         let member = self.members.entry(worker).or_default();
         member.asked = false;
-        // It may have failed too many times since we asked for this turn, which
+        // Something may have gone wrong there since we asked for this turn, which
         // must not bring it back.
-        if member.is_out_for_good() {
+        if !member.is_welcome() {
             return None;
         }
         match answer {
@@ -141,6 +141,17 @@ impl Team {
         if known.is_none_or(|known| known.reason != reason) {
             let name = self.node.name_of(worker);
             self.job.progress.tell(format!("not using {name}: {reason}"));
+        }
+    }
+
+    /// Its owner has taken it back. It may still give us turns, but if it takes
+    /// them back every time, it must not keep the job busy.
+    pub fn leave_alone(&mut self, worker: NodeId) {
+        let member = self.members.entry(worker).or_default();
+        if member.is_welcome() {
+            let reason = "its owner has taken it back".into();
+            let ask_again = Some(Instant::now() + TIME_TO_ASK_AGAIN);
+            member.problem = Some(Problem { reason, ask_again });
         }
     }
 
@@ -191,10 +202,6 @@ impl Team {
 }
 
 impl Member {
-    fn is_out_for_good(&self) -> bool {
-        self.problem.as_ref().is_some_and(|problem| problem.ask_again.is_none())
-    }
-
     fn is_welcome(&self) -> bool {
         let is_over =
             |problem: &Problem| problem.ask_again.is_some_and(|time| time <= Instant::now());

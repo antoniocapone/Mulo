@@ -4,9 +4,10 @@
 //! its length. Files follow the message that asks for them, as they are.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
@@ -21,6 +22,8 @@ const LONGEST_MESSAGE: usize = 16 << 20;
 /// How long to wait for a node that should answer at once. Without a limit, one
 /// that is stuck would keep a machine busy, or a job waiting, forever.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long to wait for a node that has stopped listening to say why.
+const TIME_TO_SAY_WHY: Duration = Duration::from_secs(1);
 /// Files that travel more slowly than this, in bytes per second, are given up.
 const SLOWEST_TRANSFER: u64 = 500_000;
 
@@ -40,15 +43,25 @@ pub enum Message {
     Output(String),
     /// Worker: the unit ended, and this is how.
     Ended(Outcome),
+    /// Worker: my owner has taken this machine back, so I have stopped.
+    TakenBack,
     /// Requester: your results are good.
     Receipt(SignedReceipt),
 }
+
+/// The error of a requester whose unit was stopped by the owner of the worker.
+/// Nothing went wrong.
+#[derive(Debug)]
+pub struct TakenBack;
 
 /// One side of a conversation. When either side drops its own, the other side
 /// notices, whatever it was doing.
 pub struct Conversation {
     from: Box<dyn AsyncRead + Send + Unpin>,
     to: Box<dyn AsyncWrite + Send + Unpin>,
+    /// Whether a message was left halfway. The other side would take whatever
+    /// follows for the rest of it.
+    is_interrupted: bool,
 }
 
 impl Conversation {
@@ -56,7 +69,7 @@ impl Conversation {
         from: impl AsyncRead + Send + Unpin + 'static,
         to: impl AsyncWrite + Send + Unpin + 'static,
     ) -> Conversation {
-        Conversation { from: Box::new(from), to: Box::new(to) }
+        Conversation { from: Box::new(from), to: Box::new(to), is_interrupted: false }
     }
 
     /// Both sides of a conversation that never leaves this computer.
@@ -70,12 +83,19 @@ impl Conversation {
     pub async fn say(&mut self, message: &Message) -> Result<()> {
         let text = serde_json::to_vec(message)?;
         ensure!(text.len() <= LONGEST_MESSAGE, "this unit has too many files to describe");
+        ensure!(!self.is_interrupted, "the message before this one was left halfway");
+        // Whoever is waiting for this may give up at any moment.
+        self.is_interrupted = true;
         let send = async {
             self.to.write_u32(text.len() as u32).await?;
             self.to.write_all(&text).await?;
-            self.to.flush().await
+            Ok(self.to.flush().await?)
         };
-        timeout(PATIENCE, send).await.context("the other node has stopped listening")??;
+        let sent = timeout(PATIENCE, send).await.context("the other node has stopped listening");
+        if let Err(error) = sent.flatten() {
+            return Err(self.why_it_stopped_listening(error).await);
+        }
+        self.is_interrupted = false;
         Ok(())
     }
 
@@ -121,8 +141,7 @@ impl Conversation {
     pub async fn hand_over(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
         let missing = match self.hear_soon().await? {
             Message::SendFiles(missing) => missing,
-            Message::Refuse { reason } => bail!(printable(&reason)),
-            _ => bail!("the other node did not say which files it needs"),
+            other => return Err(instead_of_an_answer(other)),
         };
         let offered: HashSet<FileHash> = files.iter().map(|file| file.hash).collect();
         let send = async {
@@ -137,7 +156,36 @@ impl Conversation {
             Ok(self.to.flush().await?)
         };
         let time = time_to_send(total_size(files));
-        timeout(time, send).await.context("the other node receives its files too slowly")?
+        let sent =
+            timeout(time, send).await.context("the other node receives its files too slowly");
+        if let Err(error) = sent.flatten() {
+            return Err(self.why_it_stopped_listening(error).await);
+        }
+        Ok(())
+    }
+
+    /// Whoever leaves while we speak has often said why. Otherwise, all that we
+    /// know is this error.
+    async fn why_it_stopped_listening(&mut self, error: anyhow::Error) -> anyhow::Error {
+        match timeout(TIME_TO_SAY_WHY, self.hear()).await {
+            Ok(Ok(message)) => instead_of_an_answer(message),
+            _ => error,
+        }
+    }
+}
+
+/// What it means to hear this message while waiting for another one.
+pub fn instead_of_an_answer(message: Message) -> anyhow::Error {
+    match message {
+        Message::Refuse { reason } => anyhow!(printable(&reason)),
+        Message::TakenBack => anyhow!(TakenBack),
+        _ => anyhow!("it said something out of place"),
+    }
+}
+
+impl fmt::Display for TakenBack {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "its owner has taken it back")
     }
 }
 
@@ -195,6 +243,7 @@ mod tests {
             json!({"Output": "loss 0.5"}),
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
+            json!("TakenBack"),
             json!({"Receipt": {"text": "{}", "signature": vec![0; 64]}}),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
@@ -240,6 +289,43 @@ mod tests {
             result
         });
         assert!(handed_over.is_err());
+    }
+
+    #[tokio::test]
+    async fn whoever_leaves_while_we_speak_has_said_why() {
+        let (_folder, sender) = store();
+        // It is too large to be sent before the other side leaves.
+        let files = [file(&sender, &[7; 1 << 20])];
+        let goodbyes = [
+            (Message::TakenBack, "its owner has taken it back"),
+            (Message::Refuse { reason: "no room".into() }, "no room"),
+        ];
+        for (goodbye, expected) in goodbyes {
+            let (mut one, mut other) = Conversation::within_this_node();
+            one.say(&Message::SendFiles(vec![files[0].hash])).await.unwrap();
+            one.say(&goodbye).await.unwrap();
+            drop(one);
+            let error = other.hand_over(&files, &sender).await.unwrap_err();
+            assert_eq!(error.to_string(), expected);
+
+            let (mut one, mut other) = Conversation::within_this_node();
+            one.say(&goodbye).await.unwrap();
+            drop(one);
+            let error = other.say(&Message::Output("hello".into())).await.unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn nothing_is_said_after_a_message_that_was_left_halfway() {
+        let (mut one, mut other) = Conversation::within_this_node();
+        let long = Message::Output("blah ".repeat(100_000));
+        let attempt = timeout(Duration::from_millis(10), one.say(&long)).await;
+        assert!(attempt.is_err(), "nobody was listening");
+        tokio::select! {
+            said = one.say(&Message::TakenBack) => assert!(said.is_err()),
+            _ = other.hear() => unreachable!("the rest of the long message never comes"),
+        }
     }
 
     #[tokio::test(start_paused = true)]

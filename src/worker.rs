@@ -53,19 +53,16 @@ async fn serve_one_unit(
             return conversation.say(&Message::Refuse { reason: format!("{reason:#}") }).await;
         }
     };
-    let device = machine.device;
-    conversation.say(&Message::YourTurn(machine)).await?;
-    let Some((unit, files)) = receive_unit(node, &needs, conversation).await? else {
-        return Ok(());
+    let done = tokio::select! {
+        // What has just ended is not thrown away.
+        biased;
+        done = use_turn(node, requester, (machine, turn), &needs, conversation) => done?,
+        () = node.queue.wait_until_taken_back_from(requester) => {
+            info!("stopped a unit of {}: this machine is no longer lent", node.name_of(requester));
+            return conversation.say(&Message::TakenBack).await;
+        }
     };
-
-    info!("running {} for {}", name_of(&unit), node.name_of(requester));
-    turn.is_for(name_of(&unit));
-    let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {
-        info!("stopped {}: it is no longer needed", name_of(&unit));
-        return Ok(());
-    };
-    drop((turn, files));
+    let Some((unit, outcome)) = done else { return Ok(()) };
 
     conversation.say(&Message::Ended(outcome.clone())).await?;
     if let Outcome::Finished { results, .. } = &outcome {
@@ -83,6 +80,30 @@ async fn give_turn(node: &Node, requester: NodeId, needs: &Needs) -> Result<(Mac
     let machine = node.runner.describe(needs, device)?;
     let turn = node.queue.wait_for_turn(requester, needs, &machine).await?;
     Ok((machine, turn))
+}
+
+/// Receives a unit and runs it. Returns nothing if the requester leaves before
+/// the end. This part of the machine is free again when this is over, or if it
+/// is dropped.
+async fn use_turn(
+    node: &Node,
+    requester: NodeId,
+    (machine, turn): (MachineInfo, Turn),
+    needs: &Needs,
+    conversation: &mut Conversation,
+) -> Result<Option<(WorkUnit, Outcome)>> {
+    let device = machine.device;
+    conversation.say(&Message::YourTurn(machine)).await?;
+    let Some((unit, _files)) = receive_unit(node, needs, conversation).await? else {
+        return Ok(None);
+    };
+    info!("running {} for {}", name_of(&unit), node.name_of(requester));
+    turn.is_for(name_of(&unit));
+    let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {
+        info!("stopped {}: it is no longer needed", name_of(&unit));
+        return Ok(None);
+    };
+    Ok(Some((unit, outcome)))
 }
 
 /// Receives the unit with its files. Returns nothing if the requester does not

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, ensure};
 
 use crate::job::{Needs, UnitFile, WorkUnit};
-use crate::net::NodeId;
-use crate::net::protocol::{Conversation, Message};
+use crate::net::protocol::{Conversation, Message, TakenBack, instead_of_an_answer};
+use crate::net::{self, NodeId};
 use crate::payment::SignedReceipt;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome, printable};
@@ -52,6 +52,8 @@ pub enum Failure {
     Unit(String),
     /// The worker left, or gave back something that we cannot accept.
     Worker(anyhow::Error),
+    /// The owner of the worker has taken it back, or has stopped its node.
+    TakenBack,
 }
 
 /// Asks a worker for a turn and waits for it, which may take long if others
@@ -69,7 +71,7 @@ pub async fn ask_for_turn(
             Ok(Answer::Granted(GrantedTurn { worker, machine, conversation }))
         }
         Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
-        _ => Err(out_of_place()),
+        other => Err(instead_of_an_answer(other)),
     }
 }
 
@@ -122,20 +124,19 @@ impl GrantedTurn {
                 // The worker may be anyone: never trust what it wants to show.
                 Message::Output(line) => show(printable(&line)),
                 Message::Ended(outcome) => return Ok(outcome),
-                Message::Refuse { reason } => return Err(anyhow!(printable(&reason))),
-                _ => return Err(out_of_place()),
+                other => return Err(instead_of_an_answer(other)),
             }
         }
     }
 }
 
-fn out_of_place() -> anyhow::Error {
-    anyhow!("it said something out of place")
-}
-
 impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Failure {
-        Failure::Worker(error)
+        if error.is::<TakenBack>() || net::means_goodbye(&error) {
+            Failure::TakenBack
+        } else {
+            Failure::Worker(error)
+        }
     }
 }
 

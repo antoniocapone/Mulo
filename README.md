@@ -103,6 +103,17 @@ shows a request to answer, with the fingerprint to compare.
 That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.
 
+If you would rather choose, name the machine that a job goes to. The page has a
+button for each of them:
+
+    mulo submit examples/unet/train.toml --on pc
+
+The job waits for that machine if it is not around. If you change your mind,
+cancel the job and resume it elsewhere:
+
+    mulo cancel 3
+    mulo resume 3 --on laptop
+
 There is no port to open. A firewall only has to let mDNS through, as `ufw`
 does by default. Where that is not possible, `mulo peers` explains how to
 connect by hand.

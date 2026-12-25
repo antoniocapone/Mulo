@@ -4,7 +4,7 @@
 //! again, its jobs go on from what this diary says. It is a small SQLite
 //! database, `jobs.sqlite` in the node's folder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -23,6 +23,7 @@ const TABLES: &str = "
         path     TEXT NOT NULL,  -- where the manifest is
         manifest TEXT NOT NULL,  -- what it said when the job was sent, or resumed
         results  TEXT NOT NULL,  -- the folder where they go
+        only_on  TEXT,           -- the only machines that may work on it, if any
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
         ended    TEXT            -- how, or nothing if the job has to go on
@@ -45,6 +46,10 @@ impl Diary {
         let database =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         database.execute_batch(TABLES)?;
+        // The first diaries did not have this column.
+        if database.prepare("SELECT only_on FROM jobs").is_err() {
+            database.execute_batch("ALTER TABLE jobs ADD COLUMN only_on TEXT")?;
+        }
         Ok(Diary { database: Mutex::new(database) })
     }
 
@@ -66,7 +71,9 @@ impl Diary {
                 |row| row.try_into(),
             )?;
         let manifest: Manifest = serde_json::from_str(&manifest)?;
-        let job = Job::new(number, path.into(), manifest, results.into());
+        let only_on = self.read("SELECT only_on FROM jobs WHERE number = ?", number)?;
+        let only_on = only_on.unwrap_or_default();
+        let job = Job::new(number, path.into(), manifest, results.into(), only_on);
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
         }
@@ -77,20 +84,36 @@ impl Diary {
     }
 
     /// Adds a job that was just sent, and gives it a number.
-    pub fn add(&self, path: &Path, manifest: &Manifest, results: &Path) -> Result<u32> {
+    pub fn add(
+        &self,
+        path: &Path,
+        manifest: &Manifest,
+        results: &Path,
+        only_on: &BTreeSet<NodeId>,
+    ) -> Result<u32> {
+        let (path, results) = (as_text(path)?, as_text(results)?);
+        let (manifest, only_on) =
+            (serde_json::to_string(manifest)?, serde_json::to_string(only_on)?);
         let number = self.database().query_row(
-            "INSERT INTO jobs (path, manifest, results) VALUES (?, ?, ?) RETURNING number",
-            params![as_text(path)?, serde_json::to_string(manifest)?, as_text(results)?],
+            "INSERT INTO jobs (path, manifest, results, only_on) VALUES (?, ?, ?, ?)
+             RETURNING number",
+            [path, &manifest, results, &only_on],
             |row| row.get(0),
         )?;
         Ok(number)
     }
 
-    /// A job that had ended goes on, with this manifest from now on.
-    pub fn start_again(&self, job: u32, manifest: &Manifest) -> Result<()> {
+    /// A job that had ended goes on, with this manifest and on these machines
+    /// from now on.
+    pub fn start_again(
+        &self,
+        job: u32,
+        manifest: &Manifest,
+        only_on: &BTreeSet<NodeId>,
+    ) -> Result<()> {
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, ended = NULL WHERE number = ?",
-            params![serde_json::to_string(manifest)?, job],
+            "UPDATE jobs SET manifest = ?, only_on = ?, ended = NULL WHERE number = ?",
+            params![serde_json::to_string(manifest)?, serde_json::to_string(only_on)?, job],
         )?;
         Ok(())
     }
@@ -222,6 +245,12 @@ mod tests {
         UnitFile { path: path.into(), hash, size: 5 }
     }
 
+    /// Adds a job that may run anywhere.
+    fn add(diary: &Diary, work: &str) -> u32 {
+        let (path, results) = (Path::new("/a/job.toml"), Path::new("/a/results"));
+        diary.add(path, &manifest(work), results, &BTreeSet::new()).unwrap()
+    }
+
     #[test]
     fn a_job_is_remembered_with_all_that_it_needs_to_go_on() {
         let folder = tempfile::tempdir().unwrap();
@@ -229,9 +258,7 @@ mod tests {
         let (one, other) = (someone(1), someone(2));
         {
             let diary = Diary::open(&path).unwrap();
-            let manifest = manifest(TRAINING);
-            let job = diary.add(Path::new("/a/job.toml"), &manifest, Path::new("/a/results"));
-            let job = job.unwrap();
+            let job = add(&diary, TRAINING);
             assert_eq!(diary.files_of(job).unwrap(), None);
             assert_eq!(diary.state_of(job).unwrap(), None);
             diary.remember_files(job, &[file("job/train.py")]).unwrap();
@@ -253,24 +280,48 @@ mod tests {
     #[test]
     fn a_job_that_goes_on_after_its_end_reads_its_files_again() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
-        let job = diary.add(Path::new("/job.toml"), &manifest(TRAINING), Path::new("/results"));
-        let (job, end) = (job.unwrap(), End::Failed("no luck".into()));
+        let (job, end) = (add(&diary, TRAINING), End::Failed("no luck".into()));
         diary.remember_files(job, &[file("job/train.py")]).unwrap();
         diary.round_is_over(job, 0, &[someone(1); 2], &file("state")).unwrap();
         diary.job_has_ended(job, &end).unwrap();
         assert_eq!(diary.job(job).unwrap().progress.report().end, Some(end));
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
-        diary.start_again(job, &manifest(&more_rounds)).unwrap();
+        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new()).unwrap();
         assert_eq!(diary.job(job).unwrap().describe(), "1 of 5 rounds done");
         assert_eq!(diary.files_of(job).unwrap(), None);
     }
 
     #[test]
+    fn a_job_keeps_its_machines_until_others_are_chosen() {
+        let diary = Diary::open(Path::new(":memory:")).unwrap();
+        let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
+        let (one, two) = (BTreeSet::from([someone(1)]), BTreeSet::from([someone(2), someone(3)]));
+        let job = diary.add(path, &manifest, path, &one).unwrap();
+        assert_eq!(diary.job(job).unwrap().only_on, one);
+        for machines in [two, BTreeSet::new()] {
+            diary.start_again(job, &manifest, &machines).unwrap();
+            assert_eq!(diary.job(job).unwrap().only_on, machines);
+        }
+    }
+
+    #[test]
+    fn the_jobs_in_a_diary_of_an_earlier_version_may_run_anywhere() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("jobs.sqlite");
+        let job = add(&Diary::open(&path).unwrap(), TRAINING);
+        let earlier = Connection::open(&path).unwrap();
+        earlier.execute_batch("ALTER TABLE jobs DROP COLUMN only_on").unwrap();
+        for _ in 0..2 {
+            let diary = Diary::open(&path).unwrap();
+            assert!(diary.job(job).unwrap().may_run_on(someone(1)));
+        }
+    }
+
+    #[test]
     fn a_unit_that_has_to_be_done_again_is_no_longer_done() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
-        let job = diary.add(Path::new("/job.toml"), &manifest(INDEPENDENT), Path::new("/results"));
-        let job = job.unwrap();
+        let job = add(&diary, INDEPENDENT);
         for unit in 0..3 {
             diary.unit_is_done(job, unit, someone(1)).unwrap();
         }
@@ -285,14 +336,10 @@ mod tests {
     #[test]
     fn a_job_that_is_forgotten_leaves_nothing_behind() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
-        let add = || {
-            let manifest = manifest(INDEPENDENT);
-            diary.add(Path::new("/job.toml"), &manifest, Path::new("/results")).unwrap()
-        };
-        let old = add();
+        let old = add(&diary, INDEPENDENT);
         diary.unit_is_done(old, 0, someone(1)).unwrap();
         diary.forget(old).unwrap();
         assert!(diary.jobs().unwrap().is_empty() && diary.units_done(old).unwrap().is_empty());
-        assert_eq!(add(), old + 1, "a number is never used twice");
+        assert_eq!(add(&diary, INDEPENDENT), old + 1, "a number is never used twice");
     }
 }

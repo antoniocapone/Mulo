@@ -11,9 +11,9 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::job::Needs;
+use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
-use crate::progress::Progress;
 use crate::requester::{self, Answer, GrantedTurn};
 use crate::runner::MachineInfo;
 
@@ -25,7 +25,7 @@ const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
 
 pub struct Team {
     node: Arc<Node>,
-    progress: Progress,
+    job: Arc<Job>,
     members: BTreeMap<NodeId, Member>,
     /// Those that gave a wrong result. They get nothing more from this job.
     liars: BTreeSet<NodeId>,
@@ -54,9 +54,9 @@ struct Problem {
 }
 
 impl Team {
-    pub fn new(node: Arc<Node>, progress: Progress) -> Team {
+    pub fn new(node: Arc<Node>, job: Arc<Job>) -> Team {
         Team {
-            progress,
+            job,
             members: BTreeMap::new(),
             liars: BTreeSet::new(),
             answers: JoinSet::new(),
@@ -72,7 +72,8 @@ impl Team {
         needs: &Needs,
         can_help: impl Fn(NodeId, Option<&MachineInfo>) -> bool,
     ) {
-        let present = self.node.workers();
+        let mut present = self.node.workers();
+        present.retain(|worker| self.job.may_run_on(*worker));
         // Whoever leaves and comes back later starts afresh.
         self.members.retain(|worker, member| member.asked || present.contains(worker));
         for worker in present {
@@ -138,7 +139,8 @@ impl Team {
         let member = self.members.entry(worker).or_default();
         let known = member.problem.replace(Problem { reason: reason.clone(), ask_again });
         if known.is_none_or(|known| known.reason != reason) {
-            self.progress.tell(format!("not using {}: {reason}", self.node.name_of(worker)));
+            let name = self.node.name_of(worker);
+            self.job.progress.tell(format!("not using {name}: {reason}"));
         }
     }
 

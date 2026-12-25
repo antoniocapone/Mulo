@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
+use mulo::commands::{self, Request};
 use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
 use mulo::jobs::{self, Jobs};
@@ -29,6 +30,9 @@ use mulo::store::Store;
 use mulo::worker;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
+
+/// Far longer than any job in these tests takes.
+const LONGEST_JOB: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub struct Machine {
@@ -158,7 +162,7 @@ impl SimulatedNode {
     /// Waits for the results of a job that is running.
     pub async fn wait_for(&self, job: u32) -> Result<FinishedJob, String> {
         let job = self.node.jobs.find(job).unwrap();
-        match job.progress.wait_for_the_end().await {
+        match end_of(&job).await {
             End::Done => {}
             End::Failed(reason) => return Err(reason),
             end => panic!("nobody should have stopped this job: {end:?}"),
@@ -188,7 +192,15 @@ impl SimulatedNode {
     /// The same, from a manifest that is already there.
     pub fn start_from(&self, manifest: &Path) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::start(&self.node, manifest, None)
+        jobs::start(&self.node, manifest, None, BTreeSet::new())
+    }
+
+    /// Sends a job that only these machines may work on, without waiting for it.
+    pub async fn start_job_on(&self, machines: &[&str], job: Job<'_>) -> Arc<jobs::Job> {
+        let (manifest, on) = (self.write_manifest(job), names(machines));
+        let request = Request::Submit { manifest, results: None, on, follow: false };
+        self.command(request).await.unwrap();
+        self.node.jobs.list().pop().unwrap()
     }
 
     /// Goes on with a job that has ended, and waits for its results.
@@ -199,7 +211,23 @@ impl SimulatedNode {
 
     fn start_again(&self, job: u32) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::resume(&self.node, job)
+        jobs::resume(&self.node, job, None)
+    }
+
+    /// Goes on with a job that has ended, but from now on only these machines
+    /// may work on it.
+    pub async fn resume_on(&self, machines: &[&str], job: u32) -> Result<FinishedJob, String> {
+        self.command(Request::Resume { job, on: Some(names(machines)), follow: false }).await?;
+        self.wait_for(job).await
+    }
+
+    /// Gives a command to this node, as its owner would. Returns what the
+    /// terminal shows.
+    pub async fn command(&self, request: Request) -> Result<String, String> {
+        let node = self.node.clone();
+        let answer = self.handle.spawn(async move { commands::answer(&node, request).await });
+        let lines = answer.await.unwrap().map_err(|error| format!("{error:#}"))?;
+        Ok(lines.join("\n"))
     }
 
     pub fn write_manifest(&self, job: Job<'_>) -> PathBuf {
@@ -309,6 +337,24 @@ impl FinishedJob {
     pub fn times_shown(&self, text: &str) -> usize {
         self.lines.iter().filter(|line| line.contains(text)).count()
     }
+}
+
+/// Waits for a job to end. If it never does, its test should fail instead of
+/// waiting forever. Some tests have a clock of their own, on which hours pass at
+/// once, so this looks at the real one.
+async fn end_of(job: &jobs::Job) -> End {
+    let start = Instant::now();
+    while start.elapsed() < LONGEST_JOB {
+        let end = job.progress.wait_for_the_end();
+        if let Ok(end) = tokio::time::timeout(Duration::from_secs(1), end).await {
+            return end;
+        }
+    }
+    panic!("this job does not end: {:#?}", job.progress.report().lines);
+}
+
+fn names(machines: &[&str]) -> Vec<String> {
+    machines.iter().map(ToString::to_string).collect()
 }
 
 /// Makes two nodes trust each other, and waits until they are connected.

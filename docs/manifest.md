@@ -134,7 +134,8 @@ check = ["python", "/job/check.py"]
 units find it in `/in/state`. It must be a `safetensors` file.
 
 With one unit per round this is an ordinary training that saves a checkpoint
-after every round. One machine at a time works on it.
+after every round. One machine at a time works on it, usually the fastest one
+that is free. You can also [choose which](#where-it-runs).
 
 With more units, several machines train together and learn from more data in the
 same time. Your script has to take care of two things, as
@@ -154,6 +155,20 @@ To start from a state that you already have, give it as an input called `state`,
 for example with `state = "results/unet-train/state"` under `[inputs]`. The first
 round finds it in `/in/state`, as if another round had left it there.
 
+## Where it runs
+
+The manifest does not say which machines do the work, because their names only
+mean something on your network. You choose them when you send the job, with the
+names that `mulo peers` shows:
+
+    mulo submit train.toml --on pc --on tablet
+
+Without `--on`, a job can go to all the machines that you trust, and to your
+own. With it, nobody else works on the job, not even to repeat a unit. So if you
+choose a single machine, nobody compares its results with those of another.
+Only the job's own [check](#how-to-know-that-results-are-right) looks at them,
+on your machine as always.
+
 ## How to go on with it
 
 If the node stops, its jobs go on by themselves when it starts again, just as
@@ -166,6 +181,9 @@ again, so you can change them first. What is done stays as it is:
   beginning, so with short rounds there is less to lose.
 - **Independent units** that are done are not repeated, so their number cannot
   change. To have one done again, delete its folder from the results.
+
+The job goes on where it ran before. `mulo resume` can also choose other
+machines, with `--on`, or let all of them take part, with `--anywhere`.
 
 ## What it needs
 

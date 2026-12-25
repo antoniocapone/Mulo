@@ -5,6 +5,7 @@
 //! Not even the end of the node is the end of its jobs: when it starts again,
 //! they go on.
 
+use std::collections::BTreeSet;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use tokio::time::timeout;
 
 use crate::diary::Diary;
 use crate::job::{Manifest, Work};
+use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::{End, Progress, UnitState};
 use crate::quantity::count;
@@ -42,6 +44,8 @@ pub struct Job {
     /// What the manifest said when the job was sent, or resumed.
     pub manifest: Manifest,
     pub results: PathBuf,
+    /// The only machines that may work on it. If there are none, all may.
+    pub only_on: BTreeSet<NodeId>,
     pub progress: Progress,
     /// How it has to end, if it was asked to stop.
     stop: SetOnce<End>,
@@ -60,14 +64,19 @@ pub fn new_results(manifest: &Path, name: &str) -> PathBuf {
 }
 
 /// Starts the job that a manifest describes. From here on it goes on by itself.
-pub fn start(node: &Arc<Node>, path: &Path, results: Option<&Path>) -> Result<Arc<Job>> {
+pub fn start(
+    node: &Arc<Node>,
+    path: &Path,
+    results: Option<&Path>,
+    only_on: BTreeSet<NodeId>,
+) -> Result<Arc<Job>> {
     // The folder where the node runs means nothing to our owner.
     let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
     let manifest = Manifest::read(path)?;
     let results = results.map_or_else(|| usual_results(path, &manifest.job.name), Path::to_owned);
     create_folder(node, &results)?;
-    let job = node.jobs.add(path, manifest, &results);
+    let job = node.jobs.add(path, manifest, &results, only_on);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&results))?;
     let work = submit::run_job(node.clone(), job.clone());
     tokio::spawn(carry_through(node.clone(), job.clone(), work));
@@ -90,9 +99,13 @@ fn create_folder(node: &Node, results: &Path) -> Result<()> {
 
 /// Goes on with a job that failed, was cancelled, or can do more rounds. Its
 /// manifest, scripts and inputs are read again, because this is the moment to
-/// correct them.
-pub fn resume(node: &Arc<Node>, number: u32) -> Result<Arc<Job>> {
-    let job = node.jobs.take_up(number)?;
+/// correct them. The machines stay the same, unless others are given.
+pub fn resume(
+    node: &Arc<Node>,
+    number: u32,
+    only_on: Option<BTreeSet<NodeId>>,
+) -> Result<Arc<Job>> {
+    let job = node.jobs.take_up(number, only_on)?;
     let work = submit::run_job(node.clone(), job.clone());
     tokio::spawn(carry_through(node.clone(), job.clone(), work));
     Ok(job)
@@ -110,15 +123,16 @@ pub fn go_on(node: &Arc<Node>) {
 /// for them, a node that has just started would do by itself what a faster
 /// machine does better.
 async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
-    let trusted = node.ledger.trusted_nodes()?;
+    let mut helpers = node.ledger.trusted_nodes()?;
+    helpers.retain(|other| job.may_run_on(other.id));
     let names_of_the_missing = || {
         let connected = node.network.connected();
-        let missing = trusted.iter().filter(|other| !connected.contains(&other.id));
+        let missing = helpers.iter().filter(|other| !connected.contains(&other.id));
         missing.map(|other| other.name.as_str()).collect::<Vec<_>>().join(" and ")
     };
     let (names, seconds) = (names_of_the_missing(), TIME_TO_ARRIVE.as_secs());
     if !names.is_empty() {
-        job.progress.tell(format!("waiting for {names}, for {seconds} seconds at most"));
+        job.progress.tell(format!("giving {names} {seconds} seconds to arrive"));
     }
     let mut changes = node.network.changes();
     let all_are_here = changes.wait_for(|()| names_of_the_missing().is_empty());
@@ -185,7 +199,13 @@ impl Jobs {
         }
     }
 
-    fn add(&self, path: &Path, manifest: Manifest, results: &Path) -> Result<Arc<Job>> {
+    fn add(
+        &self,
+        path: &Path,
+        manifest: Manifest,
+        results: &Path,
+        only_on: BTreeSet<NodeId>,
+    ) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         while list.len() >= MOST_JOBS
             && let Some(oldest) = list.iter().position(|job| job.has_ended())
@@ -193,14 +213,14 @@ impl Jobs {
             self.diary.forget(list[oldest].number)?;
             list.remove(oldest);
         }
-        let number = self.diary.add(path, &manifest, results)?;
-        let job = Arc::new(Job::new(number, path.into(), manifest, results.into()));
+        let number = self.diary.add(path, &manifest, results, &only_on)?;
+        let job = Arc::new(Job::new(number, path.into(), manifest, results.into(), only_on));
         list.push(job.clone());
         Ok(job)
     }
 
     /// Lets a job that has ended go on, with what its manifest says now.
-    fn take_up(&self, number: u32) -> Result<Arc<Job>> {
+    fn take_up(&self, number: u32, only_on: Option<BTreeSet<NodeId>>) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         let place = place_of(number, &list)?;
         let (job, newer) = (&list[place], &list[place + 1..]);
@@ -217,7 +237,7 @@ impl Jobs {
         }
         let manifest = Manifest::read(&job.path)?;
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
-        self.diary.start_again(number, &manifest)?;
+        self.diary.start_again(number, &manifest, only_on.as_ref().unwrap_or(&job.only_on))?;
         list[place] = Arc::new(self.diary.job(number)?);
         Ok(list[place].clone())
     }
@@ -229,9 +249,20 @@ fn place_of(number: u32, list: &[Arc<Job>]) -> Result<usize> {
 }
 
 impl Job {
-    pub fn new(number: u32, path: PathBuf, manifest: Manifest, results: PathBuf) -> Job {
+    pub fn new(
+        number: u32,
+        path: PathBuf,
+        manifest: Manifest,
+        results: PathBuf,
+        only_on: BTreeSet<NodeId>,
+    ) -> Job {
         let (progress, stop) = (Progress::default(), SetOnce::new());
-        Job { number, path, manifest, results, progress, stop }
+        Job { number, path, manifest, results, only_on, progress, stop }
+    }
+
+    /// Whether our owner lets this machine work on the job.
+    pub fn may_run_on(&self, worker: NodeId) -> bool {
+        self.only_on.is_empty() || self.only_on.contains(&worker)
     }
 
     /// Stops the job soon. What it has saved so far stays.
@@ -317,7 +348,8 @@ pub mod tests {
     }
 
     fn add_to(jobs: &Jobs) -> Arc<Job> {
-        jobs.add(Path::new("/job.toml"), manifest(TRAINING), Path::new("/results")).unwrap()
+        let (path, results) = (Path::new("/job.toml"), Path::new("/results"));
+        jobs.add(path, manifest(TRAINING), results, BTreeSet::new()).unwrap()
     }
 
     #[test]
@@ -339,7 +371,8 @@ pub mod tests {
         let program = "name = \"job\"\nimage = \"torch\"\ncode = \"code\"\nrun = [\"python\"]";
         let jobs = no_jobs();
         let resume = |before: &str, now: &str| {
-            let job = jobs.add(&path, manifest(before), Path::new("/results")).unwrap();
+            let results = Path::new("/results");
+            let job = jobs.add(&path, manifest(before), results, BTreeSet::new()).unwrap();
             let state = UnitFile { path: "state".into(), hash: "0".repeat(64).parse()?, size: 1 };
             for round in 0..3 {
                 let workers = [crate::round::tests::someone(1); 2];
@@ -347,7 +380,7 @@ pub mod tests {
             }
             job.progress.end(End::Failed("no luck".into()));
             std::fs::write(&path, format!("[job]\n{program}\n[work]\n{now}"))?;
-            jobs.take_up(job.number)
+            jobs.take_up(job.number, None)
         };
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");

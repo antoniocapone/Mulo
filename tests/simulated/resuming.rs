@@ -89,7 +89,8 @@ async fn results_that_were_deleted_are_computed_again() {
 async fn a_job_that_is_running_cannot_be_resumed() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    let resume = || answer(&laptop.node, Request::Resume { job: job.number, follow: false });
+    let request = || Request::Resume { job: job.number, on: None, follow: false };
+    let resume = || answer(&laptop.node, request());
     assert!(resume().await.unwrap_err().to_string().contains("job 1 is still running"));
     job.cancel();
     job.progress.wait_for_the_end().await;

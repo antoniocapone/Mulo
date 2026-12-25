@@ -34,6 +34,7 @@ spreading work that is independent.
 | Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
 | A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
+| The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |

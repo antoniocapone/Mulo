@@ -2,7 +2,7 @@
 
 import { button, find, make, show } from "./draw.js";
 import { command } from "./node.js";
-import { askOwner } from "./question.js";
+import { askForMachines, askOwner } from "./question.js";
 
 /** With more units than this, each one is only a small square. */
 const MOST_NAMES = 40;
@@ -15,16 +15,19 @@ export function wantedLines() {
   return opened ? { lines_of: opened } : {};
 }
 
-export function showJobs({ jobs }) {
+export function showJobs(status) {
+  const cards = status.jobs.map((job) => card(job, status));
   const none = make("p", { class: "card soft" },
     "No job was sent yet. ",
     make("a", { href: "#send" }, "Send one"));
-  show(find("job-list"), ...(jobs.length ? jobs.map(card) : [none]));
+  show(find("job-list"), ...(cards.length ? cards : [none]));
 }
 
-function card(job) {
-  const title = `Job ${job.number} · ${job.state}`;
-  const [mainButton, ...otherButtons] = buttons(job);
+function card(job, status) {
+  const machines = job.only_on.map(({ name }) => name).join(" and ");
+  const place = machines && ` · only on ${machines}`;
+  const title = `Job ${job.number}${place} · ${job.state}`;
+  const [mainButton, ...otherButtons] = buttons(job, status);
   return make("article", { class: "card job" },
     make("div", { class: "row" },
       make("div", {},
@@ -39,12 +42,17 @@ function card(job) {
 }
 
 /** What our owner can do with a job. What matters most comes first. */
-function buttons(job) {
+function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
   if (job.is_running) return [button("Cancel", () => cancel(job), "text bad"), showLines(job)];
-  if (job.is_done) return [openResults(), showLines(job), job.rounds && addRounds(job)];
-  return [button("Resume", () => resume(job)), showLines(job), openResults("text")];
+  if (job.is_done) return [openResults(), showLines(job), job.rounds && addRounds(job, status)];
+  return [
+    button("Resume", () => resume(job)),
+    showLines(job),
+    openResults("text"),
+    button("Resume elsewhere", () => resumeElsewhere(job, status), "text"),
+  ];
 }
 
 function showLines({ number, last_line }) {
@@ -65,18 +73,25 @@ async function cancel({ number, name }) {
   if (agrees) await command({ Cancel: { job: number } });
 }
 
-const resume = ({ number }) => command({ Resume: { job: number, follow: false } });
+/** Without `machines`, it goes on where it was before. */
+const resume = ({ number }, machines) =>
+  command({ Resume: { job: number, on: machines, follow: false } });
 
-function addRounds(job) {
-  const onclick = async () => {
-    const agrees = await askOwner({
-      title: `More rounds for ${job.name}?`,
-      text: `First write a larger number of rounds in ${job.manifest} and save it. Then the job `
-        + "goes on from its last round.",
-      yes: "Resume the job",
-    });
-    if (agrees) await resume(job);
-  };
+async function resumeAfterAsking(job, status, title, text) {
+  const before = job.only_on.map(({ fingerprint }) => fingerprint);
+  const question = { title, text, yes: "Resume the job" };
+  const machines = await askForMachines(status, before, question);
+  if (machines) await resume(job, machines);
+}
+
+const resumeElsewhere = (job, status) =>
+  resumeAfterAsking(job, status, `Where should ${job.name} go on?`,
+    "What is done stays as it is. The machines that you choose here do the rest.");
+
+function addRounds(job, status) {
+  const onclick = () => resumeAfterAsking(job, status, `More rounds for ${job.name}?`,
+    `First write a larger number of rounds in ${job.manifest} and save it. Then the job goes on `
+      + "from its last round, on the machines that you choose here.");
   return button("More rounds", onclick, "text");
 }
 

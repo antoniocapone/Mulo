@@ -1,5 +1,7 @@
 //! What the owner can ask of a running node.
 
+use std::collections::BTreeSet;
+use std::iter;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +14,7 @@ use crate::desktop;
 use crate::jobs;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
-use crate::net::{self, fingerprint};
+use crate::net::{self, NodeId, fingerprint};
 use crate::node::Node;
 use crate::progress::End;
 use crate::settings::Changes;
@@ -27,6 +29,10 @@ pub enum Request {
         manifest: PathBuf,
         /// If this is missing, they go next to the manifest.
         results: Option<PathBuf>,
+        /// The only machines that may work on it, by name or by fingerprint.
+        /// If there are none, all may.
+        #[serde(default)]
+        on: Vec<String>,
         /// Whether to show how it goes, until it ends.
         follow: bool,
     },
@@ -37,7 +43,9 @@ pub enum Request {
     /// Go on with a job that has ended.
     Resume {
         job: u32,
-        /// The same as when a job is submitted.
+        /// The same as when a job is submitted. If this is missing, the
+        /// machines stay those that were chosen before.
+        on: Option<Vec<String>>,
         follow: bool,
     },
     /// Show the folder with the results of a job on the screen.
@@ -66,8 +74,9 @@ pub async fn carry_out(
 ) -> Result<()> {
     let answer = match request {
         Request::OpenPage => vec![node.page_address()],
-        Request::Submit { manifest, results, follow } => {
-            let job = jobs::start(node, &manifest, results.as_deref())?;
+        Request::Submit { manifest, results, on, follow } => {
+            let only_on = find_workers(node, &on)?;
+            let job = jobs::start(node, &manifest, results.as_deref(), only_on)?;
             if follow {
                 return show_until_the_end(&job, listener).await;
             }
@@ -75,8 +84,9 @@ pub async fn carry_out(
         }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
-        Request::Resume { job, follow } => {
-            let job = jobs::resume(node, job)?;
+        Request::Resume { job, on, follow } => {
+            let only_on = on.map(|on| find_workers(node, &on)).transpose()?;
+            let job = jobs::resume(node, job, only_on)?;
             if follow {
                 return show_until_the_end(&job, listener).await;
             }
@@ -108,6 +118,39 @@ pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
     Ok(lines)
 }
 
+/// Finds the machines that our owner has chosen for a job. They can be this one
+/// and those that we trust.
+fn find_workers(node: &Node, chosen: &[String]) -> Result<BTreeSet<NodeId>> {
+    let trusted = node.ledger.trusted_nodes()?.into_iter().map(|other| (other.id, other.name));
+    let known: Vec<_> = iter::once((node.id, node.name.clone())).chain(trusted).collect();
+    chosen.iter().map(|text| find_worker(text, &known)).collect()
+}
+
+/// Finds a machine by its name, or by its fingerprint if others are called the
+/// same.
+fn find_worker(text: &str, known: &[(NodeId, String)]) -> Result<NodeId> {
+    let is_meant = |(id, name): &&(NodeId, String)| {
+        name.eq_ignore_ascii_case(text) || fingerprint(*id).eq_ignore_ascii_case(text)
+    };
+    let found: Vec<NodeId> = known.iter().filter(is_meant).map(|(id, _)| *id).collect();
+    match found.as_slice() {
+        [id] => Ok(*id),
+        [] => {
+            let names: Vec<&str> = known.iter().map(|(_, name)| name.as_str()).collect();
+            bail!("you trust no machine called \"{text}\": you can choose {}", names.join(" or "))
+        }
+        several => {
+            let fingerprints: Vec<String> = several.iter().copied().map(fingerprint).collect();
+            bail!(
+                "{} machines are called \"{text}\": write the fingerprint of the one that you \
+                 mean, {}",
+                several.len(),
+                fingerprints.join(" or ")
+            )
+        }
+    }
+}
+
 async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
     let number = job.number;
     listener
@@ -130,11 +173,14 @@ fn show_jobs(node: &Node) -> Vec<String> {
     if jobs.is_empty() {
         return vec!["No job was sent yet.".into()];
     }
+    let below = |text: String| format!("{:26}{text}", "");
     let show = |job: &Arc<jobs::Job>| {
         let (number, name) = (job.number, &job.manifest.job.name);
         let title = format!("{number:>3}  {name:<20} {}", job.describe());
-        let results = job.results.exists().then(|| format!("{:26}{}", "", job.results.display()));
-        [Some(title), results].into_iter().flatten()
+        let chosen = (!job.only_on.is_empty())
+            .then(|| below(format!("only on {}", node.names_of(&job.only_on).join(" and "))));
+        let results = job.results.exists().then(|| below(job.results.display().to_string()));
+        [Some(title), chosen, results].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
     if jobs.iter().any(|job| job.has_ended() && !job.is_done()) {
@@ -296,4 +342,30 @@ fn show_credits(node: &Node) -> Result<Vec<String>> {
             .into(),
     );
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::round::tests::someone;
+
+    #[test]
+    fn a_machine_is_found_by_its_name_or_by_its_fingerprint() {
+        let known = [(someone(1), "laptop".into()), (someone(2), "Work PC".into())];
+        for text in ["Work PC", "work pc", &fingerprint(someone(2))] {
+            assert_eq!(find_worker(text, &known).unwrap(), someone(2));
+        }
+        let error = find_worker("tablet", &known).unwrap_err().to_string();
+        let advice = "no machine called \"tablet\": you can choose laptop or Work PC";
+        assert!(error.contains(advice), "{error}");
+    }
+
+    #[test]
+    fn machines_with_the_same_name_are_told_apart_by_their_fingerprints() {
+        let known = [1, 2, 3].map(|number| (someone(number), "pc".to_owned()));
+        let error = find_worker("pc", &known[1..]).unwrap_err().to_string();
+        let [two, three] = [2, 3].map(|number| fingerprint(someone(number)));
+        assert!(error.contains(&format!("you mean, {two} or {three}")), "{error}");
+        assert_eq!(find_worker(&three, &known).unwrap(), someone(3));
+    }
 }

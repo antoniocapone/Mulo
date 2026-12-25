@@ -33,8 +33,7 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
     let (files, _kept) = find_files(&node, &job).await?;
 
-    let mut scheduler =
-        Scheduler::new(node.clone(), job.manifest.clone(), results, job.progress.clone());
+    let mut scheduler = Scheduler::new(node.clone(), job.clone(), results);
     match &job.manifest.work {
         Work::Map { .. } => run_units(&job, files, &mut scheduler).await?,
         Work::Rounds { state, .. } => {

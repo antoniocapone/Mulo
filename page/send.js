@@ -4,12 +4,15 @@ import { pickManifest } from "./chooser.js";
 import { count, find, make, picture, show } from "./draw.js";
 import { recall, remember } from "./memory.js";
 import { ask, command } from "./node.js";
+import { leaveOutStrangers, machineButtons } from "./where.js";
 
 const MOST_FAMILIAR = 5;
 const form = find("chosen");
 
 /** The job that our owner is looking at, as the node describes it. */
 let chosen;
+/** The fingerprints of the only machines that it may go to. If there are none, it may go to all. */
+let machines = [];
 /** The path and the name of the manifests that were chosen before. */
 let familiar = recall("manifests", []);
 
@@ -21,7 +24,7 @@ find("open").onclick = async () => {
 form.onsubmit = async (event) => {
   event.preventDefault();
   const results = form.elements.results.value.trim();
-  await command({ Submit: { manifest: chosen.path, results, follow: false } });
+  await command({ Submit: { manifest: chosen.path, results, on: machines, follow: false } });
   chosen = undefined;
   location.hash = "jobs";
 };
@@ -31,20 +34,23 @@ export function showSending(status) {
   form.hidden = !chosen;
   if (!chosen) return;
 
-  const connected = status.peers.filter((peer) => peer.state.is === "connected");
-  const machines = connected.map((peer) => peer.name);
-  if (!chosen.problem_here) machines.unshift(status.name);
+  machines = leaveOutStrangers(status, machines);
   const rows = [
     ["Split into", describeWork(chosen.work)],
     ["Each needs", describeLimits(chosen.limits)],
     ["Brings", chosen.libraries.join(", ")],
-    ["Goes to", machines.join(", ") || "The first machine that can run it"],
+    ["Goes to", machineButtons(status, machines, pickMachines)],
     [`Not to ${status.name}`, chosen.problem_here && `Because ${chosen.problem_here}`],
   ];
-  const rowsWithText = rows.filter(([, text]) => text);
+  const rowsToShow = rows.filter(([, content]) => content);
   find("chosen-name").textContent = chosen.name;
-  show(find("chosen-plan"), ...rowsWithText.flatMap(([title, text]) =>
-    [make("dt", {}, title), make("dd", {}, text)]));
+  show(find("chosen-plan"), ...rowsToShow.flatMap(([title, content]) =>
+    [make("dt", {}, title), make("dd", {}, content)]));
+}
+
+function pickMachines(picked) {
+  machines = picked;
+  dispatchEvent(new Event("refresh"));
 }
 
 function tile({ path, name }) {
@@ -71,6 +77,7 @@ async function choose(path) {
   familiar = familiar.filter((manifest) => manifest.path !== path);
   try {
     chosen = { path, ...(await ask("/manifest", { path })) };
+    machines = [];
     form.elements.results.value = chosen.results;
     familiar = [{ path, name: chosen.name }, ...familiar].slice(0, MOST_FAMILIAR);
   } finally {

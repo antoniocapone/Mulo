@@ -13,11 +13,11 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
 use crate::audit::{self, Audit, Opinion, Verdict};
-use crate::job::{Manifest, Work, WorkUnit};
+use crate::job::{Work, WorkUnit};
+use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::payment::{Price, Receipt};
-use crate::progress::Progress;
 use crate::quantity::count;
 use crate::requester::{Delivery, Failure, GrantedTurn};
 use crate::round::Round;
@@ -34,14 +34,13 @@ const TIME_TO_EXPLAIN: Duration = Duration::from_secs(5);
 
 pub struct Scheduler {
     node: Arc<Node>,
-    manifest: Manifest,
+    job: Arc<Job>,
     pub results: ResultsFolder,
-    progress: Progress,
     team: Team,
     /// Workers that are ready for a unit.
     granted: Vec<GrantedTurn>,
     /// Whether repeating units helps to find who is wrong. It does not if the
-    /// job gives a different result every time.
+    /// job gives a different result every time, or if nobody else may run it.
     repeating_helps: bool,
     /// What the units of this job are worth.
     price: Price,
@@ -84,23 +83,17 @@ struct Unpaid {
 }
 
 impl Scheduler {
-    pub fn new(
-        node: Arc<Node>,
-        manifest: Manifest,
-        results: ResultsFolder,
-        progress: Progress,
-    ) -> Scheduler {
+    pub fn new(node: Arc<Node>, job: Arc<Job>, results: ResultsFolder) -> Scheduler {
         Scheduler {
-            team: Team::new(node.clone(), progress.clone()),
-            node,
-            manifest,
+            team: Team::new(node.clone(), job.clone()),
             results,
-            progress,
             granted: Vec::new(),
-            repeating_helps: true,
+            repeating_helps: job.only_on.len() != 1,
             price: Price::default(),
             helpers: BTreeMap::new(),
             has_explained: false,
+            node,
+            job,
         }
     }
 
@@ -115,7 +108,7 @@ impl Scheduler {
         let (number, needs) = (units[0].round, units[0].needs.clone());
         let mut current = CurrentRound {
             round: Round::new(units, done_by),
-            audit: Audit::new(self.node.id, self.manifest.verify.tolerance.is_some()),
+            audit: Audit::new(self.node.id, self.job.manifest.verify.tolerance.is_some()),
             runs: JoinSet::new(),
             unpaid: Vec::new(),
             started: Instant::now(),
@@ -128,13 +121,12 @@ impl Scheduler {
             self.wait_for_something(&mut current).await?;
             self.hand_out_units(&mut current);
             self.settle(&mut current).await?;
-            self.progress.show_units(number, current.round.states());
+            self.job.progress.show_units(number, current.round.states());
         }
 
         for (unit, opinions) in current.audit.disputes() {
             let (label, names) = (self.describe(unit), self.names_of(opinions));
-            self.progress
-                .tell(format!("{label}: {names} disagree, and nobody can say who is right"));
+            self.tell(format!("{label}: {names} disagree, and nobody can say who is right"));
             self.repeating_helps = false;
         }
         // It is too late for more opinions, so what we have is final.
@@ -161,9 +153,12 @@ impl Scheduler {
         let asked = self.team.names_of_those_asked().join(" and ");
         if asked.is_empty() {
             // As a download in eMule waits for someone who has the file.
-            self.progress.tell("waiting for a node that can run this job".into());
+            self.tell(match self.node.names_of(&self.job.only_on).as_slice() {
+                [] => "waiting for a node that can run this job".into(),
+                names => format!("waiting for {}: this job runs only there", names.join(" or ")),
+            });
         } else if Instant::now() >= current.last_end + TIME_TO_EXPLAIN {
-            self.progress.tell(format!("waiting for our turn on {asked}"));
+            self.tell(format!("waiting for our turn on {asked}"));
         } else {
             return;
         }
@@ -219,18 +214,18 @@ impl Scheduler {
     /// about to run. The worker never gets to know.
     fn should_be_repeated(&self, worker: NodeId) -> bool {
         let confirmed = self.node.ledger.history(worker).unwrap_or_default().confirmed;
-        let chance = verify::chance_of_repeating(confirmed, self.manifest.verify.replicate);
+        let chance = verify::chance_of_repeating(confirmed, self.job.manifest.verify.replicate);
         worker != self.node.id && self.repeating_helps && rand::random::<f64>() < chance
     }
 
     fn start(&mut self, unit: WorkUnit, turn: GrantedTurn, what: &str, current: &mut CurrentRound) {
         self.has_explained = false;
         let label = format!("{} on {}", self.describe(&unit), self.node.name_of(turn.worker));
-        self.progress.tell(format!("{label}: {what} ({})", turn.machine.device.name()));
+        self.tell(format!("{label}: {what} ({})", turn.machine.device.name()));
 
-        let progress = self.progress.clone();
+        let progress = self.job.progress.clone();
         let show = move |line| progress.tell(format!("{label}: {line}"));
-        let check = self.manifest.verify.check.clone();
+        let check = self.job.manifest.verify.check.clone();
         current.runs.spawn(run_and_check(self.node.clone(), turn, unit, check, show));
     }
 
@@ -274,10 +269,10 @@ impl Scheduler {
             Failure::Unit(reason) => {
                 let try_again = current.round.deserves_another_attempt(unit.unit, worker);
                 ensure!(try_again, "{label} failed again, on {name}: {reason}");
-                self.progress.tell(format!("{label} failed on {name}, trying again: {reason}"));
+                self.tell(format!("{label} failed on {name}, trying again: {reason}"));
             }
             Failure::Worker(error) => {
-                self.progress.tell(format!("{name} failed to do {label}: {error:#}"));
+                self.tell(format!("{name} failed to do {label}: {error:#}"));
                 self.team.count_failure(worker, &error);
                 // It may be gone, and then there is nobody to tell.
                 let _ = turn.refuse_to_pay(format!("{error:#}")).await;
@@ -298,7 +293,7 @@ impl Scheduler {
         let us = self.node.id;
         let (label, names) = (self.describe(unit), self.names_of(&opinions));
         let ours = opinions.iter().find(|opinion| opinion.worker == us).cloned();
-        let (tolerance, store) = (self.manifest.verify.tolerance, self.node.store.clone());
+        let (tolerance, store) = (self.job.manifest.verify.tolerance, self.node.store.clone());
         let judge = move || audit::judge(&opinions, us, tolerance, &store);
         match tokio::task::spawn_blocking(judge).await?? {
             Verdict::Settled { right, wrong } => {
@@ -313,7 +308,7 @@ impl Scheduler {
                 }
             }
             Verdict::Disputed => {
-                self.progress.tell(format!(
+                self.tell(format!(
                     "{label}: {names} got different results, so it runs once more to see who is \
                      wrong"
                 ));
@@ -323,7 +318,7 @@ impl Scheduler {
                 }
             }
             Verdict::NotRepeatable => {
-                self.progress.tell(format!(
+                self.tell(format!(
                     "{label} gives a different result every time, so nobody can tell whether \
                      others compute this job honestly. Give its random choices a seed, and do not \
                      save times or dates"
@@ -354,7 +349,7 @@ impl Scheduler {
             0 => String::new(),
             units => format!(", and others do {units} of its units again"),
         };
-        self.progress.tell(format!(
+        self.tell(format!(
             "{} gave a wrong result for {label}: others agree on a different one. It gets nothing \
              more from this job{again}",
             self.node.name_of(liar)
@@ -395,15 +390,19 @@ impl Scheduler {
     pub fn tell_who_helped(&self) {
         for (worker, Help { units, confirmed, credits }) in &self.helpers {
             let (name, units) = (self.node.name_of(*worker), count(*units, "unit"));
-            self.progress.tell(format!(
+            self.tell(format!(
                 "{name}: {units}, {confirmed} confirmed by another machine, for {credits:.0} \
                  credits"
             ));
         }
     }
 
+    fn tell(&self, line: String) {
+        self.job.progress.tell(line);
+    }
+
     fn describe(&self, unit: &WorkUnit) -> String {
-        match self.manifest.work {
+        match self.job.manifest.work {
             Work::Map { .. } => format!("unit {}", unit.unit),
             Work::Rounds { .. } => format!("round {}, unit {}", unit.round, unit.unit),
         }

@@ -162,6 +162,8 @@ fn delete_folder(folder: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::job::Manifest;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
@@ -188,8 +190,9 @@ mod tests {
         }));
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, place) = (folder.path().join("job.toml"), folder.path().join("results"));
-        let number = diary.add(&path, &manifest, &place).unwrap();
-        let job = Job::new(number, path, manifest, place);
+        let anywhere = BTreeSet::new();
+        let number = diary.add(&path, &manifest, &place, &anywhere).unwrap();
+        let job = Job::new(number, path, manifest, place, anywhere);
         let results = ResultsFolder::open(&job, store.into(), diary.into()).unwrap();
         let opinion = Opinion { worker: someone(1), delivery };
         Setting { _folder: folder, results, opinion }

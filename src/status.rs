@@ -122,6 +122,8 @@ pub struct JobStatus {
     /// How many rounds it has, or none if its units are independent.
     pub rounds: Option<u32>,
     pub units_per_round: u32,
+    /// The only machines that may work on it. If there are none, all may.
+    pub only_on: Vec<ChosenMachine>,
     /// Who got each unit of the rounds that have started.
     pub units: Vec<Vec<Option<Assignment>>>,
     pub last_line: Option<String>,
@@ -130,6 +132,13 @@ pub struct JobStatus {
     pub manifest: PathBuf,
     /// Missing if there is nothing there yet.
     pub results: Option<PathBuf>,
+}
+
+/// A machine that our owner has chosen for a job.
+#[derive(Serialize)]
+pub struct ChosenMachine {
+    pub name: String,
+    pub fingerprint: String,
 }
 
 #[derive(Serialize)]
@@ -262,6 +271,8 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
 
 fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
     let state = job.describe();
+    let chosen =
+        |id: &NodeId| ChosenMachine { name: node.name_of(*id), fingerprint: fingerprint(*id) };
     let wants_lines = lines_of == Some(job.number);
     // The job waits while we look at its report, so take what we need and go.
     let (units, end, last_line, lines) = {
@@ -278,6 +289,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         has_failed: matches!(end, Some(End::Failed(_))),
         rounds: matches!(job.manifest.work, Work::Rounds { .. }).then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
+        only_on: job.only_on.iter().map(chosen).collect(),
         units: assignments(node, &units),
         last_line,
         lines,

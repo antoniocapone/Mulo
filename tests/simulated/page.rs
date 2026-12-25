@@ -1,5 +1,6 @@
 //! What our owner can do from the page, and what others cannot.
 
+use mulo::net::fingerprint;
 use mulo::progress::End;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -118,6 +119,29 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
 }
 
 #[tokio::test]
+async fn the_machines_for_a_job_are_chosen_from_the_page() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let page = Browser::open(&laptop).await;
+    let code = fingerprint(pc.node.id);
+    let submit = json!({"manifest": laptop.write_manifest(JOB), "on": [&code], "follow": false});
+    page.command(json!({"Submit": submit})).await.unwrap();
+
+    let job = laptop.node.jobs.find(1).unwrap();
+    wait_until("the first result", || job.describe() == "1 of 4 units done").await;
+    let shown = &page.status().await["jobs"][0];
+    assert_eq!(shown["only_on"], json!([{"name": "pc", "fingerprint": code}]));
+    assert_eq!(shown["units"][0][0], json!({"worker": "pc", "is_done": true}));
+
+    page.command(json!({"Cancel": {"job": 1}})).await.unwrap();
+    page.command(json!({"Resume": {"job": 1, "on": [], "follow": false}})).await.unwrap();
+    assert_eq!(page.status().await["jobs"][0]["only_on"], json!([]));
+    let job = laptop.wait_for(1).await.unwrap();
+    assert!(job.units_started_on("laptop") > 0, "{:?}", job.lines);
+}
+
+#[tokio::test]
 async fn the_page_shows_who_is_using_this_machine() {
     let laptop = Machine::named("laptop").start().await;
     let pc = Machine::named("pc").start().await;
@@ -157,6 +181,7 @@ async fn an_owner_sees_on_the_page_who_would_like_to_bring_a_library_and_allows_
 async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
+    let manifest = laptop.write_manifest(JOB);
     page.command(json!({"Share": {"cpus": 2, "hours": "never"}})).await.unwrap();
     let lending = &page.status().await["lending"];
     assert_eq!((&lending["cpus"], &lending["hours"]), (&json!(2), &json!("never")));
@@ -169,6 +194,10 @@ async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
         (json!({"Cancel": {"job": 7}}), "there is no job 7"),
         (json!({"Trust": {"node": "17f2"}}), "\"17f2\" is too short"),
         (json!({"Submit": {"manifest": "job.toml", "follow": false}}), "the whole path"),
+        (
+            json!({"Submit": {"manifest": manifest, "on": ["tablet"], "follow": false}}),
+            "you trust no machine called \"tablet\": you can choose laptop",
+        ),
     ];
     for (request, explanation) in mistakes {
         let error = page.command(request).await.unwrap_err();

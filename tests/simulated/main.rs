@@ -3,6 +3,7 @@
 //! installed.
 
 mod cheaters;
+mod choosing;
 mod credits;
 mod jobs;
 mod libraries;

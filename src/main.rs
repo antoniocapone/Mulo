@@ -46,6 +46,10 @@ enum Command {
         /// Where to save them [default: results/NAME, next to the manifest]
         #[arg(long, value_name = "FOLDER")]
         results: Option<PathBuf>,
+        /// Let only this machine work on it, as named by "mulo peers". Repeat
+        /// this to choose more than one
+        #[arg(long, value_name = "MACHINE")]
+        on: Vec<String>,
     },
     /// Show the jobs that were sent, and how they are going
     Jobs,
@@ -61,6 +65,13 @@ enum Command {
     Resume {
         /// Its number, as shown by "mulo jobs"
         job: u32,
+        /// From now on, let only this machine work on it. Repeat this to choose
+        /// more than one
+        #[arg(long, value_name = "MACHINE")]
+        on: Vec<String>,
+        /// From now on, let all machines work on it
+        #[arg(long, conflicts_with = "on")]
+        anywhere: bool,
     },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
@@ -109,14 +120,18 @@ async fn main() -> Result<()> {
         Command::Install { port } => return install(&home, port).await,
         Command::Uninstall => return uninstall(&home),
         // The node runs in a folder of its own, so it needs whole paths.
-        Command::Submit { manifest, results } => Request::Submit {
+        Command::Submit { manifest, results, on } => Request::Submit {
             manifest: std::path::absolute(manifest)?,
             results: results.map(std::path::absolute).transpose()?,
+            on,
             follow: true,
         },
         Command::Jobs => Request::ShowJobs,
         Command::Cancel { job } => Request::Cancel { job },
-        Command::Resume { job } => Request::Resume { job, follow: true },
+        Command::Resume { job, on, anywhere } => {
+            let on = (anywhere || !on.is_empty()).then_some(on);
+            Request::Resume { job, on, follow: true }
+        }
         Command::Peers => Request::ShowPeers,
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },

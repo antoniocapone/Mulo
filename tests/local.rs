@@ -5,6 +5,7 @@
 //!
 //!     cargo test --test local -- --ignored
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,9 +79,13 @@ impl TestNode {
         }
     }
 
+    fn start_job(&self, manifest: &Path) -> Arc<jobs::Job> {
+        jobs::start(&self.node, manifest, None, BTreeSet::new()).unwrap()
+    }
+
     /// Runs a job. Returns the folder with its results, or why it failed.
     async fn run(&self, manifest: &Path) -> Result<PathBuf, String> {
-        let job = jobs::start(&self.node, manifest, None).unwrap();
+        let job = self.start_job(manifest);
         let end = tokio::time::timeout(LONGEST_JOB, job.progress.wait_for_the_end()).await;
         match end.expect("the job waits for something that never happens") {
             End::Done => Ok(job.results.clone()),
@@ -385,7 +390,7 @@ async fn a_job_brings_a_library_that_its_image_does_not_have() {
 async fn cancelling_a_job_stops_its_units() {
     let test = TestNode::start().await;
     let folder = test.folder.path();
-    let job = jobs::start(&test.node, &write_job(folder, "endless", ENDLESS, ""), None).unwrap();
+    let job = test.start_job(&write_job(folder, "endless", ENDLESS, ""));
     wait_for_a_running_unit(folder).await;
     job.cancel();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);

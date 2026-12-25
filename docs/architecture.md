@@ -28,8 +28,9 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 **1. The command meets the node.** [main.rs](../src/main.rs) reads the command
 and passes it on, because the work is done by the node that is already running.
 They talk through a socket file, see [control.rs](../src/control.rs), and
-[commands.rs](../src/commands.rs) lists all that the node can be asked. The page
-in the browser asks for the same things, as explained [below](#the-page).
+[commands.rs](../src/commands.rs) lists all that the node can be asked. It also
+finds the machines that our owner names with `--on`. The page in the browser
+asks for the same things, as explained [below](#the-page).
 
 From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
 going even if you close the terminal, or if the node stops and
@@ -48,8 +49,9 @@ explained [below](#libraries).
 `run_round` in [scheduler.rs](../src/scheduler.rs) is the heart of the program:
 it hands out the units of a round and collects what comes back.
 [team.rs](../src/team.rs) knows the workers: it asks them for turns, and leaves
-out those that cannot help. [round.rs](../src/round.rs) knows the units: which
-ones are done, running or still to do.
+out those that cannot help, or that our owner has not chosen for this job.
+[round.rs](../src/round.rs) knows the units: which ones are done, running or
+still to do.
 
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
@@ -103,6 +105,9 @@ compares the results with the help of [compare.rs](../src/compare.rs):
 | Agree | Both workers have one more confirmed result |
 | Differ | The unit runs once more, and the largest group that agrees is right. The scheduler stops using whoever was wrong, and its other units are done again |
 | Differ every time, even on our own machine | The job itself is not repeatable. Nobody is accused, and the scheduler stops comparing |
+
+If our owner has chosen a single machine for the job, nobody else may run its
+units, so there are no second opinions.
 
 Only machines of the same kind are compared, unless the job has a tolerance. The
 ledger remembers how many results of each node were confirmed since its last
@@ -248,7 +253,8 @@ delete files again.
 
 A node may stop at any moment: its owner logs out, Mulo is updated, the power is
 cut. So [diary.rs](../src/diary.rs) keeps on the disk which jobs there are, the
-files that each of them started with, and what is done.
+machines chosen for each of them, the files that it started with, and what is
+done.
 
 **What counts as done.** If the units are independent, each one whose results
 are saved. In a training only whole rounds count, because what a round leaves is
@@ -263,13 +269,13 @@ the diary first. So whenever the node stops, at worst something is done twice.
 **By itself.** When the node starts, `go_on` in `jobs.rs` takes up the jobs that
 have not ended. They use the manifest, the scripts, the inputs and the libraries
 that they were sent with, whatever has happened to those files since. First they
-wait half a minute at most for the machines that our owner trusts, because a
-node that has just started has not found them yet.
+give the machines that may help half a minute to arrive, because a node that has
+just started has not found them yet.
 
 **When our owner says so.** `resume` takes up a job that has ended: it failed,
 was cancelled, or is done but could do more rounds. This time the manifest, the
 scripts and the inputs are read again, because our owner may have corrected
-them.
+them. Our owner may also choose other machines.
 
 ## When something goes wrong
 
@@ -282,6 +288,7 @@ them.
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |
+| The machine chosen for the job is away | It waits for that machine, until our owner cancels the job and resumes it elsewhere |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15
 seconds of silence.

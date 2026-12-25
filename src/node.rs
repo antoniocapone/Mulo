@@ -111,6 +111,10 @@ impl Node {
         known.map_or_else(|| fingerprint(node), |trusted| trusted.name)
     }
 
+    pub fn names_of(&self, nodes: &BTreeSet<NodeId>) -> Vec<String> {
+        nodes.iter().map(|node| self.name_of(*node)).collect()
+    }
+
     /// Starts a conversation with a worker. This node is a worker like any
     /// other, reached through memory instead of the network.
     pub async fn talk_to(self: &Arc<Node>, worker: NodeId) -> Result<Conversation> {

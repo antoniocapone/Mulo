@@ -234,6 +234,9 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
             PeerState::Waiting => format!(
                 "trusted, but it does not trust this node yet: run \"mulo trust {own_code}\" there"
             ),
+            PeerState::Incompatible => {
+                "trusted, but it has another version of Mulo: update both machines".into()
+            }
             PeerState::Unreachable(reason) => format!("trusted, but {reason}"),
             PeerState::Away => "trusted, but not around".into(),
             PeerState::Stranger => "not trusted".into(),

@@ -3,7 +3,10 @@
 use std::fs;
 use std::time::Duration;
 
+use iroh::Endpoint;
+use iroh::endpoint::presets;
 use mulo::commands::{Request, answer};
+use mulo::ledger::TrustedNode;
 use mulo::net::{Problem, fingerprint};
 use mulo::quantity::Size;
 use mulo::settings::Changes;
@@ -152,6 +155,32 @@ async fn a_node_that_trusts_another_only_has_to_wait_for_its_answer() {
     answer(&pc.node, decision).await.unwrap();
     wait_until("the nodes to be connected", || pc.is_connected_to(&laptop)).await;
     assert_eq!(status::peers(&pc.node).unwrap()[0].state, PeerState::Connected);
+}
+
+/// They would not understand each other's messages.
+#[tokio::test]
+async fn an_owner_hears_that_another_machine_has_another_version() {
+    let laptop = Machine::named("laptop").start().await;
+    let another_version = vec![b"mulo/0".to_vec()];
+    let pc = Endpoint::builder(presets::Minimal).alpns(another_version).bind().await.unwrap();
+    let port = pc.bound_sockets().iter().find(|socket| socket.is_ipv4()).unwrap().port();
+    let address = Some(([127, 0, 0, 1], port).into());
+    let trusted = TrustedNode { id: pc.id(), name: "pc".into(), address };
+    laptop.node.ledger.trust(&trusted).unwrap();
+    // It refuses by itself, but only if someone takes the call.
+    tokio::spawn(async move {
+        while let Some(call) = pc.accept().await {
+            let _ = call.await;
+        }
+    });
+
+    let problem = || laptop.node.network.problem_with(trusted.id);
+    wait_until("the connection to fail", || problem().is_some()).await;
+    let shown = laptop.command(Request::ShowPeers).await.unwrap();
+    let advice = "trusted, but it has another version of Mulo: update both machines";
+    assert!(shown.contains(advice), "{shown}");
+    let advice_for_whoever_is_out_of_reach = "--address";
+    assert!(!shown.contains(advice_for_whoever_is_out_of_reach), "{shown}");
 }
 
 #[tokio::test]

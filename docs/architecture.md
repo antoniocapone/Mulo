@@ -294,6 +294,7 @@ them. Our owner may also choose other machines.
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |
+| Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |
 | The machine chosen for the job is away | It waits for that machine, until our owner cancels the job and resumes it elsewhere |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15

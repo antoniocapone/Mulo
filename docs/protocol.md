@@ -6,6 +6,9 @@ Nodes connect with QUIC, through the `iroh` library. A node is known by its
 public key, and the connection proves that whoever answers has the secret key
 that goes with it. All traffic is encrypted.
 
+Both must speak the same version of the protocol, which is now `mulo/1`. If they
+do not, they cannot connect, and `mulo peers` says to update them.
+
 1. Both nodes call each other, from the same UDP port where they listen (47600
    unless changed). Thanks to this, firewalls take the other's call for an
    answer to ours, and let it in.
@@ -65,7 +68,8 @@ a worker stops the container, a requester gives the unit to someone else.
 ## How it is written
 
 A message is JSON, preceded by its length as a 32-bit number, most significant
-byte first. The longest allowed is 16 MB.
+byte first. The longest allowed is 16 MB. If a message changes so much that
+earlier versions would not understand it, the number of the protocol grows too.
 
 Files follow the `SendFiles` that asked for them, in the same order and without
 anything in between. Their sizes are already known from the unit or from its

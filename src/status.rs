@@ -93,6 +93,8 @@ pub enum PeerState {
     Connected,
     /// We trust it, but it does not trust us yet.
     Waiting,
+    /// We trust it, but its version of Mulo does not understand ours.
+    Incompatible,
     /// We trust it, but we cannot reach it, for this reason.
     Unreachable(String),
     /// We trust it, but it is not around.
@@ -228,6 +230,7 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
         let state = match node.network.problem_with(other.id) {
             _ if connected.contains(&other.id) => PeerState::Connected,
             Some(Problem::NotTrusted) if may_be_reached => PeerState::Waiting,
+            Some(Problem::Incompatible) if may_be_reached => PeerState::Incompatible,
             Some(Problem::Other(reason)) if may_be_reached => PeerState::Unreachable(reason),
             _ => PeerState::Away,
         };

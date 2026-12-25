@@ -7,7 +7,7 @@ use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use mulo::commands::Request;
 use mulo::ledger::TrustedNode;
-use mulo::net::fingerprint;
+use mulo::net::{PROTOCOL, fingerprint};
 use mulo::settings::Changes;
 
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
@@ -78,7 +78,7 @@ async fn connect_to(machine: &SimulatedNode) -> (Endpoint, Connection) {
     machine.node.ledger.trust(&friend).unwrap();
     let address = TransportAddr::Ip(([127, 0, 0, 1], machine.node.network.port()).into());
     let address = EndpointAddr::from_parts(machine.node.id, [address]);
-    let connection = us.connect(address, b"mulo/0").await.unwrap();
+    let connection = us.connect(address, PROTOCOL).await.unwrap();
     (us, connection)
 }
 

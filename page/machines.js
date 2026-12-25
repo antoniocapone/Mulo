@@ -48,6 +48,7 @@ function describe({ state, wrong }) {
   const text = {
     connected: "Ready",
     waiting: "Now answer the request on that machine. It must show this code:",
+    incompatible: "It has another version of Mulo: update both machines",
     unreachable: `Cannot be reached: ${state.why}`,
     away: "Not around",
     stranger: "Not trusted yet",

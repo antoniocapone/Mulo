@@ -12,7 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::join_all;
 use iroh::endpoint::{
-    Connection, ConnectionError, Incoming, PortmapperConfig, QuicTransportConfig, VarInt, presets,
+    Connection, ConnectionError, Incoming, PortmapperConfig, QuicTransportConfig,
+    TransportErrorCode, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use tokio::sync::{Notify, watch};
@@ -35,8 +36,9 @@ pub mod protocol;
 pub type NodeId = iroh::PublicKey;
 
 pub const DEFAULT_PORT: u16 = 47600;
-/// Nodes only understand each other if this text is the same.
-const PROTOCOL: &[u8] = b"mulo/0";
+/// Nodes only connect if this text is the same. Its number has to grow when a
+/// message changes so much that earlier versions would not understand it.
+pub const PROTOCOL: &[u8] = b"mulo/1";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one for every unit that waits for its turn, runs, or
@@ -44,6 +46,8 @@ const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 const MOST_CONVERSATIONS: u32 = 64;
 /// Why a connection was closed.
 const NOT_TRUSTED: VarInt = VarInt::from_u32(1);
+/// How TLS says that two programs have no protocol in common.
+const NO_COMMON_PROTOCOL: u8 = 120;
 /// Anyone can make as many keys as they like, and ask with all of them.
 const MOST_ASKING: usize = 10;
 /// Whoever wants to connect tries again every few seconds.
@@ -62,6 +66,8 @@ pub struct NetworkOptions {
 pub enum Problem {
     /// It is there, but its owner has not decided to trust us.
     NotTrusted,
+    /// It is there, but its version of Mulo does not understand ours.
+    Incompatible,
     Other(String),
 }
 
@@ -301,10 +307,21 @@ async fn try_to_reach(node: &Arc<Node>, other: TrustedNode) {
             return;
         }
         Ok(Ok(None)) => Problem::NotTrusted,
-        Ok(Err(error)) => Problem::Other(format!("{error:#}")),
+        Ok(Err(error)) if means_another_version(&error) => Problem::Incompatible,
+        // The errors around the first one only repeat what it says.
+        Ok(Err(error)) => Problem::Other(error.root_cause().to_string()),
         Err(_) => Problem::Other("it does not answer".into()),
     };
     node.network.problems.lock().unwrap().insert(other.id, problem);
+}
+
+/// Whether a node has refused to connect because it speaks another protocol.
+fn means_another_version(error: &anyhow::Error) -> bool {
+    let refusal = TransportErrorCode::crypto(NO_COMMON_PROTOCOL);
+    match error.root_cause().downcast_ref() {
+        Some(ConnectionError::ConnectionClosed(reason)) => reason.error_code == refusal,
+        _ => false,
+    }
 }
 
 /// Does all that there is to do with another node, until the connection ends.

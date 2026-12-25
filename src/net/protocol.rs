@@ -148,8 +148,13 @@ fn time_to_send(size: u64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use serde::de::DeserializeOwned;
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::payment::Receipt;
     use crate::quantity::Size;
+    use crate::round::tests::someone;
 
     fn store() -> (tempfile::TempDir, Store) {
         let folder = tempfile::tempdir().unwrap();
@@ -160,6 +165,49 @@ mod tests {
     fn file(store: &Store, content: &[u8]) -> UnitFile {
         let (hash, size) = store.add(content).unwrap();
         UnitFile { path: "in/file".into(), hash, size }
+    }
+
+    /// Other nodes say exactly this. If a message has to change, raise the
+    /// number in `PROTOCOL`, so that nodes which would not understand each
+    /// other do not even connect.
+    #[test]
+    fn messages_stay_as_they_are_for_as_long_as_the_protocol_does() {
+        let hash = "0".repeat(64);
+        let file = json!({"path": "job/train.py", "hash": hash, "size": 1200});
+        let needs = json!({
+            "image": "torch",
+            "libraries": {"names": ["timm"], "python": "cpython-313-x86_64-linux-gnu"},
+            "files": "1MB",
+            "limits": {
+                "gpu": "preferred", "cpus": 2, "memory": "4GB", "timeout": "15m", "results": "1GB"
+            },
+        });
+        let unit = json!({
+            "job": "unet-train-5d1c9a02", "unit": 0, "units": 4, "round": 3, "seed": 7,
+            "needs": needs, "run": ["python", "/job/train.py"], "files": [file],
+        });
+        let messages = [
+            json!({"AskForTurn": needs}),
+            json!({"Refuse": {"reason": "it lends no GPU"}}),
+            json!({"YourTurn": {"device": "cuda", "kind": "a fast one", "speed": 950.5}}),
+            json!({"Run": unit}),
+            json!({"SendFiles": [hash]}),
+            json!({"Output": "loss 0.5"}),
+            json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
+            json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
+            json!({"Receipt": {"text": "{}", "signature": vec![0; 64]}}),
+        ];
+        messages.into_iter().for_each(is_still_written_as::<Message>);
+        // This is the text inside the last message.
+        is_still_written_as::<Receipt>(json!({
+            "requester": someone(1), "worker": someone(2), "job": "unet-train-5d1c9a02",
+            "round": 3, "unit": 0, "credits": 6012.5, "date": "2026-12-24T21:15:08+00:00",
+        }));
+    }
+
+    fn is_still_written_as<T: Serialize + DeserializeOwned>(text: Value) {
+        let understood: T = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(serde_json::to_value(understood).unwrap(), text);
     }
 
     #[tokio::test]

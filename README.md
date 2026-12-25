@@ -121,6 +121,9 @@ cancel the job and resume it elsewhere:
     mulo cancel 3
     mulo resume 3 --on laptop
 
+Update Mulo on all your machines together. Two versions that do not understand
+each other do not connect, and `mulo peers` says so.
+
 There is no port to open. A firewall only has to let mDNS through, as `ufw`
 does by default. Where that is not possible, `mulo peers` explains how to
 connect by hand.

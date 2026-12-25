@@ -130,6 +130,6 @@ async fn a_node_that_is_no_longer_trusted_is_cut_off() {
 
     pc.distrust(&laptop);
     let problem = || laptop.node.network.problem_with(pc.node.id);
-    wait_until("the laptop to be cut off", || problem().is_some()).await;
-    assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
+    let is_cut_off = || !laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop);
+    wait_until("the laptop to be cut off", || problem().is_some() && is_cut_off()).await;
 }

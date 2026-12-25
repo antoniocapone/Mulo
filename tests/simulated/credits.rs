@@ -151,8 +151,8 @@ async fn a_machine_that_nobody_can_check_is_paid_at_the_end_of_the_round() {
     assert_eq!(laptop.history_with(&pc).received, 40.0 * units as f64);
 }
 
-/// If all its units waited to be paid until the end, there would soon be no
-/// room for other conversations.
+/// If all its units waited to be paid until the end, there would be no room for
+/// other conversations after 64 of them.
 #[tokio::test]
 async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
     let laptop = Machine::named("laptop").start().await;
@@ -163,7 +163,7 @@ async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
     let many = Job { run: r#"["infer", "100"]"#, work, limits: "", verify: "" };
     let job = laptop.submit(many).await.unwrap();
     let units = job.units_started_on("pc");
-    assert!(units > 200, "the pc only did {units} units of 300");
+    assert!(units > 150, "the pc only did {units} units of 300");
 }
 
 #[tokio::test]

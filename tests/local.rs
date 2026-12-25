@@ -23,6 +23,7 @@ use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
 use tokio::process::Child;
+use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 const ENDLESS: &str = "while True: pass";
@@ -82,6 +83,14 @@ impl TestNode {
             End::Failed(reason) => Err(reason),
             end => panic!("nobody should have stopped this job: {end:?}"),
         }
+    }
+}
+
+/// A container is removed in the background, and a test may end before that.
+impl Drop for TestNode {
+    fn drop(&mut self) {
+        let clean = self.node.runner.stop_everything();
+        let _ = tokio::task::block_in_place(|| Handle::current().block_on(clean));
     }
 }
 
@@ -380,8 +389,6 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
     // Whatever is still on its way arrives in this time.
     tokio::time::sleep(Duration::from_secs(1)).await;
     wait_until_no_container_is_left(test.folder.path()).await;
-    // On a busy computer it may take longer, and nothing must be left there.
-    test.node.runner.stop_everything().await.unwrap();
 }
 
 /// This one uses the real commands, and stops the node as a system would.

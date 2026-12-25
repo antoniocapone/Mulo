@@ -26,14 +26,15 @@ fn edit(file: &Path, before: &str, after: &str) {
 #[tokio::test]
 async fn a_job_that_failed_goes_on_once_its_mistake_is_corrected() {
     let laptop = Machine::named("laptop").start().await;
-    let job = laptop.start_job(Job { run: r#"["stumble", "3"]"#, ..UNITS });
+    // It is the last unit, so all the others are done by the time it fails.
+    let job = laptop.start_job(Job { run: r#"["stumble", "5"]"#, ..UNITS });
     let error = laptop.wait_for(job.number).await.err().unwrap();
-    assert!(error.contains("unit 3 failed again"), "{error}");
+    assert!(error.contains("unit 5 failed again"), "{error}");
 
     edit(&job.path, "stumble", "infer");
     let job = laptop.resume(job.number).await.unwrap();
-    assert!(job.has_shown("going on: 3 of 6 units done"), "{:?}", job.lines);
-    assert_eq!(job.units_started_on("laptop"), 3);
+    assert!(job.has_shown("going on: 5 of 6 units done"), "{:?}", job.lines);
+    assert_eq!(job.units_started_on("laptop"), 1);
     for unit in 0..6 {
         assert!(job.results.join(format!("unit-{unit}/answers.json")).exists());
     }

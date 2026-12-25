@@ -28,7 +28,7 @@ units = 4
 
 | Field | Meaning | If left out |
 |---|---|---|
-| `name` | How the job is called. Results go to `results/NAME`, next to the manifest | |
+| `name` | How the job is called. Results go to `results/NAME`, next to the manifest. To choose another folder, send the job with `--results FOLDER` | |
 | `image` | The Docker image to run in. Each owner decides which images may be used on their machine, so a job can only name one of those | |
 | `code` | The folder with the scripts. Units find it in `/job` | |
 | `run` | The command that every unit runs | |
@@ -43,8 +43,14 @@ unit has no network, so whatever it needs must be in the image, in its libraries
 or in its inputs.
 
 **What a unit leaves.** The files it writes to `/out`. They must be data:
-`safetensors`, `json`, `csv`, `npy` or `png`. Formats that can carry programs,
-such as pickle, are refused, and so are `npy` files that hold Python objects.
+`safetensors`, `json`, `csv`, `npy` or `png`. If one is of another kind, the
+whole unit fails when it ends, so use `/tmp` for what is not a result.
+
+Formats that can carry programs, such as pickle, are refused. `torch.save`
+writes pickle too, so save the weights of a network with
+[`save_file`](https://huggingface.co/docs/safetensors/api/torch), as
+[checkpoint.py](../examples/unet/code/checkpoint.py) does. `npy` files are
+refused only if they hold Python objects.
 
 ## Its data
 
@@ -198,6 +204,20 @@ nothing is written.
 | `memory` | How much memory, such as `"512MB"` or `"4GB"` |
 | `timeout` | How long it may take, such as `"90s"`, `"15m"` or `"2h"` |
 | `results` | How much it may write to `/out` |
+
+A machine lends itself for an hour per unit at most, until its owner chooses
+another limit, for example with `mulo share --longest 6h`. This is true of your
+own machine too. If the `timeout` of a job is longer, the job says so and waits.
+Once a machine lends itself for that long, the job goes there within a minute.
+
+Some limits are the same for every unit, whatever the manifest says:
+
+- **Files** can be written only to `/out`, which takes 10,000 of them, and to
+  `/tmp`, which takes 1 GB.
+- **Memory** includes what is in `/tmp`, and what processes share among them,
+  which is 1 GB at most. The workers of a PyTorch `DataLoader` share their
+  batches in this way.
+- **Processes** can be 512, counting each of their threads as one.
 
 ## How to know that results are right
 

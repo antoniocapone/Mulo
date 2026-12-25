@@ -241,3 +241,54 @@ async fn wait_until_asked_to_stop() -> Result<()> {
 fn default_home() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".local/share/mulo"))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use clap::CommandFactory;
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn read(guide: impl AsRef<Path>) -> String {
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).unwrap()
+    }
+
+    /// What is wrong with a command, which is not carried out.
+    fn problem_with(command: &str) -> Option<ErrorKind> {
+        // What is between quotes, such as "office pc", is a single word.
+        let parts = command.split('"').enumerate();
+        let words = parts.flat_map(|(number, part)| match number % 2 {
+            0 => part.split_whitespace().collect(),
+            _ => vec![part],
+        });
+        Arguments::try_parse_from(words).err().map(|error| error.kind())
+    }
+
+    #[test]
+    fn the_commands_in_the_guides_are_right() {
+        for guide in ["README.md", "docs/architecture.md", "docs/manifest.md"].map(read) {
+            // Some are on a line of their own, ready to be copied.
+            let lines = guide.lines().map(|line| line.trim_start_matches([' ', '$']));
+            for command in lines.filter(|line| line.starts_with("mulo ")) {
+                assert_eq!(problem_with(command), None, "{command}");
+            }
+            // Others are in a sentence, which can leave out their arguments.
+            for command in guide.split('`').filter(|text| text.starts_with("mulo ")) {
+                let problem = problem_with(command);
+                let is_fine = [ErrorKind::MissingRequiredArgument, ErrorKind::DisplayHelp];
+                assert!(problem.is_none_or(|it| is_fine.contains(&it)), "{command}: {problem:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_readme_mentions_every_command() {
+        let readme = read("README.md");
+        for command in Arguments::command().get_subcommands() {
+            let command = format!("mulo {}", command.get_name());
+            assert!(readme.contains(&command), "{command}");
+        }
+    }
+}

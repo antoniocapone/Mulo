@@ -322,6 +322,7 @@ this folder while it runs, so there is never a second one.
 | Command | What it tries |
 |---|---|
 | `cargo test --lib` | Each module by itself |
+| `cargo test --bin mulo` | The commands that the README and these pages tell people to type |
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, what a unit is not allowed to do, a library from PyPI, and a training whose node is killed |
 | `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |

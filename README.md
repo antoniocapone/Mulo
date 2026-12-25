@@ -22,10 +22,12 @@ has run it on a GPU yet.
 
 ## Try it
 
-You need Linux, [Rust](https://rustup.rs) and
-[Docker](https://docs.docker.com/engine/install/) 29 or newer.
+You need Linux, [Rust](https://rustup.rs), a C compiler such as `gcc`, and
+[Docker](https://docs.docker.com/engine/install/) 29 or newer, which
+[your user must be able to use](https://docs.docker.com/engine/install/linux-postinstall/).
 
-Build the image that jobs run in, and the `mulo` command:
+Clone this repository. In its folder, build the image that jobs run in, and the
+`mulo` command. This takes some minutes, and about 3 GB of disk:
 
     docker build --tag mulo/torch:cpu images/torch
     cargo install --path .
@@ -46,8 +48,8 @@ The results are in `examples/unet/results/`. Look at
 `unet-infer/unit-0/preview.png` there: each row shows a picture, the right answer
 and the network's answer.
 
-`mulo submit examples/unet/sweep.toml` trains with four learning rates to see
-which works best.
+`mulo submit examples/unet/sweep.toml` trains with four learning rates. To see
+which works best, compare the `metrics.json` that each of them leaves.
 
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
@@ -77,7 +79,7 @@ logged in, stop the node in the terminal and run:
 
     mulo install
 
-Run it again after an update of Mulo: the node starts anew, and its jobs go on.
+From then on, `journalctl --user --unit mulo` shows what the node says.
 `mulo uninstall` undoes it.
 
 If a machine only lends its power, and nobody is usually logged in, run
@@ -121,12 +123,29 @@ cancel the job and resume it elsewhere:
     mulo cancel 3
     mulo resume 3 --on laptop
 
-Update Mulo on all your machines together. Two versions that do not understand
-each other do not connect, and `mulo peers` says so.
-
 There is no port to open. A firewall only has to let mDNS through, as `ufw`
 does by default. Where that is not possible, `mulo peers` explains how to
 connect by hand.
+
+## Who can see what
+
+What two machines say to each other is encrypted, and each proves who it is.
+Anyone else on the network can see the name, the address and the public key of a
+machine, because this is how machines find each other. They cannot see what it
+is working on.
+
+**Whoever lends you a machine can read what you send to it**, scripts and data
+alike. It stays on their disk after the job too, until other jobs need the room.
+So send private data only to machines whose owners may see them: name those
+machines with `--on`.
+
+**Whoever you lend your machine to runs programs on it.** They run in closed
+containers, which cannot reach the network or your files, and cannot take more
+than you lend. But a container is not a perfect barrier, above all when it uses
+a GPU, so trust only people that you know. If you change your mind, this cuts
+the other machine off at once, and so does a button on the page:
+
+    mulo distrust 17f2-81f4-11e8-6651
 
 ## Choose how much to lend
 
@@ -134,15 +153,23 @@ A node lends half of the machine, unless its owner decides otherwise:
 
     mulo share --cpus 4 --memory 8GB --hours 22-8
 
-Changes take effect at once, and `mulo share` alone shows what is lent. With
-`--hours never` only your own jobs run on your machine.
+Changes take effect at once, and `mulo share` alone shows what is lent. Your own
+jobs on this machine have the same limits, but they run at any hour. With
+`--hours never`, only they do.
+
+A work unit, such as one round of a training, may take an hour at most. If a job
+needs more, raise this limit on the machines that should run it, your own
+included:
+
+    mulo share --longest 6h
 
 The jobs of others may bring only the libraries that you allow:
 
     mulo share --allow timm einops
 
 You do not have to guess which ones: `mulo share` and the page show who would
-like to bring what.
+like to bring what. `--forbid` takes back what you have allowed, and
+`mulo share --help` lists all that you can choose.
 
 What you lend comes back. When several nodes want the same machine, it is shared
 in proportion to the work they did for its owner. `mulo credits` shows the
@@ -166,6 +193,8 @@ Then start the node again, and lend the GPU:
 
     mulo share --gpu
 
+`mulo share --no-gpu` takes it back.
+
 ## Write your own job
 
 Copy one of the manifests in [examples/unet](examples/unet) and change it. Your
@@ -178,3 +207,19 @@ something that is not in the image, name it in the manifest:
 [docs/manifest.md](docs/manifest.md) explains the rest, including how your data
 reach the other machines, and how Mulo makes sure that they give the right
 results.
+
+## Update it
+
+Update Mulo on all your machines together. Two versions that do not understand
+each other do not connect, and `mulo peers` says so. On each machine, in your
+copy of this repository:
+
+    git pull
+    docker build --tag mulo/torch:cpu images/torch
+    cargo install --path .
+
+If the machine lends a GPU, build the image made for GPUs instead. An image that
+has not changed is ready in a second.
+
+Then stop the node and start it again. If you had installed it, run
+`mulo install` again, which does both. Its jobs go on from where they were.

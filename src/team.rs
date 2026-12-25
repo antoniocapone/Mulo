@@ -116,6 +116,11 @@ impl Team {
     fn handle_answer(&mut self, worker: NodeId, answer: Result<Answer>) -> Option<GrantedTurn> {
         let member = self.members.entry(worker).or_default();
         member.asked = false;
+        // It may have failed too many times since we asked for this turn, which
+        // must not bring it back.
+        if member.is_out_for_good() {
+            return None;
+        }
         match answer {
             Ok(Answer::Granted(turn)) => {
                 member.machine = Some(turn.machine.clone());
@@ -185,6 +190,10 @@ impl Team {
 }
 
 impl Member {
+    fn is_out_for_good(&self) -> bool {
+        self.problem.as_ref().is_some_and(|problem| problem.ask_again.is_none())
+    }
+
     fn is_welcome(&self) -> bool {
         let is_over =
             |problem: &Problem| problem.ask_again.is_some_and(|time| time <= Instant::now());

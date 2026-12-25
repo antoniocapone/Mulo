@@ -141,16 +141,22 @@ async fn the_author_of_a_job_can_ask_to_repeat_everything() {
 /// can see whether training helped.
 #[tokio::test]
 async fn the_job_s_own_check_stops_a_machine_that_nobody_can_repeat() {
-    let training = Job { verify: r#"check = ["check"]"#, ..TRAINING };
+    // With this many, there is always more to do.
+    let work = TRAINING.work.replace("units = 4", "units = 12");
+    let training = Job { work: &work, verify: r#"check = ["check"]"#, ..TRAINING };
     for behaviour in [Behaviour::InventsTheResult, Behaviour::SkipsTheWork] {
         let laptop = Machine::named("laptop").start().await;
         let cheater = Machine { behaviour, kind: "pc", ..Machine::named("cheater") }.start().await;
         introduce(&laptop, &cheater).await;
 
         let job = laptop.submit(training).await.unwrap();
-        let refusals = job.times_shown("the job's check refuses it: training did not help");
-        assert!(refusals >= 2, "{behaviour:?}: {:?}", job.lines);
-        assert!(job.has_shown("not using cheater: it failed 2 times in a row"));
+        let reason =
+            "it failed 2 times in a row: the job's check refuses it: training did not help";
+        let is_left_out = |line: &String| *line == format!("not using cheater: {reason}");
+        let moment = job.lines.iter().position(is_left_out).expect("nobody stops the cheater");
+        let mut later = job.lines[moment..].iter();
+        let comes_back = later.any(|line| line.contains("on cheater: started"));
+        assert!(!comes_back, "{behaviour:?}: {:?}", job.lines);
         assert!(remaining_error(&job.results) < 1.0);
     }
 }

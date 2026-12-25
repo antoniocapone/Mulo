@@ -152,7 +152,7 @@ pub struct Assignment {
 pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
     let latest_first = node.jobs.list().into_iter().rev();
     Ok(Status {
-        name: node.name.clone(),
+        name: node.name(),
         fingerprint: fingerprint(node.id),
         key: node.id,
         port: node.network.port(),

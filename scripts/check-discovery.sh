@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks that two nodes find each other, even when the network comes and goes.
+# Checks that two nodes find each other, even when the network comes and goes or
+# their names change.
 #
 #   cargo build && scripts/check-discovery.sh
 #
@@ -54,7 +55,7 @@ wait_until() { # wait_until MACHINE TEXT: until "mulo peers" shows this text
 }
 
 fingerprint() { # fingerprint MACHINE
-    node "$1" peers | awk '/this node$/ {print $2}'
+    node "$1" peers | awk '/this node$/ {print $(NF - 2)}'
 }
 
 make_machine laptop
@@ -77,11 +78,19 @@ on pc ip link set eth0 up
 wait_until laptop "^pc .*not trusted"
 wait_until pc "^laptop .*not trusted"
 
+echo "The pc gets another name. Those who do not trust it hear it too."
+node pc rename "office pc" > /dev/null
+wait_until laptop "^office pc .*not trusted"
+
 echo "They trust each other, and connect."
 node laptop trust "$(fingerprint pc)" > /dev/null
 node pc trust "$(fingerprint laptop)" > /dev/null
-wait_until laptop "^pc .*trusted, connected"
+wait_until laptop "^office pc .*trusted, connected"
 wait_until pc "^laptop .*trusted, connected"
+
+echo "The pc gets its old name back, and tells the laptop."
+node pc rename pc > /dev/null
+wait_until laptop "^pc .*trusted, connected"
 
 echo "The cable is pulled out. After a while they give up."
 on pc ip link set eth0 down

@@ -61,6 +61,10 @@ pub enum Request {
     Distrust {
         node: String,
     },
+    /// Change what others call this machine.
+    Rename {
+        name: String,
+    },
     /// Change what this node lends, if anything is to be changed, and show it.
     Share(Changes),
     ShowCredits,
@@ -96,6 +100,9 @@ pub async fn carry_out(
         Request::ShowPeers => show_peers(node)?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
+        Request::Rename { name } => {
+            vec![format!("Others see this machine as \"{}\" from now on.", node.rename(&name)?)]
+        }
         Request::Share(changes) => share(node, &changes)?,
         Request::ShowCredits => show_credits(node)?,
     };
@@ -122,7 +129,7 @@ pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
 /// and those that we trust.
 fn find_workers(node: &Node, chosen: &[String]) -> Result<BTreeSet<NodeId>> {
     let trusted = node.ledger.trusted_nodes()?.into_iter().map(|other| (other.id, other.name));
-    let known: Vec<_> = iter::once((node.id, node.name.clone())).chain(trusted).collect();
+    let known: Vec<_> = iter::once((node.id, node.name())).chain(trusted).collect();
     chosen.iter().map(|text| find_worker(text, &known)).collect()
 }
 
@@ -143,7 +150,7 @@ fn find_worker(text: &str, known: &[(NodeId, String)]) -> Result<NodeId> {
             let fingerprints: Vec<String> = several.iter().copied().map(fingerprint).collect();
             bail!(
                 "{} machines are called \"{text}\": write the fingerprint of the one that you \
-                 mean, {}",
+                 mean, {}, or run \"mulo rename\" on one of them",
                 several.len(),
                 fingerprints.join(" or ")
             )
@@ -218,7 +225,7 @@ async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {
 fn show_peers(node: &Node) -> Result<Vec<String>> {
     let show = |name: &str, code: &str, state: &str| format!("{name:<20} {code}  {state}");
     let own_code = fingerprint(node.id);
-    let mut lines = vec![show(&node.name, &own_code, "this node")];
+    let mut lines = vec![show(&node.name(), &own_code, "this node")];
 
     let peers = status::peers(node)?;
     for peer in &peers {

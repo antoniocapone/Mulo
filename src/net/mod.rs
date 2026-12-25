@@ -27,10 +27,11 @@ use discovery::Neighbours;
 use protocol::Conversation;
 
 pub mod discovery;
+pub mod names;
 pub mod protocol;
 
-/// The public key of a node. It is also its name: nobody can pretend to have
-/// this name without the secret key that goes with it.
+/// The public key of a node. Nobody can pretend to be this node without the
+/// secret key that goes with it.
 pub type NodeId = iroh::PublicKey;
 
 pub const DEFAULT_PORT: u16 = 47600;
@@ -90,7 +91,12 @@ impl Default for NetworkOptions {
 }
 
 impl Network {
-    pub async fn start(key: SecretKey, name: &str, options: &NetworkOptions) -> Result<Network> {
+    /// The name of this node may change while it runs.
+    pub async fn start(
+        key: SecretKey,
+        name: watch::Receiver<String>,
+        options: &NetworkOptions,
+    ) -> Result<Network> {
         let silence = options.longest_silence;
         let transport = QuicTransportConfig::builder()
             .max_idle_timeout(Some(silence.try_into()?))
@@ -122,7 +128,7 @@ impl Network {
         if options.discover {
             let (neighbours, own_address) =
                 (network.neighbours.clone(), network.endpoint.watch_addr());
-            tokio::spawn(neighbours.watch(own_address, name.to_owned(), network.port()));
+            tokio::spawn(neighbours.watch(own_address, name, network.port()));
         }
         Ok(network)
     }
@@ -301,21 +307,30 @@ async fn try_to_reach(node: &Arc<Node>, other: TrustedNode) {
     node.network.problems.lock().unwrap().insert(other.id, problem);
 }
 
-/// Serves the units that the other node sends, until the connection ends.
+/// Does all that there is to do with another node, until the connection ends.
 async fn serve(node: Arc<Node>, connection: Connection) {
     let other = connection.remote_id();
-    let name = node.name_of(other);
-    node.network.add(connection.clone(), &name);
+    node.network.add(connection.clone(), &node.name_of(other));
+    tokio::join!(
+        names::tell_ours(&node, &connection),
+        names::learn_theirs(&node, &connection),
+        run_units(&node, &connection),
+    );
+    node.network.remove(&connection, &node.name_of(other));
+}
+
+/// Runs the units that the other node sends, until the connection ends.
+async fn run_units(node: &Arc<Node>, connection: &Connection) {
+    let other = connection.remote_id();
     while let Ok((to, from)) = connection.accept_bi().await {
-        let (node, name) = (node.clone(), name.clone());
+        let node = node.clone();
         tokio::spawn(async move {
             let conversation = Conversation::new(from, to);
             if let Err(error) = worker::serve(&node, other, conversation).await {
-                info!("could not run a unit for {name}: {error:#}");
+                info!("could not run a unit for {}: {error:#}", node.name_of(other));
             }
         });
     }
-    node.network.remove(&connection, &name);
 }
 
 /// The beginning of a node's key: short enough for a person to compare, but

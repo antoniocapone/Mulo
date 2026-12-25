@@ -12,6 +12,8 @@ that goes with it. All traffic is encrypted.
 2. Whoever is called looks up the caller among the nodes it trusts. If it is
    there, the node opens a stream that says `welcome`. If not, it closes the
    connection with error 1, and tells its owner that someone wants to share.
+3. Each node opens a stream that only says its name, and does so again whenever
+   its owner changes it. The code is in [names.rs](../src/net/names.rs).
 
 The connection then stays open, and either node can start conversations on it.
 Each conversation has a stream of its own, so many go on at the same time.
@@ -96,6 +98,8 @@ Nobody has to believe the other side:
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine;
 - a receipt must be signed by the requester, and be about the unit just done;
+- a node can only say its own name, because the connection proves who it is. A
+  name has 40 characters at most;
 - whatever is shown to a person has its control characters removed.
 
 Nobody can keep the other side waiting forever either:

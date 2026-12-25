@@ -90,6 +90,16 @@ impl Ledger {
         Ok(())
     }
 
+    /// Remembers the name that a trusted node has now. Returns whether it is a
+    /// new one.
+    pub fn rename(&self, node: NodeId, name: &str) -> Result<bool> {
+        let renamed = self.database().execute(
+            "UPDATE trusted SET name = ?1 WHERE node = ?2 AND name != ?1",
+            params![name, node.to_string()],
+        )?;
+        Ok(renamed > 0)
+    }
+
     pub fn trusted_nodes(&self) -> Result<Vec<TrustedNode>> {
         let database = self.database();
         let mut query =
@@ -248,5 +258,22 @@ mod tests {
         assert_eq!(ledger.trusted_nodes().unwrap(), std::slice::from_ref(&node));
         ledger.distrust(node.id).unwrap();
         assert!(ledger.trusted_nodes().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_node_that_is_trusted_can_change_its_name() {
+        let ledger = empty_ledger();
+        let [pc, mac] = [(1, "pc"), (2, "mac")].map(|(number, name)| TrustedNode {
+            id: someone(number),
+            name: name.into(),
+            address: None,
+        });
+        ledger.trust(&pc).unwrap();
+        ledger.trust(&mac).unwrap();
+        assert!(ledger.rename(pc.id, "office pc").unwrap());
+        assert!(!ledger.rename(pc.id, "office pc").unwrap(), "this is not news");
+        assert!(!ledger.rename(someone(3), "stranger").unwrap());
+        let names = ledger.trusted_nodes().unwrap().into_iter().map(|node| node.name);
+        assert_eq!(names.collect::<Vec<_>>(), ["mac", "office pc"]);
     }
 }

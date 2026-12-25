@@ -103,6 +103,13 @@ shows a request to answer, with the fingerprint to compare.
 That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.
 
+A machine is called like the computer, unless you choose another name. Click on
+the one that its page shows, or run this on it:
+
+    mulo rename "office pc"
+
+The others see the new name at once, or when they are back.
+
 If you would rather choose, name the machine that a job goes to. The page has a
 button for each of them:
 

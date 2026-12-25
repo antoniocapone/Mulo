@@ -198,6 +198,12 @@ our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection
 proves who is on the other side. `serve` then waits for the other node to start
 conversations, and hands each one to `worker.rs`.
 
+The two nodes also tell each other their names, and again whenever an owner
+changes one. This is in [names.rs](../src/net/names.rs). The ledger remembers
+the names, so a machine has one even while it is away. The names that discovery
+hears are only used for nodes that we do not trust, because there anyone could
+give another name to a machine of ours.
+
 A node that we do not trust is turned away, but
 [asking.rs](../src/asking.rs) remembers it for a while. If it called, its
 owner trusts us already, so all that is missing is a decision of ours. The page
@@ -216,10 +222,10 @@ program when it is built.
 
 **On the browser's side** there are plain JavaScript modules, without libraries
 and with nothing to build. [app.js](../page/app.js) asks for the status once a
-second and passes it on to `lend.js`, `machines.js`, `wishes.js`, `send.js`,
-`jobs.js` and `credits.js`. Each of them builds its part of the page from the
-status, as if it were the first time. [draw.js](../page/draw.js) then changes
-only what differs from what is on the screen.
+second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
+`send.js`, `jobs.js` and `credits.js`. Each of them builds its part of the page
+from the status, as if it were the first time. [draw.js](../page/draw.js) then
+changes only what differs from what is on the screen.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)

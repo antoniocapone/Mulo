@@ -1,9 +1,15 @@
 // Asks our owner before doing something important.
 
-import { find, show } from "./draw.js";
+import { find, make, show } from "./draw.js";
 import { leaveOutStrangers, machineButtons } from "./where.js";
 
 const dialog = find("question");
+
+// The key Enter, after writing something, means yes.
+find("question-answer").onsubmit = (event) => {
+  event.preventDefault();
+  find("question-yes").click();
+};
 
 /** Returns whether our owner agrees. The code is something to compare. */
 export function askOwner({ title, text, code = "", yes }) {
@@ -20,6 +26,22 @@ export function askOwner({ title, text, code = "", yes }) {
 }
 
 /**
+ * Asks our owner to write something else in place of `before`. Returns what they wrote, or
+ * nothing if they do not agree.
+ */
+export async function askForText(before, question) {
+  const field = make("input", {
+    value: before, "aria-labelledby": "question-title", autocomplete: "off", spellcheck: "false",
+  });
+  show(find("question-answer"), field);
+  const answer = askOwner(question);
+  field.select();
+  const agrees = await answer;
+  show(find("question-answer"));
+  return agrees ? field.value : undefined;
+}
+
+/**
  * Asks our owner, and lets them change the machines chosen for a job. Returns those that may
  * work on it from now on, or nothing if our owner does not agree.
  */
@@ -27,10 +49,10 @@ export async function askForMachines(status, chosen, question) {
   let machines = leaveOutStrangers(status, chosen);
   const pick = (picked) => {
     machines = picked;
-    show(find("question-machines"), machineButtons(status, machines, pick));
+    show(find("question-answer"), machineButtons(status, machines, pick));
   };
   pick(machines);
   const agrees = await askOwner(question);
-  show(find("question-machines"));
+  show(find("question-answer"));
   return agrees ? machines : undefined;
 }

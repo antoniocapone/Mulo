@@ -88,6 +88,11 @@ enum Command {
         /// Its fingerprint, as shown by "mulo peers"
         node: String,
     },
+    /// Choose what others call this machine
+    Rename {
+        /// The new name, such as "office pc"
+        name: String,
+    },
     /// Choose how much of this machine to lend. Without options, show it
     Share(Changes),
     /// Show how much work the other nodes did for this one, and the opposite
@@ -135,6 +140,7 @@ async fn main() -> Result<()> {
         Command::Peers => Request::ShowPeers,
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
+        Command::Rename { name } => Request::Rename { name },
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
     };
@@ -166,7 +172,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     let node = Node::start(home, &NetworkOptions { port, ..Default::default() }).await?;
     let browsers = OwnerOnly::listen(node.network.port()).await?;
     let commands = control::listen(home)?;
-    info!("{} is ready, with the fingerprint {}", node.name, fingerprint(node.id));
+    info!("{} is ready, with the fingerprint {}", node.name(), fingerprint(node.id));
     info!("to use it from a page in the browser, run \"mulo open\"");
     tell_systemd(News::Ready);
     jobs::go_on(&node);

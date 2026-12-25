@@ -142,6 +142,16 @@ async fn the_machines_for_a_job_are_chosen_from_the_page() {
 }
 
 #[tokio::test]
+async fn the_name_of_this_machine_is_changed_from_the_page() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    page.command(json!({"Rename": {"name": "old laptop"}})).await.unwrap();
+    assert_eq!(page.status().await["name"], "old laptop");
+    let advice = page.command(json!({"Rename": {"name": ""}})).await.unwrap_err();
+    assert!(advice.contains("write a name that others can read"), "{advice}");
+}
+
+#[tokio::test]
 async fn the_page_shows_who_is_using_this_machine() {
     let laptop = Machine::named("laptop").start().await;
     let pc = Machine::named("pc").start().await;

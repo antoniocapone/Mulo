@@ -6,6 +6,7 @@ import { find, tell } from "./draw.js";
 import { showJobs, wantedLines } from "./jobs.js";
 import { showLending } from "./lend.js";
 import { showMachines } from "./machines.js";
+import { showName } from "./name.js";
 import { ask, useCode } from "./node.js";
 import { showSending } from "./send.js";
 import { showWishes } from "./wishes.js";
@@ -29,6 +30,7 @@ async function refresh() {
   let trouble = "";
   try {
     const status = await ask("/status", wantedLines());
+    showName(status);
     showLending(status);
     showMachines(status);
     showWishes(status);

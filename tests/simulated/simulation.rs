@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -30,6 +30,7 @@ use mulo::store::Store;
 use mulo::worker;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
+use tokio::sync::watch;
 
 /// Far longer than any job in these tests takes.
 const LONGEST_JOB: Duration = Duration::from_secs(60);
@@ -114,7 +115,11 @@ impl Machine {
             libraries: BTreeSet::new(),
             images: BTreeMap::new(),
         };
-        settings.save(&folder).unwrap();
+        // After a crash, its owner's choices are still there.
+        if !folder.join("settings.toml").exists() {
+            settings.save(&folder).unwrap();
+        }
+        let settings = Settings::load(&folder).unwrap();
         let machine = machine::Machine {
             processor: self.kind.into(),
             cpus: self.cpus,
@@ -131,19 +136,21 @@ impl Machine {
         };
         let key = node::read_or_create_key(&folder).unwrap();
         let (id, access) = (key.public(), Access::new(&key));
+        let name = watch::Sender::new(settings.name.clone());
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite")).unwrap());
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,
-            name: settings.name.clone(),
+            network: Network::start(key, name.subscribe(), &options).await.unwrap(),
+            name,
             lock: node::lock(&folder).unwrap(),
+            changing_settings: Mutex::default(),
             folder,
             machine,
             store,
             ledger: ledger.clone(),
-            network: Network::start(key, self.name, &options).await.unwrap(),
             queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
             jobs,
@@ -276,7 +283,7 @@ impl SimulatedNode {
     /// Decides to trust another node, as its owner would.
     pub fn trust(&self, other: &SimulatedNode) {
         let address = Some(([127, 0, 0, 1], other.node.network.port()).into());
-        let other = TrustedNode { id: other.node.id, name: other.node.name.clone(), address };
+        let other = TrustedNode { id: other.node.id, name: other.node.name(), address };
         self.node.ledger.trust(&other).unwrap();
         self.node.network.trust_has_changed();
     }
@@ -296,6 +303,11 @@ impl SimulatedNode {
     pub fn opinion_of(&self, other: &SimulatedNode) -> (u32, u32) {
         let History { confirmed, wrong, .. } = self.history_with(other);
         (confirmed, wrong)
+    }
+
+    /// What this node calls another one.
+    pub fn calls(&self, other: &SimulatedNode) -> String {
+        self.node.name_of(other.node.id)
     }
 
     pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {

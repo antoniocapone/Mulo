@@ -8,6 +8,7 @@ mod credits;
 mod jobs;
 mod libraries;
 mod measurements;
+mod names;
 mod network;
 mod page;
 mod restarts;

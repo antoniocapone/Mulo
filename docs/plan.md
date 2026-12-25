@@ -31,6 +31,7 @@ spreading work that is independent.
 | The requester coordinates its own job | No central server, and nobody else has to be trusted with it |
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
+| Every machine says its own name to those that it connects with | What is heard on the network proves nothing, so there a stranger could rename a machine that we trust |
 | Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
 | A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |

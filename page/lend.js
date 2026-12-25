@@ -46,9 +46,7 @@ form.onsubmit = (event) => {
   libraries.blur();
 };
 
-export function showLending({ name, fingerprint, lending, guests }) {
-  find("own-name").textContent = name;
-  find("own-code").textContent = fingerprint;
+export function showLending({ lending, guests }) {
   find("gpu-text").textContent = lending.gpu ?? lending.no_gpu;
   find("ring").classList.toggle("turning", lending.is_open);
   // A slider must not run away from whoever is moving it.

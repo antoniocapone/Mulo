@@ -5,17 +5,18 @@ use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
+use tokio::sync::watch;
 use tracing::info;
 
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::machine::Machine;
 use crate::net::protocol::Conversation;
-use crate::net::{Network, NetworkOptions, NodeId, fingerprint};
+use crate::net::{Network, NetworkOptions, NodeId, fingerprint, names};
 use crate::page::access::Access;
 use crate::queue::Queue;
 use crate::runner::Runner;
@@ -26,10 +27,14 @@ use crate::worker;
 
 pub struct Node {
     pub id: NodeId,
-    pub name: String,
+    /// What others call this machine. Our owner may change it at any time.
+    pub name: watch::Sender<String>,
     pub folder: PathBuf,
     /// Keeps other nodes out of the folder.
     pub lock: File,
+    /// Held while the settings change. Otherwise, of two changes made at the
+    /// same time, one could undo the other.
+    pub changing_settings: Mutex<()>,
     pub machine: Machine,
     pub store: Arc<Store>,
     pub ledger: Arc<Ledger>,
@@ -55,6 +60,7 @@ impl Node {
             info!("lending no GPU: {reason:#}");
         }
         let settings = Settings::load(folder)?.possible_on(&machine);
+        let name = watch::Sender::new(names::clean(&settings.name, id));
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"))?);
@@ -63,10 +69,11 @@ impl Node {
         Ok(Arc::new(Node {
             access: Access::new(&key),
             id,
-            name: settings.name.clone(),
+            network: Network::start(key, name.subscribe(), network).await?,
+            name,
             folder: folder.to_owned(),
             lock,
-            network: Network::start(key, &settings.name, network).await?,
+            changing_settings: Mutex::default(),
             queue: Queue::new(id, ledger.clone(), settings),
             machine,
             store,
@@ -78,6 +85,7 @@ impl Node {
 
     /// Changes what this node lends, from now on and when it starts again.
     pub fn share(&self, changes: &Changes) -> Result<Settings> {
+        let _alone = self.changing_settings.lock().unwrap();
         let mut settings = Settings::load(&self.folder)?;
         if *changes != Changes::default() {
             settings.change(changes, &self.machine)?;
@@ -87,6 +95,21 @@ impl Node {
         self.store.set_limit(settings.cache);
         self.queue.change_settings(settings.clone());
         Ok(settings)
+    }
+
+    /// Changes what others call this machine, from now on and when it starts
+    /// again. Returns the new name.
+    pub fn rename(&self, name: &str) -> Result<String> {
+        let _alone = self.changing_settings.lock().unwrap();
+        let name = names::check(name)?;
+        let settings = Settings { name: name.clone(), ..Settings::load(&self.folder)? };
+        settings.save(&self.folder)?;
+        self.name.send_replace(name.clone());
+        Ok(name)
+    }
+
+    pub fn name(&self) -> String {
+        self.name.borrow().clone()
     }
 
     /// Where our owner can open the page, within a minute.
@@ -104,7 +127,7 @@ impl Node {
     /// How to call a node when speaking to our owner.
     pub fn name_of(&self, node: NodeId) -> String {
         if node == self.id {
-            return self.name.clone();
+            return self.name();
         }
         let trusted = self.ledger.trusted_nodes().unwrap_or_default();
         let known = trusted.into_iter().find(|trusted| trusted.id == node);

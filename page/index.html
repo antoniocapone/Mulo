@@ -19,6 +19,7 @@
   <symbol id="picture-machine" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/></symbol>
   <symbol id="picture-manifest" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></symbol>
   <symbol id="picture-folder" viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="picture-pencil" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19zM13.5 6.5l4 4"/></symbol>
   <symbol id="picture-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
 </svg>
 
@@ -45,7 +46,7 @@
       </g>
       <g class="skin"><circle cx="90" cy="107" r="3"/><circle cx="110" cy="107" r="3"/><circle cx="94" cy="128" r="1.8"/><circle cx="106" cy="128" r="1.8"/></g>
     </svg>
-    <h1 id="own-name"></h1>
+    <h1><button type="button" id="rename" title="Choose another name"><span id="own-name"></span><svg aria-hidden="true"><use href="#picture-pencil"/></svg></button></h1>
     <p class="code" id="own-code" title="Whoever wants to trust this machine must see this same code"></p>
 
     <form id="lending">
@@ -124,7 +125,7 @@
   <h2 id="question-title"></h2>
   <p id="question-text"></p>
   <p class="code" id="question-code"></p>
-  <div id="question-machines"></div>
+  <form id="question-answer"></form>
   <form method="dialog"><button class="text" value="no">Go back</button><button class="filled" id="question-yes" value="yes"></button></form>
 </dialog>
 

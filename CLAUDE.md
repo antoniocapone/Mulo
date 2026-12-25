@@ -19,8 +19,9 @@ Being easy to understand matters as much as being correct.
   its machine. A job is split into *work units*, sometimes repeated in
   *rounds*. Verified work earns *credit*, recorded in a *receipt*. No
   abbreviations.
-- **Plain Rust and Python.** Short functions, no macros of our own, no
-  abstraction before it has two real uses.
+- **Plain Rust, Python and JavaScript.** Short functions, no macros of our own,
+  no abstraction before it has two real uses. The page has no framework and
+  nothing to build.
 - **Comments say why**, not what.
 - **Tests read like sentences**, for example
   `a_newcomer_is_served_even_when_others_have_more_credit`.
@@ -36,6 +37,10 @@ If a part would need explaining, rewrite it.
 - Work units run other people's code. Never loosen the container restrictions
   in `src/runner/docker.rs` to make a job work.
 - Results are data. Never load a format that can carry code, such as pickle.
+- The page can do all that the owner can. Without the key, the node must tell
+  nothing and do nothing.
+- The names of machines and jobs are written by other people. The page adds them
+  as text, never as HTML.
 
 ## Checks
 

@@ -52,6 +52,31 @@ A job goes on even if you close the terminal that sent it, for as long as the
 node is running. `mulo jobs` shows how it is going, and `mulo cancel` stops it.
 Either way, the results that were ready are already saved.
 
+## Use it from a page
+
+All of this can also be done without a terminal:
+
+    mulo open
+
+The node opens a page in your browser. There you choose how much to lend, send
+jobs and follow them, and answer the machines that would like to share with
+yours. It only works on this computer, and only for you.
+
+![Choosing how much of the laptop to lend](docs/page-lend.png)
+
+![Two machines training a network together](docs/page-jobs.png)
+
+To have Mulo in the menu of programs, and its node running whenever you are
+logged in, stop the node in the terminal and run:
+
+    mulo install
+
+Run it again after an update of Mulo. This starts the node anew, so the jobs
+that are running stop. `mulo uninstall` undoes it.
+
+If a machine only lends its power, and nobody is usually logged in, run
+`loginctl enable-linger` on it too: its node will start with the computer.
+
 ## Use more machines
 
 Start a node on each machine. They find each other by themselves:
@@ -65,6 +90,9 @@ trusts can run programs on it. Check that the other machine shows the same
 fingerprint, and trust it. Do this on both machines:
 
     mulo trust 17f2-81f4-11e8-6651
+
+From the page it is easier: as soon as one machine trusts the other, the other
+shows a request to answer, with the fingerprint to compare.
 
 That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.

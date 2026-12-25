@@ -32,6 +32,8 @@ spreading work that is independent.
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
 | Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
+| The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
+| The page and the terminal give the same commands | Whatever one can do, so can the other |
 
 ## One building block: the work unit
 
@@ -56,8 +58,8 @@ Two kinds of job cover everything we need:
 
 Nodes run other people's code, so:
 
-- **Only trusted nodes.** Everyone is refused until the owner runs
-  `mulo trust`, after comparing fingerprints.
+- **Only trusted nodes.** Everyone is refused until the owner decides to trust
+  them, after comparing fingerprints.
 - **A closed container.** No network, read-only files, no root, no
   capabilities, and limits on processors, memory, processes, time and disk.
 - **Only images the owner has approved.** A job cannot bring its own.
@@ -65,6 +67,9 @@ Nodes run other people's code, so:
   and `png` files are accepted, and never pickle.
 - **No GPU with an old NVIDIA toolkit.** Before 1.17.8 a container could take
   over the machine (CVE-2025-23266).
+- **The page is for the owner alone.** It answers only on the same computer, to
+  programs of the same user, and with a key that `mulo open` gives to the
+  browser. Names chosen by others are shown as text, never as HTML.
 
 What this does not solve: a container with a GPU is not an absolute barrier,
 and whoever lends a machine can read the scripts and data they receive. That is
@@ -199,5 +204,6 @@ these are the first things to look at:
 ## Not in this version
 
 The Internet, unknown nodes (they need stronger isolation, such as gVisor),
-credit shared between more than two nodes, a graphical interface, Windows and
-macOS, images brought by jobs, and networks split across machines.
+credit shared between more than two nodes, Windows and macOS, images brought by
+jobs, networks split across machines, jobs that go on after their node has
+stopped, and using the page from another device.

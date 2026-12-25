@@ -11,7 +11,7 @@ that goes with it. All traffic is encrypted.
    answer to ours, and let it in.
 2. Whoever is called looks up the caller among the nodes it trusts. If it is
    there, the node opens a stream that says `welcome`. If not, it closes the
-   connection with error 1.
+   connection with error 1, and tells its owner that someone wants to share.
 
 The connection then stays open, and either node can start conversations on it.
 Each conversation has a stream of its own, so many go on at the same time.

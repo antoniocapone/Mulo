@@ -28,7 +28,8 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 **1. The command meets the node.** [main.rs](../src/main.rs) reads the command
 and passes it on, because the work is done by the node that is already running.
 They talk through a socket file, see [control.rs](../src/control.rs), and
-[commands.rs](../src/commands.rs) lists all that the node can be asked.
+[commands.rs](../src/commands.rs) lists all that the node can be asked. The page
+in the browser asks for the same things, as explained [below](#the-page).
 
 From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
 going even if you close the terminal. The job writes how it is going in a
@@ -157,6 +158,44 @@ our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection
 proves who is on the other side. `serve` then waits for the other node to start
 conversations, and hands each one to `worker.rs`.
 
+A node that we do not trust is turned away, but
+[asking.rs](../src/net/asking.rs) remembers it for a while. If it called, its
+owner trusts us already, so all that is missing is a decision of ours. The page
+asks for it.
+
+## The page
+
+`mulo open` shows the node in a browser. The page decides nothing by itself. It
+draws how the node is, and gives it the same commands as the terminal.
+
+**On the node's side**, [page/mod.rs](../src/page/mod.rs) answers the browser.
+[status.rs](../src/status.rs) describes the whole node in one go, and
+[chooser.rs](../src/page/chooser.rs) helps to find a manifest on the disk. The
+files of the page are in the folder [page](../page), and become part of the
+program when it is built.
+
+**On the browser's side** there are plain JavaScript modules, without libraries
+and with nothing to build. [app.js](../page/app.js) asks for the status once a
+second and passes it on to `lend.js`, `machines.js`, `send.js`, `jobs.js` and
+`credits.js`. Each of them builds its part of the page from the status, as if it
+were the first time. [draw.js](../page/draw.js) then changes only what differs
+from what is on the screen.
+
+**Only the owner may use it**, because it can do all that the owner can, and a
+browser also opens the pages of strangers. [access.rs](../src/page/access.rs)
+takes care of this:
+
+1. `mulo open` gives the browser an address that ends with a code. The code
+   works once, and for a minute.
+2. The page exchanges it for a key, which it remembers until its tab is closed.
+   Without the key, the node tells nothing and does nothing.
+3. The node only listens to this computer, and only to programs of its owner.
+
+**To be there without a terminal**, `mulo install` adds Mulo to the menu of
+programs and makes its node a service of systemd. This is in
+[install.rs](../src/install.rs). [desktop.rs](../src/desktop.rs) opens the
+browser, and the folder with the results.
+
 ## Stopping
 
 A job stops when it ends, when its owner cancels it, or when the node stops.
@@ -187,7 +226,8 @@ seconds of silence.
 
 ## What a node keeps on disk
 
-By default in `~/.local/share/mulo`, which only its owner can read:
+By default in `~/.local/share/mulo`, which only its owner can read. A node locks
+this folder while it runs, so there is never a second one.
 
 | Name | Content |
 |---|---|
@@ -207,3 +247,6 @@ By default in `~/.local/share/mulo`, which only its owner can read:
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, and what a unit is not allowed to do |
 | `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |
+
+The simulated tests also use the page as a browser would, but they do not look
+at it. After changing something in `page/`, run `mulo open` and look.

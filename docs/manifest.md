@@ -34,10 +34,12 @@ units = 4
 | `run` | The command that every unit runs | |
 | `libraries` | What the scripts import that is not in the image, as [explained below](#its-libraries) | nothing |
 | `seed` | A number that all units receive, for their random choices | `0` |
-| `[inputs]` | Files or folders to give to every unit. This one appears as `/in/data` | nothing |
+| `[inputs]` | Files or folders to give to every unit | nothing |
 
-**What a unit finds.** Its inputs in `/in`, and in the environment which piece
-of the work is its own: `MULO_UNIT` counts from 0 to `MULO_UNITS` - 1.
+**What a unit finds.** Its inputs in `/in`: the folder above appears as
+`/in/data`. A single file also keeps its name, so `network = "yolo26n.pt"`
+becomes `/in/network/yolo26n.pt`. The environment says which piece of the work
+is its own: `MULO_UNIT` counts from 0 to `MULO_UNITS` - 1.
 [work_unit.py](../examples/unet/code/work_unit.py) explains all variables. A
 unit has no network, so whatever it needs must be in the image, in its libraries
 or in its inputs.
@@ -157,9 +159,9 @@ A round lasts as long as its slowest unit, so ask for as many units as you have
 machines of similar speed. A machine that would only keep the others waiting,
 such as a laptop next to a GPU, gets nothing to do.
 
-To start from a state that you already have, give it as an input called `state`,
-for example with `state = "results/unet-train/state"` under `[inputs]`. The first
-round finds it in `/in/state`, as if another round had left it there.
+To start from a state that you already have, give it as an input called
+`state`, for example with `state = "results/unet-train/state"` under `[inputs]`.
+The first round finds it in `/in/state`, as if another round had left it there.
 
 ## Where it runs
 
@@ -216,7 +218,8 @@ Some limits are the same for every unit, whatever the manifest says:
   `/tmp`, which takes 1 GB.
 - **Memory** includes what is in `/tmp`, and what processes share among them,
   which is 1 GB at most. The workers of a PyTorch `DataLoader` share their
-  batches in this way.
+  batches in this way. If a unit says "unable to allocate shared memory" and
+  then stands still, give it fewer workers or smaller batches.
 - **Processes** can be 512, counting each of their threads as one.
 
 ## How to know that results are right

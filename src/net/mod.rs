@@ -22,9 +22,11 @@ use crate::ledger::TrustedNode;
 use crate::node::Node;
 use crate::payment::{Receipt, SignedReceipt};
 use crate::worker;
+use asking::Asking;
 use discovery::Neighbours;
 use protocol::Conversation;
 
+pub mod asking;
 pub mod discovery;
 pub mod protocol;
 
@@ -62,6 +64,7 @@ pub enum Problem {
 pub struct Network {
     endpoint: Endpoint,
     pub neighbours: Neighbours,
+    pub asking: Asking,
     /// Two nodes that call each other at the same time end up with two
     /// connections. That does no harm, because both are served.
     connections: Mutex<Vec<Connection>>,
@@ -106,6 +109,7 @@ impl Network {
         let network = Network {
             endpoint,
             neighbours: Neighbours::default(),
+            asking: Asking::default(),
             connections: Mutex::default(),
             problems: Mutex::default(),
             changes: watch::Sender::new(()),
@@ -196,7 +200,13 @@ impl Network {
         let other = connection.remote_id();
         if !node.ledger.trusted_nodes()?.iter().any(|trusted| trusted.id == other) {
             connection.close(NOT_TRUSTED, b"not trusted");
-            bail!("{} is not trusted", node.name_of(other));
+            if self.asking.add(other) {
+                info!(
+                    "{} asks to share its machine with yours: see \"mulo peers\"",
+                    fingerprint(other)
+                );
+            }
+            bail!("{} is not trusted", fingerprint(other));
         }
         let mut welcome = connection.open_uni().await?;
         welcome.write_all(b"welcome").await?;

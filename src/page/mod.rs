@@ -17,7 +17,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use tokio::sync::mpsc;
 
 use crate::commands;
 use crate::node::Node;
@@ -28,7 +27,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 13] = [
+const FILES: [(&str, &str, &str); 14] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -36,6 +35,7 @@ const FILES: [(&str, &str, &str); 13] = [
     ("/node.js", "text/javascript", include_str!("../../page/node.js")),
     ("/draw.js", "text/javascript", include_str!("../../page/draw.js")),
     ("/question.js", "text/javascript", include_str!("../../page/question.js")),
+    ("/memory.js", "text/javascript", include_str!("../../page/memory.js")),
     ("/lend.js", "text/javascript", include_str!("../../page/lend.js")),
     ("/machines.js", "text/javascript", include_str!("../../page/machines.js")),
     ("/send.js", "text/javascript", include_str!("../../page/send.js")),
@@ -121,20 +121,7 @@ async fn carry_out(
     Json(request): Json<serde_json::Value>,
 ) -> Result<Json<Vec<String>>, Refusal> {
     let request = serde_json::from_value(request).map_err(|error| refuse(error.into()))?;
-    let (listener, mut answer) = mpsc::channel(100);
-    let mut lines = Vec::new();
-    let work = async {
-        let result = commands::carry_out(&node, request, &listener).await;
-        drop(listener);
-        result
-    };
-    let listen = async {
-        while let Some(line) = answer.recv().await {
-            lines.push(line);
-        }
-    };
-    let (result, ()) = tokio::join!(work, listen);
-    result.map(|()| Json(lines)).map_err(refuse)
+    commands::answer(&node, request).await.map(Json).map_err(refuse)
 }
 
 fn refuse(error: anyhow::Error) -> Refusal {

@@ -3,7 +3,7 @@
 import { find, make, show } from "./draw.js";
 
 export function showCredits({ peers }) {
-  const trusted = peers.filter((peer) => peer.state.is !== "stranger");
+  const trusted = peers.filter((peer) => peer.is_trusted);
   const shares = trusted.map(({ name, share }) =>
     make("div", {}, make("b", {}, `${Math.round(100 * share)}%`), name));
   show(find("shares"), ...shares);

@@ -2,6 +2,7 @@
 // where a file is, so the node shows its folders.
 
 import { find, make, picture, show } from "./draw.js";
+import { recall, remember } from "./memory.js";
 import { ask } from "./node.js";
 
 const dialog = find("chooser");
@@ -17,7 +18,7 @@ find("place").onsubmit = (event) => {
 export function pickManifest() {
   dialog.returnValue = "";
   dialog.showModal();
-  lookInto(localStorage.getItem("folder") ?? "").catch(() => lookInto(""));
+  lookInto(recall("folder")).catch(() => lookInto());
   return new Promise((answer) => {
     dialog.onclose = () => answer(dialog.returnValue);
   });
@@ -26,7 +27,7 @@ export function pickManifest() {
 /** Shows what is in a folder, or in our owner's home if none is given. */
 async function lookInto(place) {
   const folder = await ask("/folder", place ? { path: place } : {});
-  localStorage.setItem("folder", folder.path);
+  remember("folder", folder.path);
   path.value = folder.path;
 
   const inside = (name) => `${folder.path === "/" ? "" : folder.path}/${name}`;

@@ -2,15 +2,16 @@
 
 import { pickManifest } from "./chooser.js";
 import { count, find, make, picture, show } from "./draw.js";
+import { recall, remember } from "./memory.js";
 import { ask, command } from "./node.js";
 
-const MOST_REMEMBERED = 5;
+const MOST_FAMILIAR = 5;
 const form = find("chosen");
 
 /** The job that our owner is looking at, as the node describes it. */
 let chosen;
 /** The path and the name of the manifests that were chosen before. */
-let remembered = JSON.parse(localStorage.getItem("manifests") ?? "[]");
+let familiar = recall("manifests", []);
 
 find("open").onclick = async () => {
   const path = await pickManifest();
@@ -26,7 +27,7 @@ form.onsubmit = async (event) => {
 };
 
 export function showSending(status) {
-  show(find("remembered"), ...remembered.map(tile));
+  show(find("familiar"), ...familiar.map(tile));
   form.hidden = !chosen;
   if (!chosen) return;
 
@@ -65,13 +66,13 @@ function describeLimits({ cpus, memory, gpu, timeout }) {
 
 async function choose(path) {
   // If there is something wrong with it, it is not worth remembering.
-  remembered = remembered.filter((manifest) => manifest.path !== path);
+  familiar = familiar.filter((manifest) => manifest.path !== path);
   try {
     chosen = { path, ...(await ask("/manifest", { path })) };
     form.elements.results.value = chosen.results;
-    remembered = [{ path, name: chosen.name }, ...remembered].slice(0, MOST_REMEMBERED);
+    familiar = [{ path, name: chosen.name }, ...familiar].slice(0, MOST_FAMILIAR);
   } finally {
-    localStorage.setItem("manifests", JSON.stringify(remembered));
+    remember("manifests", familiar);
     dispatchEvent(new Event("refresh"));
   }
 }

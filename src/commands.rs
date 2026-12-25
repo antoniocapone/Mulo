@@ -81,6 +81,19 @@ pub async fn carry_out(
     Ok(())
 }
 
+/// Does what was asked, and returns the whole answer.
+pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
+    let (listener, mut answer) = mpsc::channel(100);
+    let node = node.clone();
+    let work = tokio::spawn(async move { carry_out(&node, request, &listener).await });
+    let mut lines = Vec::new();
+    while let Some(line) = answer.recv().await {
+        lines.push(line);
+    }
+    work.await??;
+    Ok(lines)
+}
+
 async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
     let number = job.number;
     listener
@@ -145,6 +158,7 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
             PeerState::Unreachable(reason) => format!("trusted, but {reason}"),
             PeerState::Away => "trusted, but not around".into(),
             PeerState::Stranger => "not trusted".into(),
+            PeerState::Asking => "not trusted, but it trusts this node".into(),
         };
         let wrong_results = match peer.wrong {
             0 => String::new(),
@@ -153,16 +167,16 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
         lines.push(show(&peer.name, &peer.fingerprint, &(state + &wrong_results)));
     }
 
-    if peers.iter().any(|peer| peer.state == PeerState::Stranger) {
+    if peers.iter().any(|peer| !peer.is_trusted) {
         lines.push(
             "\nTo trust a node, check that \"mulo peers\" shows the same fingerprint on that \
              machine, and run \"mulo trust FINGERPRINT\"."
                 .into(),
         );
-    } else if !peers.iter().any(|peer| peer.state == PeerState::Connected) {
+    } else if peers.iter().all(|peer| peer.state.is_out_of_reach()) {
         lines.push(format!(
-            "\nNo other node is around. If one is running but does not appear, run this there, \
-             with the IP address of this machine:\n\
+            "\nNo other node can be reached. If one is running, run this there, with the IP \
+             address of this machine:\n\
              mulo trust {} --address IP:{}",
             node.id,
             node.network.port()
@@ -173,7 +187,8 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
 
 fn trust(node: &Node, other: &str, address: Option<SocketAddr>) -> Result<Vec<String>> {
     let neighbours = node.network.neighbours.list();
-    let id = net::find(other, neighbours.keys().copied())?;
+    let around = neighbours.keys().copied().chain(node.network.asking.list());
+    let id = net::find(other, around)?;
     ensure!(id != node.id, "this is the fingerprint of this node itself");
     let name = neighbours.get(&id).map_or_else(|| fingerprint(id), |other| other.name.clone());
     node.ledger.trust(&TrustedNode { id, name: name.clone(), address })?;
@@ -218,7 +233,7 @@ fn show_credits(node: &Node) -> Result<Vec<String>> {
         "", titles[0], titles[1], titles[2], titles[3]
     )];
     let peers = status::peers(node)?.into_iter();
-    for peer in peers.filter(|peer| peer.state != PeerState::Stranger) {
+    for peer in peers.filter(|peer| peer.is_trusted) {
         lines.push(format!(
             "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
             peer.name,

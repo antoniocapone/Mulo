@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use mulo::commands::{Request, carry_out};
+use mulo::commands::{Request, answer};
 use mulo::net::{Problem, fingerprint};
-use tokio::sync::mpsc;
+use mulo::status::{self, PeerState};
 
 use crate::simulation::{Job, Machine, introduce, wait_until};
 
@@ -101,11 +101,25 @@ async fn trust_must_be_mutual() {
     assert!(matches!(problem(), Some(Problem::NotTrusted)), "{:?}", problem());
     assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
 
-    let (listener, mut lines) = mpsc::channel(10);
-    carry_out(&laptop.node, Request::ShowPeers, &listener).await.unwrap();
-    let (_laptop, pc) = (lines.recv().await, lines.recv().await.unwrap());
+    let lines = answer(&laptop.node, Request::ShowPeers).await.unwrap();
     let advice = format!("run \"mulo trust {}\" there", fingerprint(laptop.node.id));
-    assert!(pc.contains(&advice), "{pc}");
+    assert!(lines[1].contains(&advice), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_node_that_trusts_another_only_has_to_wait_for_its_answer() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    laptop.trust(&pc);
+    wait_until("the laptop to ask", || !pc.node.network.asking.list().is_empty()).await;
+    let peers = status::peers(&pc.node).unwrap();
+    assert_eq!((peers.len(), &peers[0].state), (1, &PeerState::Asking));
+
+    // The pc has never heard where the laptop is, and does not need to.
+    let decision = Request::Trust { node: peers[0].fingerprint.clone(), address: None };
+    answer(&pc.node, decision).await.unwrap();
+    wait_until("the nodes to be connected", || pc.is_connected_to(&laptop)).await;
+    assert_eq!(status::peers(&pc.node).unwrap()[0].state, PeerState::Connected);
 }
 
 #[tokio::test]

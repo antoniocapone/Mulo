@@ -99,10 +99,10 @@ nav svg { flex: none; width: 24px; height: 24px; }
 .slide { display: grid; grid-template-columns: 1fr auto; margin-bottom: 14px; }
 .slide input { grid-column: 1 / -1; }
 #gpu-text { flex: 1; text-align: right; font-size: 14px; }
-.stranger { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 22px; background: var(--bright); color: var(--on-bright); }
+.request { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 22px; background: var(--bright); color: var(--on-bright); }
 
 /* Send */
-.tiles, #remembered { display: flex; flex-wrap: wrap; gap: 10px; }
+.tiles, #familiar { display: flex; flex-wrap: wrap; gap: 10px; }
 .tiles button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; width: 112px; height: 84px; padding: 0 6px; border-radius: 16px; background: var(--card); color: var(--ink); white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
 .tiles #open { background: none; border: 2px dashed var(--line); }
 .tiles button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
@@ -111,12 +111,13 @@ nav svg { flex: none; width: 24px; height: 24px; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 18px; margin: 12px 0 16px; }
 dt { color: var(--soft); }
 dd { margin: 0; overflow-wrap: anywhere; }
-.machine { display: flex; align-items: center; gap: 16px; }
+.machine { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .machine > svg { flex: none; width: 34px; height: 34px; color: var(--primary); }
 .machine.away > svg, .machine.unreachable > svg { color: var(--line); }
-.machine > div { flex: 1; }
+.machine > div { flex: 1; min-width: min-content; overflow-wrap: anywhere; }
 .machine > button { flex: none; }
 .machine p { font-size: 14px; color: var(--soft); }
+.machine .code { white-space: nowrap; }
 
 /* Jobs */
 .units { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 5px; margin: 12px 0; }

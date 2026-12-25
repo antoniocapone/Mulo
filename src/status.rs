@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::job::Work;
 use crate::jobs::Job;
+use crate::ledger::TrustedNode;
 use crate::machine::Device;
 use crate::merit;
 use crate::net::{NodeId, Problem, fingerprint};
@@ -62,6 +63,7 @@ pub struct Guest {
 pub struct Peer {
     pub name: String,
     pub fingerprint: String,
+    pub is_trusted: bool,
     pub state: PeerState,
     /// How many of its results were wrong.
     pub wrong: u32,
@@ -86,6 +88,14 @@ pub enum PeerState {
     Away,
     /// It is around, but we do not trust it.
     Stranger,
+    /// It trusts us, and waits for us to trust it too.
+    Asking,
+}
+
+impl PeerState {
+    pub fn is_out_of_reach(&self) -> bool {
+        matches!(self, PeerState::Away | PeerState::Unreachable(_))
+    }
 }
 
 /// One of our own jobs.
@@ -163,15 +173,20 @@ fn guests(node: &Node) -> Vec<Guest> {
 /// The nodes that we trust, and then the others around us.
 pub fn peers(node: &Node) -> Result<Vec<Peer>> {
     let trusted = node.ledger.trusted_nodes()?;
+    let strangers = strangers(node, &trusted);
+    let mut peers = trusted_peers(node, trusted)?;
+    peers.extend(strangers);
+    Ok(peers)
+}
+
+fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
     let histories = trusted.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
     let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
     let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
-
     let connected = node.network.connected();
-    let mut neighbours = node.network.neighbours.list();
-    let mut peers = Vec::new();
-    for other in trusted {
-        let may_be_reached = neighbours.remove(&other.id).is_some() || other.address.is_some();
+    let neighbours = node.network.neighbours.list();
+    let describe = |other: TrustedNode| {
+        let may_be_reached = neighbours.contains_key(&other.id) || other.address.is_some();
         let state = match node.network.problem_with(other.id) {
             _ if connected.contains(&other.id) => PeerState::Connected,
             Some(Problem::NotTrusted) if may_be_reached => PeerState::Waiting,
@@ -179,28 +194,41 @@ pub fn peers(node: &Node) -> Result<Vec<Peer>> {
             _ => PeerState::Away,
         };
         let history = histories[&other.id];
-        peers.push(Peer {
-            fingerprint: fingerprint(other.id),
+        Ok(Peer {
             name: other.name,
+            fingerprint: fingerprint(other.id),
+            is_trusted: true,
             state,
             wrong: history.wrong,
             received: history.received,
             given: history.given,
             signed: node.ledger.signed_for_by(other.id)?,
             share: shares[&other.id],
-        });
-    }
-    peers.extend(neighbours.into_iter().map(|(id, neighbour)| Peer {
-        name: neighbour.name,
+        })
+    };
+    trusted.into_iter().map(describe).collect()
+}
+
+fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
+    let asking = node.network.asking.list();
+    // Whoever asks without announcing itself has no name.
+    let mut names: BTreeMap<_, _> = asking.iter().map(|id| (*id, fingerprint(*id))).collect();
+    let neighbours = node.network.neighbours.list().into_iter();
+    names.extend(neighbours.map(|(id, neighbour)| (id, neighbour.name)));
+    names.retain(|id, _| trusted.iter().all(|other| other.id != *id));
+
+    let describe = |(id, name)| Peer {
+        name,
         fingerprint: fingerprint(id),
-        state: PeerState::Stranger,
+        is_trusted: false,
+        state: if asking.contains(&id) { PeerState::Asking } else { PeerState::Stranger },
         wrong: 0,
         received: 0.0,
         given: 0.0,
         signed: 0.0,
         share: 0.0,
-    }));
-    Ok(peers)
+    };
+    names.into_iter().map(describe).collect()
 }
 
 fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {

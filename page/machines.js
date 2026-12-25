@@ -1,12 +1,20 @@
 // The other machines: which ones are around, and which ones our owner trusts.
 
 import { button, count, find, make, picture, show } from "./draw.js";
+import { recall, remember } from "./memory.js";
 import { command } from "./node.js";
 import { askOwner } from "./question.js";
 
+/** The fingerprints of machines whose requests our owner does not want to see. */
+let refused = recall("refused", []);
+
 export function showMachines(status) {
   const { peers } = status;
-  show(find("strangers"), ...peers.filter(isStranger).map(invitation));
+  const requests = peers.filter(({ state, fingerprint }) =>
+    state.is === "asking" && !refused.includes(fingerprint));
+  show(find("requests"), ...requests.map(request));
+  find("alone").hidden = requests.length > 0 || peers.some((peer) => peer.is_trusted);
+
   const nobody = make("p", { class: "card soft" },
     "There is no other machine yet. Start Mulo on another one.");
   const rows = peers.map((peer) => rowOf(peer, status));
@@ -16,32 +24,34 @@ export function showMachines(status) {
   find("own-port").textContent = status.port;
 }
 
-function isStranger(peer) {
-  return peer.state.is === "stranger";
-}
-
-function invitation(peer) {
-  return make("div", { class: "card stranger" },
-    make("span", {}, make("b", {}, peer.name), " is nearby. Do you want to share your machines?"),
-    button("Trust", () => trust(peer), "filled"));
+function request(peer) {
+  return make("div", { class: "card request" },
+    make("span", {}, make("b", {}, peer.name), " would like to share machines with you"),
+    make("span", {},
+      button("Refuse", () => refuse(peer), "text"),
+      button("Answer", () => trust(peer), "filled")));
 }
 
 function rowOf(peer, us) {
   return make("div", { class: `card machine ${peer.state.is}` },
     picture("machine"),
-    make("div", {}, make("b", {}, peer.name), make("p", {}, describe(peer, us))),
-    isStranger(peer)
-      ? button("Trust", () => trust(peer))
-      : button("Stop trusting", () => stopTrusting(peer), "text"));
+    make("div", {},
+      make("b", {}, peer.name),
+      make("p", {}, describe(peer)),
+      peer.state.is === "waiting" && make("p", { class: "code" }, us.fingerprint)),
+    peer.is_trusted
+      ? button("Stop trusting", () => stopTrusting(peer), "text")
+      : button("Trust", () => trust(peer)));
 }
 
-function describe({ state, wrong }, us) {
+function describe({ state, wrong }) {
   const text = {
     connected: "Ready",
-    waiting: `Now trust ${us.name} on that machine too. Its code is ${us.fingerprint}`,
+    waiting: "Now answer the request on that machine. It must show this code:",
     unreachable: `Cannot be reached: ${state.why}`,
     away: "Not around",
     stranger: "Not trusted yet",
+    asking: "Would like to share machines with you",
   }[state.is];
   return wrong ? `${text} · ${count(wrong, "wrong result")} so far` : text;
 }
@@ -54,7 +64,16 @@ async function trust({ name, fingerprint }) {
     code: fingerprint,
     yes: "It is the same",
   });
-  if (agrees) await command({ Trust: { node: fingerprint } });
+  if (!agrees) return;
+  await command({ Trust: { node: fingerprint } });
+  refused = refused.filter((other) => other !== fingerprint);
+  remember("refused", refused);
+}
+
+function refuse({ fingerprint }) {
+  refused = [...refused, fingerprint];
+  remember("refused", refused);
+  dispatchEvent(new Event("refresh"));
 }
 
 async function stopTrusting({ name, fingerprint }) {
@@ -63,7 +82,10 @@ async function stopTrusting({ name, fingerprint }) {
     text: "You will no longer run jobs on each other. What it did for you is remembered.",
     yes: "Stop trusting",
   });
-  if (agrees) await command({ Distrust: { node: fingerprint } });
+  if (!agrees) return;
+  // The other machine still trusts us, so it would ask at once.
+  refuse({ fingerprint });
+  await command({ Distrust: { node: fingerprint } });
 }
 
 find("missing").onsubmit = async (event) => {

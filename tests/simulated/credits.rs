@@ -3,15 +3,16 @@
 use std::time::Duration;
 
 use mulo::job::WorkUnit;
-use mulo::net::protocol::Conversation;
+use mulo::net::protocol::{Conversation, Message};
 use mulo::payment::Receipt;
 use mulo::requester::{self, Answer};
+use mulo::runner::Outcome;
 use mulo::runner::fake::Behaviour;
 use mulo::settings::Changes;
 use mulo::worker;
 
 use crate::cheaters::TRAINING;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, your_turn};
 
 /// Work for everybody: any machine can run its units.
 const SMALL: Job = Job {
@@ -192,4 +193,28 @@ async fn a_receipt_is_kept_only_if_it_is_genuine_and_about_the_unit() {
         let after = pc.node.ledger.signed_for_by(key.public()).unwrap();
         assert_eq!(after - before, expected);
     }
+}
+
+#[tokio::test]
+async fn nobody_is_paid_for_more_time_than_we_have_waited() {
+    let laptop = Machine::named("laptop").start().await;
+    let (unit, store) = (unit_with(&[]), &laptop.node.store);
+    let (ours, mut theirs) = Conversation::within_this_node();
+    let boasting = async {
+        assert!(matches!(theirs.hear().await.unwrap(), Message::AskForTurn(_)));
+        theirs.say(&your_turn(1.0)).await.unwrap();
+        assert!(matches!(theirs.hear().await.unwrap(), Message::Run(_)));
+        theirs.fetch_missing(&[], store).await.unwrap();
+        theirs.say(&Message::Started).await.unwrap();
+        let outcome = Outcome::Finished { results: Vec::new(), seconds: 1000.0 };
+        theirs.say(&Message::Ended(outcome)).await.unwrap();
+        theirs.hand_over(&[], store).await.unwrap();
+    };
+    let using = async {
+        let turn = requester::ask_for_turn(laptop.node.id, ours, &unit.needs).await;
+        let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused") };
+        turn.run(&unit, store, |_| {}).await.unwrap()
+    };
+    let ((), delivery) = tokio::join!(boasting, using);
+    assert!(delivery.work < 100.0, "{} seconds", delivery.work);
 }

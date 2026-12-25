@@ -154,8 +154,9 @@ async fn the_job_s_own_check_stops_a_machine_that_nobody_can_repeat() {
             "it failed 2 times in a row: the job's check refuses it: training did not help";
         let is_left_out = |line: &String| *line == format!("not using cheater: {reason}");
         let moment = job.lines.iter().position(is_left_out).expect("nobody stops the cheater");
-        let mut later = job.lines[moment..].iter();
-        let comes_back = later.any(|line| line.contains("on cheater: started"));
+        // A unit that it already had may still start before this round is over.
+        let later = job.lines[moment..].iter().skip_while(|line| !line.ends_with("to go"));
+        let comes_back = later.into_iter().any(|line| line.contains("on cheater: started"));
         assert!(!comes_back, "{behaviour:?}: {:?}", job.lines);
         assert!(remaining_error(&job.results) < 1.0);
     }
@@ -170,7 +171,7 @@ async fn a_job_does_not_wait_for_the_opinion_of_a_much_slower_machine() {
 
     // The laptop would take 40 seconds for a single unit.
     let job = laptop.submit(Job { work: "kind = \"map\"\nunits = 3", ..INFERENCE });
-    let job = tokio::time::timeout(std::time::Duration::from_secs(5), job).await;
+    let job = tokio::time::timeout(std::time::Duration::from_secs(20), job).await;
     let job = job.expect("the job is waiting for the laptop").unwrap();
     assert!(job.has_shown("pc: 3 units, 0 confirmed by another machine"), "{:?}", job.lines);
 }

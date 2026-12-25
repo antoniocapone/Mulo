@@ -18,14 +18,14 @@ const JOB: Job = Job {
 };
 
 /// What a browser would do.
-struct Browser<'a> {
+pub struct Browser<'a> {
     node: &'a SimulatedNode,
     key: String,
 }
 
 impl<'a> Browser<'a> {
     /// Opens the page with the address that `mulo open` would give.
-    async fn open(node: &'a SimulatedNode) -> Browser<'a> {
+    pub async fn open(node: &'a SimulatedNode) -> Browser<'a> {
         node.serve_the_page().await;
         let mut browser = Browser { node, key: String::new() };
         let address = node.node.page_address();
@@ -56,7 +56,7 @@ impl<'a> Browser<'a> {
         serde_json::from_str(&self.send("GET", path, "").await.unwrap()).unwrap()
     }
 
-    async fn status(&self) -> Value {
+    pub async fn status(&self) -> Value {
         self.ask("/status").await
     }
 

@@ -1,19 +1,18 @@
 //! Owners who take their machine back while others are using it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iroh::endpoint::Connection;
 use mulo::availability::Availability;
 use mulo::commands::Request;
 use mulo::job::UnitFile;
-use mulo::machine::Device;
 use mulo::net::protocol::{Conversation, Message};
-use mulo::runner::MachineInfo;
 use mulo::settings::Changes;
 use mulo::worker;
 
 use crate::names::{connect_to, say};
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until, your_turn};
 
 /// A unit takes two seconds, and a machine runs two of them at a time.
 const LONG_UNITS: Job = Job {
@@ -145,10 +144,9 @@ async fn a_unit_stops_even_if_its_files_are_still_arriving() {
 async fn take_back_every_unit(connection: Connection) -> u32 {
     let mut stopped = 0;
     while let Ok((to, from)) = connection.accept_bi().await {
-        let mut conversation = Conversation::new(from, to);
-        let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed: 100_000.0 };
+        let mut conversation = Conversation::new(from, to, Arc::default());
         let Ok(Message::AskForTurn(_)) = conversation.hear().await else { continue };
-        conversation.say(&Message::YourTurn(machine)).await.unwrap();
+        conversation.say(&your_turn(100_000.0)).await.unwrap();
         if let Ok(Message::Run(_)) = conversation.hear().await {
             stopped += 1;
             conversation.say(&Message::TakenBack).await.unwrap();

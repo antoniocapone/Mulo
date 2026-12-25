@@ -110,7 +110,7 @@ async fn a_unit_gets_its_files_by_itself_if_another_takes_too_long() {
     let _slow = send_unit_with(&large_file(), &laptop).await;
     let mut second = send_unit_with(&file, &laptop).await;
     second.hand_over(std::slice::from_ref(&file), &store).await.unwrap();
-    assert!(matches!(second.hear().await.unwrap(), Message::Output(_)), "the unit has started");
+    assert!(matches!(second.hear().await.unwrap(), Message::Started));
 }
 
 #[tokio::test(start_paused = true)]

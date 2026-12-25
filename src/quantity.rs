@@ -48,6 +48,16 @@ impl Size {
     pub const fn gigabytes(count: u64) -> Size {
         Size(count << 30)
     }
+
+    /// Says it as people do when they need not be exact, such as `330 MB` or
+    /// `1.4 GB`: three digits at most.
+    pub fn in_words(self) -> String {
+        let in_units = SIZE_UNITS.map(|(name, unit)| (self.0 as f64 / unit as f64, name));
+        let is_short = |(number, _): &(f64, &str)| *number < 999.5;
+        let (number, name) = in_units.into_iter().rev().find(is_short).unwrap_or(in_units[0]);
+        let number = if number < 9.95 { (number * 10.0).round() / 10.0 } else { number.round() };
+        format!("{number} {name}")
+    }
 }
 
 impl TimeSpan {
@@ -235,6 +245,25 @@ mod tests {
         }
         for hours in ["always", "never", "22-8"] {
             assert_eq!(hours.parse::<Hours>().unwrap().to_string(), hours);
+        }
+    }
+
+    #[test]
+    fn a_size_is_said_as_people_do() {
+        let sizes = [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1000, "1 KB"),
+            (512 << 10, "512 KB"),
+            ((1 << 20) - 1, "1 MB"),
+            (1450 << 10, "1.4 MB"),
+            (99 << 20, "99 MB"),
+            (330 << 20, "330 MB"),
+            (1450 << 20, "1.4 GB"),
+            (5000 << 40, "5000 TB"),
+        ];
+        for (bytes, expected) in sizes {
+            assert_eq!(Size(bytes).in_words(), expected);
         }
     }
 

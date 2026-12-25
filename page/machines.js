@@ -44,7 +44,7 @@ function rowOf(peer, us) {
       : button("Trust", () => trust(peer)));
 }
 
-function describe({ state, wrong }) {
+function describe({ state, sending, receiving, wrong }) {
   const text = {
     connected: state.until ? `Ready until ${state.until}` : "Ready",
     resting: "Not lent at the moment",
@@ -55,7 +55,12 @@ function describe({ state, wrong }) {
     stranger: "Not trusted yet",
     asking: "Would like to share machines with you",
   }[state.is];
-  return wrong ? `${text} · ${count(wrong, "wrong result")} so far` : text;
+  const others = [
+    sending && `${sending} to it`,
+    receiving && `${receiving} from it`,
+    wrong && `${count(wrong, "wrong result")} so far`,
+  ];
+  return [text, ...others.filter(Boolean)].join(" · ");
 }
 
 async function trust({ name, fingerprint }) {

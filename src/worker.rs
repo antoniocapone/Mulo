@@ -97,6 +97,7 @@ async fn use_turn(
     let Some((unit, _files)) = receive_unit(node, needs, conversation).await? else {
         return Ok(None);
     };
+    conversation.say(&Message::Started).await?;
     info!("running {} for {}", name_of(&unit), node.name_of(requester));
     turn.is_for(name_of(&unit));
     let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {

@@ -27,11 +27,13 @@ use crate::payment::{Receipt, SignedReceipt};
 use crate::worker;
 use discovery::Neighbours;
 use protocol::Conversation;
+use speed::Traffic;
 
 pub mod discovery;
 mod introductions;
 pub mod names;
 pub mod protocol;
+pub mod speed;
 
 /// The public key of a node. Nobody can pretend to be this node without the
 /// secret key that goes with it.
@@ -85,6 +87,8 @@ pub struct Network {
     problems: Mutex<BTreeMap<NodeId, Problem>>,
     /// Until when the other nodes are lent, as each of them said last.
     availabilities: Mutex<BTreeMap<NodeId, Availability>>,
+    /// How fast files travel between us and each of the other nodes.
+    traffic: Mutex<BTreeMap<NodeId, Arc<Traffic>>>,
     /// Changes whenever a node arrives, leaves, or is lent in another way.
     changes: watch::Sender<()>,
     trust_changed: Notify,
@@ -133,6 +137,7 @@ impl Network {
             connections: Mutex::default(),
             problems: Mutex::default(),
             availabilities: Mutex::default(),
+            traffic: Mutex::default(),
             changes: watch::Sender::new(()),
             trust_changed: Notify::new(),
         };
@@ -174,6 +179,11 @@ impl Network {
         self.changes.send_replace(());
     }
 
+    /// Measures the files that travel between us and another node.
+    pub fn traffic_with(&self, node: NodeId) -> Arc<Traffic> {
+        self.traffic.lock().unwrap().entry(node).or_default().clone()
+    }
+
     /// Reports when nodes arrive, leave, or are lent in another way.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
@@ -195,7 +205,7 @@ impl Network {
             newest.cloned().context("it is gone")?
         };
         let (to, from) = connection.open_bi().await?;
-        Ok(Conversation::new(from, to))
+        Ok(Conversation::new(from, to, self.traffic_with(node)))
     }
 
     /// Says goodbye to everyone, so that they do not have to wait to notice.
@@ -364,7 +374,7 @@ async fn run_units(node: &Arc<Node>, connection: &Connection) {
     while let Ok((to, from)) = connection.accept_bi().await {
         let node = node.clone();
         tokio::spawn(async move {
-            let conversation = Conversation::new(from, to);
+            let conversation = Conversation::new(from, to, node.network.traffic_with(other));
             if let Err(error) = worker::serve(&node, other, conversation).await {
                 info!("could not run a unit for {}: {error:#}", node.name_of(other));
             }

@@ -1,6 +1,7 @@
 //! Owners who say in advance when they take their machine back, and those who
 //! hear it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::TimeDelta;
@@ -123,10 +124,10 @@ async fn a_machine_that_is_lent_again_is_used_at_once() {
 }
 
 /// Waits until a machine asks us for a turn.
-async fn wait_to_be_asked(connection: &Connection) -> Conversation {
+pub async fn wait_to_be_asked(connection: &Connection) -> Conversation {
     let listen = async {
         let (to, from) = connection.accept_bi().await.unwrap();
-        let mut conversation = Conversation::new(from, to);
+        let mut conversation = Conversation::new(from, to, Arc::default());
         assert!(matches!(conversation.hear().await.unwrap(), Message::AskForTurn(_)));
         conversation
     };
@@ -140,12 +141,12 @@ async fn a_refusal_that_arrives_after_better_news_does_not_count() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     let heard = || laptop.node.network.availability_of(us.id());
-    say(&connection, br#"{"name": "pc", "lent_for": "0s"}"#).await;
+    say(&connection, br#"{"name": "friend", "lent_for": "0s"}"#).await;
     wait_until("the notice", || heard() == Availability::NotNow).await;
 
-    let _job = laptop.start_job_on(&["pc"], JOB).await;
+    let _job = laptop.start_job_on(&["friend"], JOB).await;
     let mut question = wait_to_be_asked(&connection).await;
-    say(&connection, br#"{"name": "pc", "lent_for": null}"#).await;
+    say(&connection, br#"{"name": "friend", "lent_for": null}"#).await;
     wait_until("the better news", || heard() == Availability::Always).await;
     question.say(&Message::Refuse { reason: "not now".into() }).await.unwrap();
     wait_to_be_asked(&connection).await;

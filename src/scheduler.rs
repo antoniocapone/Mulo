@@ -19,7 +19,7 @@ use crate::net::NodeId;
 use crate::node::Node;
 use crate::payment::{Price, Receipt};
 use crate::quantity::count;
-use crate::requester::{Delivery, Failure, GrantedTurn};
+use crate::requester::{Delivery, Failure, GrantedTurn, News};
 use crate::round::Round;
 use crate::runner::MachineInfo;
 use crate::saving::ResultsFolder;
@@ -219,15 +219,25 @@ impl Scheduler {
         worker != self.node.id && self.repeating_helps && rand::random::<f64>() < chance
     }
 
-    fn start(&mut self, unit: WorkUnit, turn: GrantedTurn, what: &str, current: &mut CurrentRound) {
+    /// Gives a unit to a worker. `what` is the news once the unit has started.
+    fn start(
+        &mut self,
+        unit: WorkUnit,
+        turn: GrantedTurn,
+        what: &'static str,
+        current: &mut CurrentRound,
+    ) {
         self.has_explained = false;
         let label = format!("{} on {}", self.describe(&unit), self.node.name_of(turn.worker));
-        self.tell(format!("{label}: {what} ({})", turn.machine.device.name()));
-
-        let progress = self.job.progress.clone();
-        let show = move |line| progress.tell(format!("{label}: {line}"));
+        let (progress, device) = (self.job.progress.clone(), turn.machine.device.name());
+        let tell = move |news| {
+            progress.tell(match news {
+                News::Started => format!("{label}: {what} ({device})"),
+                News::Line(line) => format!("{label}: {line}"),
+            });
+        };
         let check = self.job.manifest.verify.check.clone();
-        current.runs.spawn(run_and_check(self.node.clone(), turn, unit, check, show));
+        current.runs.spawn(run_and_check(self.node.clone(), turn, unit, check, tell));
     }
 
     async fn handle_end(&mut self, end: EndOfRun, current: &mut CurrentRound) -> Result<()> {
@@ -434,10 +444,10 @@ async fn run_and_check(
     mut turn: GrantedTurn,
     unit: WorkUnit,
     check: Option<Vec<String>>,
-    show: impl Fn(String),
+    tell: impl Fn(News),
 ) -> Result<EndOfRun> {
     let check = check.filter(|_| turn.worker != node.id);
-    let mut result = turn.run(&unit, &node.store, show).await;
+    let mut result = turn.run(&unit, &node.store, tell).await;
     if let Ok(delivery) = &result {
         if delivery.results.is_empty() {
             result = Err(Failure::Unit("it wrote nothing to /out".into()));

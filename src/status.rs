@@ -15,6 +15,7 @@ use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
 use crate::machine::Device;
 use crate::merit;
+use crate::net::speed::Meter;
 use crate::net::{NodeId, Problem, fingerprint};
 use crate::node::Node;
 use crate::progress::{End, UnitState};
@@ -82,6 +83,10 @@ pub struct Peer {
     pub fingerprint: String,
     pub is_trusted: bool,
     pub state: PeerState,
+    /// How fast files travel to it and from it, such as `11 MB/s`: now, or the
+    /// last time that they did.
+    pub sending: Option<String>,
+    pub receiving: Option<String>,
     /// How many of its results were wrong.
     pub wrong: u32,
     /// Credits for what it did for us, and for what we did for it.
@@ -247,11 +252,15 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
             _ => PeerState::Away,
         };
         let history = histories[&other.id];
+        let traffic = node.network.traffic_with(other.id);
+        let speed = |meter: &Meter| meter.speed().filter(|_| connected.contains(&other.id));
         Ok(Peer {
             name: other.name,
             fingerprint: fingerprint(other.id),
             is_trusted: true,
             state,
+            sending: speed(&traffic.sending),
+            receiving: speed(&traffic.receiving),
             wrong: history.wrong,
             received: history.received,
             given: history.given,
@@ -283,6 +292,8 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
         fingerprint: fingerprint(id),
         is_trusted: false,
         state: if asking.contains(&id) { PeerState::Asking } else { PeerState::Stranger },
+        sending: None,
+        receiving: None,
         wrong: 0,
         received: 0.0,
         given: 0.0,

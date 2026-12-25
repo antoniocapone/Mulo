@@ -3,15 +3,19 @@
 //! `docs/protocol.md` shows a whole conversation. A message is JSON preceded by
 //! its length. Files follow the message that asks for them, as they are.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
+use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
+use tokio_util::io::InspectReader;
 
+use super::speed::Traffic;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
 use crate::payment::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome, printable};
@@ -39,6 +43,8 @@ pub enum Message {
     Run(Box<WorkUnit>),
     /// Whoever was just told about some files: I do not have these.
     SendFiles(Vec<FileHash>),
+    /// Worker: I have all the files, so the unit starts now.
+    Started,
     /// Worker: the unit printed this line.
     Output(String),
     /// Worker: the unit ended, and this is how.
@@ -59,6 +65,8 @@ pub struct TakenBack;
 pub struct Conversation {
     from: Box<dyn AsyncRead + Send + Unpin>,
     to: Box<dyn AsyncWrite + Send + Unpin>,
+    /// Measures the files that travel between the two sides.
+    pub traffic: Arc<Traffic>,
     /// Whether a message was left halfway. The other side would take whatever
     /// follows for the rest of it.
     is_interrupted: bool,
@@ -68,8 +76,10 @@ impl Conversation {
     pub fn new(
         from: impl AsyncRead + Send + Unpin + 'static,
         to: impl AsyncWrite + Send + Unpin + 'static,
+        traffic: Arc<Traffic>,
     ) -> Conversation {
-        Conversation { from: Box::new(from), to: Box::new(to), is_interrupted: false }
+        let (from, to) = (Box::new(from), Box::new(to));
+        Conversation { from, to, traffic, is_interrupted: false }
     }
 
     /// Both sides of a conversation that never leaves this computer.
@@ -77,7 +87,8 @@ impl Conversation {
         let (one, other) = tokio::io::duplex(64 * 1024);
         let (from, to) = tokio::io::split(one);
         let (other_from, other_to) = tokio::io::split(other);
-        (Conversation::new(from, to), Conversation::new(other_from, other_to))
+        let ours = Conversation::new(from, to, Arc::default());
+        (ours, Conversation::new(other_from, other_to, Arc::default()))
     }
 
     pub async fn say(&mut self, message: &Message) -> Result<()> {
@@ -126,13 +137,17 @@ impl Conversation {
             files.iter().filter(|file| !store.has(file) && seen.insert(file.hash)).collect();
         let hashes = missing.iter().map(|file| file.hash).collect();
         self.say(&Message::SendFiles(hashes)).await?;
-        let time = time_to_send(total_size(missing.iter().copied()));
+        let size = total_size(missing.iter().copied());
         let receive = async {
+            let mut transfer = self.traffic.receiving.start(size);
+            let count = |bytes: &[u8]| transfer.count(bytes.len());
+            let mut from = InspectReader::new(&mut self.from, count);
             for file in missing {
-                store.receive(&mut self.from, file.hash, file.size).await?;
+                store.receive(&mut from, file.hash, file.size).await?;
             }
             Ok(())
         };
+        let time = time_to_send(size);
         timeout(time, receive).await.context("the other node sends its files too slowly")?
     }
 
@@ -143,15 +158,17 @@ impl Conversation {
             Message::SendFiles(missing) => missing,
             other => return Err(instead_of_an_answer(other)),
         };
-        let offered: HashSet<FileHash> = files.iter().map(|file| file.hash).collect();
+        let offered: HashMap<FileHash, &UnitFile> =
+            files.iter().map(|file| (file.hash, file)).collect();
+        let missing: Option<Vec<&UnitFile>> =
+            missing.iter().map(|hash| offered.get(hash).copied()).collect();
+        let missing = missing.context("the other node asked for a file of something else")?;
         let send = async {
-            for hash in missing {
-                ensure!(
-                    offered.contains(&hash),
-                    "the other node asked for a file of something else"
-                );
-                let mut file = tokio::fs::File::open(store.path(hash)).await?;
-                tokio::io::copy(&mut file, &mut self.to).await?;
+            let mut transfer = self.traffic.sending.start(total_size(missing.iter().copied()));
+            for file in missing {
+                let file = File::open(store.path(file.hash)).await?;
+                let count = |bytes: &[u8]| transfer.count(bytes.len());
+                tokio::io::copy(&mut InspectReader::new(file, count), &mut self.to).await?;
             }
             Ok(self.to.flush().await?)
         };
@@ -240,6 +257,7 @@ mod tests {
             json!({"YourTurn": {"device": "cuda", "kind": "a fast one", "speed": 950.5}}),
             json!({"Run": unit}),
             json!({"SendFiles": [hash]}),
+            json!("Started"),
             json!({"Output": "loss 0.5"}),
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),

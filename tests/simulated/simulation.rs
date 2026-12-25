@@ -13,8 +13,8 @@ use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
 use mulo::jobs::{self, Jobs};
 use mulo::ledger::{History, Ledger, TrustedNode};
-use mulo::machine;
-use mulo::net::protocol::Conversation;
+use mulo::machine::{self, Device};
+use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::{self, Node};
 use mulo::page::{
@@ -25,6 +25,7 @@ use mulo::progress::End;
 use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::requester::{self, Answer};
+use mulo::runner::MachineInfo;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::settings::Settings;
 use mulo::store::Store;
@@ -398,6 +399,11 @@ pub async fn wait_until_seen<Look: Future<Output = bool>>(what: &str, look: impl
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("waited too long for {what}");
+}
+
+/// What a machine as fast as this says when it is ready for a unit.
+pub fn your_turn(speed: f64) -> Message {
+    Message::YourTurn(MachineInfo { device: Device::Cpu, kind: "pc".into(), speed })
 }
 
 /// A unit to send by hand, without a job.

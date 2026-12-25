@@ -248,11 +248,12 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
             PeerState::Stranger => "not trusted".into(),
             PeerState::Asking => "not trusted, but it trusts this node".into(),
         };
-        let wrong_results = match peer.wrong {
-            0 => String::new(),
-            count => format!(", wrong results so far: {count}"),
-        };
-        lines.push(show(&peer.name, &peer.fingerprint, &(state + &wrong_results)));
+        let sending = peer.sending.as_ref().map(|speed| format!("{speed} to it"));
+        let receiving = peer.receiving.as_ref().map(|speed| format!("{speed} from it"));
+        let wrong = (peer.wrong > 0).then(|| format!("wrong results so far: {}", peer.wrong));
+        let all = [Some(state), sending, receiving, wrong].into_iter().flatten();
+        let all: Vec<String> = all.collect();
+        lines.push(show(&peer.name, &peer.fingerprint, &all.join(", ")));
     }
 
     if peers.iter().any(|peer| !peer.is_trusted) {

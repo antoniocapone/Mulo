@@ -137,11 +137,18 @@ With one unit per round this is an ordinary training that saves a checkpoint
 after every round. One machine at a time works on it.
 
 With more units, several machines train together and learn from more data in the
-same time. Each unit must pick different data, for example with a random
-generator that depends on `MULO_UNIT`. A round lasts as long as its slowest
-unit, so ask for as many units as you have machines of similar speed. A machine
-that would only keep the others waiting, such as a laptop next to a GPU, gets
-nothing to do.
+same time. Your script has to take care of two things, as
+[train.py](../examples/unet/code/train.py) does:
+
+- **All units begin with the same network.** In the first round there is no
+  state yet, so set the random seed to `MULO_SEED` before you make the network.
+  The average of networks that began differently is useless.
+- **Each unit picks different data**, for example with a random generator that
+  depends on `MULO_UNIT`.
+
+A round lasts as long as its slowest unit, so ask for as many units as you have
+machines of similar speed. A machine that would only keep the others waiting,
+such as a laptop next to a GPU, gets nothing to do.
 
 To start from a state that you already have, give it as an input called `state`,
 for example with `state = "results/unet-train/state"` under `[inputs]`. The first

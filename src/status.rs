@@ -1,0 +1,246 @@
+//! What there is to know about a node at one moment. The terminal and the page
+//! show the same things, each in its own way.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use anyhow::Result;
+use serde::Serialize;
+
+use crate::job::Work;
+use crate::jobs::Job;
+use crate::machine::Device;
+use crate::merit;
+use crate::net::{NodeId, Problem, fingerprint};
+use crate::node::Node;
+use crate::progress::{End, UnitState};
+use crate::quantity::{Hours, Size, TimeSpan};
+use crate::queue::UnitOfOthers;
+
+/// Everything that the page shows.
+#[derive(Serialize)]
+pub struct Status {
+    pub name: String,
+    pub fingerprint: String,
+    pub key: NodeId,
+    pub port: u16,
+    pub lending: Lending,
+    pub guests: Vec<Guest>,
+    pub peers: Vec<Peer>,
+    pub jobs: Vec<JobStatus>,
+}
+
+/// What this machine has, and how much of it others may use.
+#[derive(Serialize)]
+pub struct Lending {
+    pub hours: Hours,
+    /// Whether others may use it at this moment.
+    pub is_open: bool,
+    pub cpus: u32,
+    pub all_cpus: u32,
+    pub gigabytes: f64,
+    pub all_gigabytes: f64,
+    pub lends_gpu: bool,
+    pub gpu: Option<String>,
+    /// Why there is no GPU to lend, if so.
+    pub no_gpu: Option<String>,
+    pub longest_unit: TimeSpan,
+    pub cache: Size,
+}
+
+/// Someone who is using this machine.
+#[derive(Serialize)]
+pub struct Guest {
+    pub name: String,
+    pub unit: String,
+    pub cpus: u32,
+    pub gpu: bool,
+}
+
+/// Another node.
+#[derive(Serialize)]
+pub struct Peer {
+    pub name: String,
+    pub fingerprint: String,
+    pub state: PeerState,
+    /// How many of its results were wrong.
+    pub wrong: u32,
+    /// Credits for what it did for us, and for what we did for it.
+    pub received: f64,
+    pub given: f64,
+    /// How much of what we did for it the other node has accepted.
+    pub signed: f64,
+    /// Its part of this machine, if everyone we trust wanted it now.
+    pub share: f64,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "is", content = "why", rename_all = "lowercase")]
+pub enum PeerState {
+    Connected,
+    /// We trust it, but it does not trust us yet.
+    Waiting,
+    /// We trust it, but we cannot reach it, for this reason.
+    Unreachable(String),
+    /// We trust it, but it is not around.
+    Away,
+    /// It is around, but we do not trust it.
+    Stranger,
+}
+
+/// One of our own jobs.
+#[derive(Serialize)]
+pub struct JobStatus {
+    pub number: u32,
+    pub name: String,
+    /// How it is going, in a few words.
+    pub state: String,
+    pub is_running: bool,
+    pub has_failed: bool,
+    /// How many rounds it has, or none if its units are independent.
+    pub rounds: Option<u32>,
+    pub units_per_round: u32,
+    /// Who got each unit of the rounds that have started.
+    pub units: Vec<Vec<Option<Assignment>>>,
+    pub last_line: Option<String>,
+    /// The last things it said, if they were asked for.
+    pub lines: Vec<String>,
+    /// Missing if there is nothing there yet.
+    pub results: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+pub struct Assignment {
+    pub worker: String,
+    pub is_done: bool,
+}
+
+/// Collects everything. What a job said may be long, so only one of them is
+/// quoted in full.
+pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
+    let latest_first = node.jobs.list().into_iter().rev();
+    Ok(Status {
+        name: node.name.clone(),
+        fingerprint: fingerprint(node.id),
+        key: node.id,
+        port: node.network.port(),
+        lending: lending(node),
+        guests: guests(node),
+        peers: peers(node)?,
+        jobs: latest_first.map(|job| job_status(node, &job, lines_of)).collect(),
+    })
+}
+
+fn lending(node: &Node) -> Lending {
+    let (lent, machine) = (node.queue.lent(), &node.machine);
+    let gigabytes = |size: Size| size.0 as f64 / Size::gigabytes(1).0 as f64;
+    Lending {
+        hours: lent.hours,
+        is_open: lent.hours.include_now(),
+        cpus: lent.cpus,
+        all_cpus: machine.cpus,
+        gigabytes: gigabytes(lent.memory),
+        all_gigabytes: gigabytes(machine.memory),
+        lends_gpu: lent.gpu,
+        gpu: machine.gpu.as_ref().ok().cloned(),
+        no_gpu: machine.gpu.as_ref().err().map(|reason| format!("{reason:#}")),
+        longest_unit: lent.longest_unit,
+        cache: lent.cache,
+    }
+}
+
+fn guests(node: &Node) -> Vec<Guest> {
+    let units = node.queue.units_of_others().into_iter();
+    let show = |unit: UnitOfOthers| Guest {
+        name: node.name_of(unit.requester),
+        unit: unit.name,
+        cpus: unit.cpus,
+        gpu: unit.device == Device::Cuda,
+    };
+    units.map(show).collect()
+}
+
+/// The nodes that we trust, and then the others around us.
+pub fn peers(node: &Node) -> Result<Vec<Peer>> {
+    let trusted = node.ledger.trusted_nodes()?;
+    let histories = trusted.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
+    let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
+    let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
+
+    let connected = node.network.connected();
+    let mut neighbours = node.network.neighbours.list();
+    let mut peers = Vec::new();
+    for other in trusted {
+        let may_be_reached = neighbours.remove(&other.id).is_some() || other.address.is_some();
+        let state = match node.network.problem_with(other.id) {
+            _ if connected.contains(&other.id) => PeerState::Connected,
+            Some(Problem::NotTrusted) if may_be_reached => PeerState::Waiting,
+            Some(Problem::Other(reason)) if may_be_reached => PeerState::Unreachable(reason),
+            _ => PeerState::Away,
+        };
+        let history = histories[&other.id];
+        peers.push(Peer {
+            fingerprint: fingerprint(other.id),
+            name: other.name,
+            state,
+            wrong: history.wrong,
+            received: history.received,
+            given: history.given,
+            signed: node.ledger.signed_for_by(other.id)?,
+            share: shares[&other.id],
+        });
+    }
+    peers.extend(neighbours.into_iter().map(|(id, neighbour)| Peer {
+        name: neighbour.name,
+        fingerprint: fingerprint(id),
+        state: PeerState::Stranger,
+        wrong: 0,
+        received: 0.0,
+        given: 0.0,
+        signed: 0.0,
+        share: 0.0,
+    }));
+    Ok(peers)
+}
+
+fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
+    let state = job.describe();
+    let wants_lines = lines_of == Some(job.number);
+    // The job waits while we look at its report, so take what we need and go.
+    let (units, end, last_line, lines) = {
+        let report = job.progress.report();
+        let lines = report.lines.iter().filter(|_| wants_lines).cloned().collect();
+        (report.rounds.clone(), report.end.clone(), report.lines.back().cloned(), lines)
+    };
+    JobStatus {
+        number: job.number,
+        name: job.manifest.job.name.clone(),
+        state,
+        is_running: end.is_none(),
+        has_failed: matches!(end, Some(End::Failed(_))),
+        rounds: matches!(job.manifest.work, Work::Rounds { .. }).then(|| job.manifest.rounds()),
+        units_per_round: job.manifest.units_per_round(),
+        units: assignments(node, &units),
+        last_line,
+        lines,
+        results: Some(job.results.clone()).filter(|folder| folder.exists()),
+    }
+}
+
+fn assignments(node: &Node, rounds: &[Vec<UnitState>]) -> Vec<Vec<Option<Assignment>>> {
+    let worker = |unit: &UnitState| match unit {
+        UnitState::ToDo => None,
+        UnitState::RunningOn(worker) => Some((*worker, false)),
+        UnitState::DoneBy(worker) => Some((*worker, true)),
+    };
+    // There may be thousands of units, but the workers are few.
+    let workers: BTreeSet<NodeId> =
+        rounds.iter().flatten().filter_map(worker).map(|(worker, _)| worker).collect();
+    let names: BTreeMap<NodeId, String> =
+        workers.into_iter().map(|worker| (worker, node.name_of(worker))).collect();
+    let assignment = |unit: &UnitState| {
+        let (worker, is_done) = worker(unit)?;
+        Some(Assignment { worker: names[&worker].clone(), is_done })
+    };
+    rounds.iter().map(|round| round.iter().map(assignment).collect()).collect()
+}

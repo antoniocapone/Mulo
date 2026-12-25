@@ -7,7 +7,6 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Result, bail, ensure};
-use chrono::Timelike;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::warn;
@@ -48,6 +47,8 @@ struct Claim {
     speed: f64,
     /// Missing until its turn comes.
     usage: Option<Usage>,
+    /// The name of the unit that is running, once we know it.
+    unit: Option<String>,
 }
 
 /// How much work a part of the machine has done for a requester.
@@ -61,6 +62,14 @@ struct Usage {
 pub struct Turn {
     queue: Arc<Queue>,
     ticket: u64,
+}
+
+/// A unit that is running here for another node.
+pub struct UnitOfOthers {
+    pub requester: NodeId,
+    pub name: String,
+    pub cpus: u32,
+    pub device: Device,
 }
 
 impl Queue {
@@ -103,7 +112,7 @@ impl Queue {
             limits.results
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
-        if requester != self.us && !settings.hours.include(chrono::Local::now().hour()) {
+        if requester != self.us && !settings.hours.include_now() {
             match settings.hours {
                 Hours::Between { from, to } => bail!("it only lends itself from {from} to {to}"),
                 _ => bail!("its owner is not lending it at the moment"),
@@ -133,6 +142,25 @@ impl Queue {
     pub fn change_settings(&self, settings: Settings) {
         *self.settings() = settings;
         self.changed.notify_waiters();
+    }
+
+    /// What the owner lends at the moment.
+    pub fn lent(&self) -> Settings {
+        self.settings().clone()
+    }
+
+    pub fn units_of_others(&self) -> Vec<UnitOfOthers> {
+        let state = self.state.lock().unwrap();
+        let of_others = state.claims.iter().filter(|claim| claim.requester != self.us);
+        let show = |claim: &Claim| {
+            Some(UnitOfOthers {
+                requester: claim.requester,
+                name: claim.unit.clone()?,
+                cpus: claim.limits.cpus,
+                device: claim.device,
+            })
+        };
+        of_others.filter_map(show).collect()
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -176,6 +204,7 @@ impl Queue {
             device: machine.device,
             speed: machine.speed,
             usage: None,
+            unit: None,
         });
         Turn { queue: self.clone(), ticket }
     }
@@ -252,9 +281,21 @@ impl Queue {
 
 impl State {
     fn start(&mut self, ticket: u64) {
-        let claim = self.claims.iter_mut().find(|claim| claim.ticket == ticket).unwrap();
+        let claim = self.claim(ticket);
         claim.usage = Some(Usage { work: 0.0, counted_until: Instant::now() });
-        self.road.give_turn(claim.requester);
+        let requester = claim.requester;
+        self.road.give_turn(requester);
+    }
+
+    fn claim(&mut self, ticket: u64) -> &mut Claim {
+        self.claims.iter_mut().find(|claim| claim.ticket == ticket).unwrap()
+    }
+}
+
+impl Turn {
+    /// Says which unit this turn is for, so that our owner can know.
+    pub fn is_for(&self, unit: String) {
+        self.queue.state.lock().unwrap().claim(self.ticket).unit = Some(unit);
     }
 }
 

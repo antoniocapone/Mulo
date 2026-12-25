@@ -1,33 +1,40 @@
 //! What the owner can ask of a running node.
 
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
+use crate::desktop;
 use crate::jobs;
 use crate::ledger::TrustedNode;
-use crate::merit;
 use crate::net::{self, fingerprint};
 use crate::node::Node;
 use crate::progress::End;
 use crate::settings::Changes;
+use crate::status::{self, PeerState};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    /// Start a job, and show how it goes until it ends. It goes on even if
-    /// whoever asked for it leaves.
+    /// Say where the page is, for someone who is about to open it.
+    OpenPage,
+    /// Start a job, which goes on even if whoever asked for it leaves.
     Submit {
         manifest: PathBuf,
         /// If this is missing, they go next to the manifest.
         results: Option<PathBuf>,
+        /// Whether to show how it goes, until it ends.
+        follow: bool,
     },
     ShowJobs,
     Cancel {
+        job: u32,
+    },
+    /// Show the folder with the results of a job on the screen.
+    OpenResults {
         job: u32,
     },
     ShowPeers,
@@ -51,12 +58,17 @@ pub async fn carry_out(
     listener: &mpsc::Sender<String>,
 ) -> Result<()> {
     let answer = match request {
-        Request::Submit { manifest, results } => {
+        Request::OpenPage => vec![node.page_address()],
+        Request::Submit { manifest, results, follow } => {
             let job = jobs::start(node, &manifest, results.as_deref())?;
-            return follow(&job, listener).await;
+            if follow {
+                return show_until_the_end(&job, listener).await;
+            }
+            vec![format!("job {} has started", job.number)]
         }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
+        Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowPeers => show_peers(node)?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
@@ -69,7 +81,7 @@ pub async fn carry_out(
     Ok(())
 }
 
-async fn follow(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
+async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
     let number = job.number;
     listener
         .send(format!(
@@ -111,37 +123,43 @@ async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
     Ok(vec![format!("Job {number}, {name}, is cancelled.{results}")])
 }
 
-fn show_peers(node: &Node) -> Result<Vec<String>> {
-    let show = |name: &str, id, state: &str| format!("{name:<20} {}  {state}", fingerprint(id));
-    let mut lines = vec![show(&node.name, node.id, "this node")];
+async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {
+    let folder = &node.jobs.find(job)?.results;
+    let advice = || format!("the results are in {}", folder.display());
+    desktop::open(folder).await.with_context(advice)?;
+    Ok(vec![advice()])
+}
 
-    let connected = node.network.connected();
-    let mut neighbours = node.network.neighbours.list();
-    for other in node.ledger.trusted_nodes()? {
-        let is_near = neighbours.remove(&other.id).is_some();
-        let state = match node.network.problem_with(other.id) {
-            _ if connected.contains(&other.id) => "trusted, connected".to_owned(),
-            Some(problem) if is_near || other.address.is_some() => {
-                format!("trusted, but {problem}")
-            }
-            _ => "trusted, but not around".to_owned(),
+fn show_peers(node: &Node) -> Result<Vec<String>> {
+    let show = |name: &str, code: &str, state: &str| format!("{name:<20} {code}  {state}");
+    let own_code = fingerprint(node.id);
+    let mut lines = vec![show(&node.name, &own_code, "this node")];
+
+    let peers = status::peers(node)?;
+    for peer in &peers {
+        let state = match &peer.state {
+            PeerState::Connected => "trusted, connected".into(),
+            PeerState::Waiting => format!(
+                "trusted, but it does not trust this node yet: run \"mulo trust {own_code}\" there"
+            ),
+            PeerState::Unreachable(reason) => format!("trusted, but {reason}"),
+            PeerState::Away => "trusted, but not around".into(),
+            PeerState::Stranger => "not trusted".into(),
         };
-        let wrong_results = match node.ledger.history(other.id)?.wrong {
+        let wrong_results = match peer.wrong {
             0 => String::new(),
             count => format!(", wrong results so far: {count}"),
         };
-        lines.push(show(&other.name, other.id, &(state + &wrong_results)));
+        lines.push(show(&peer.name, &peer.fingerprint, &(state + &wrong_results)));
     }
-    for (id, neighbour) in &neighbours {
-        lines.push(show(&neighbour.name, *id, "not trusted"));
-    }
-    if !neighbours.is_empty() {
+
+    if peers.iter().any(|peer| peer.state == PeerState::Stranger) {
         lines.push(
             "\nTo trust a node, check that \"mulo peers\" shows the same fingerprint on that \
              machine, and run \"mulo trust FINGERPRINT\"."
                 .into(),
         );
-    } else if connected.is_empty() {
+    } else if !peers.iter().any(|peer| peer.state == PeerState::Connected) {
         lines.push(format!(
             "\nNo other node is around. If one is running but does not appear, run this there, \
              with the IP address of this machine:\n\
@@ -194,24 +212,20 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
 }
 
 fn show_credits(node: &Node) -> Result<Vec<String>> {
-    let others = node.ledger.trusted_nodes()?;
-    let histories = others.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
-    let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
-    let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
-
     let titles = ["did for us", "used here", "signed for", "share"];
     let mut lines = vec![format!(
         "{:<20} {:>12} {:>12} {:>12} {:>7}",
         "", titles[0], titles[1], titles[2], titles[3]
     )];
-    for other in &others {
+    let peers = status::peers(node)?.into_iter();
+    for peer in peers.filter(|peer| peer.state != PeerState::Stranger) {
         lines.push(format!(
             "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
-            other.name,
-            histories[&other.id].received,
-            histories[&other.id].given,
-            node.ledger.signed_for_by(other.id)?,
-            100.0 * shares[&other.id]
+            peer.name,
+            peer.received,
+            peer.given,
+            peer.signed,
+            100.0 * peer.share
         ));
     }
     lines.push(

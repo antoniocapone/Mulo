@@ -51,6 +51,14 @@ pub struct NetworkOptions {
     pub longest_silence: Duration,
 }
 
+/// Why a node that we trust cannot be reached.
+#[derive(Debug, Clone)]
+pub enum Problem {
+    /// It is there, but its owner has not decided to trust us.
+    NotTrusted,
+    Other(String),
+}
+
 pub struct Network {
     endpoint: Endpoint,
     pub neighbours: Neighbours,
@@ -58,7 +66,7 @@ pub struct Network {
     /// connections. That does no harm, because both are served.
     connections: Mutex<Vec<Connection>>,
     /// Why some of the trusted nodes could not be reached.
-    problems: Mutex<BTreeMap<NodeId, String>>,
+    problems: Mutex<BTreeMap<NodeId, Problem>>,
     /// Changes whenever a node arrives or leaves.
     changes: watch::Sender<()>,
     trust_changed: Notify,
@@ -126,7 +134,7 @@ impl Network {
     }
 
     /// Why a trusted node cannot be reached, if we know.
-    pub fn problem_with(&self, node: NodeId) -> Option<String> {
+    pub fn problem_with(&self, node: NodeId) -> Option<Problem> {
         self.problems.lock().unwrap().get(&node).cloned()
     }
 
@@ -159,18 +167,17 @@ impl Network {
         self.endpoint.close().await;
     }
 
-    /// Connects to a node that we trust. It fails if that node does not trust
-    /// us in return.
-    async fn connect(&self, other: &TrustedNode) -> Result<Connection> {
+    /// Connects to a node that we trust. Returns nothing if that node does not
+    /// trust us in return.
+    async fn connect(&self, other: &TrustedNode) -> Result<Option<Connection>> {
         let addresses = self.addresses_of(other).into_iter().map(TransportAddr::Ip);
         let address = EndpointAddr::from_parts(other.id, addresses);
         let connection = self.endpoint.connect(address, PROTOCOL).await?;
         // The other node looks us up, and opens a stream if it trusts us.
         match connection.accept_uni().await {
-            Ok(_) => Ok(connection),
+            Ok(_) => Ok(Some(connection)),
             Err(ConnectionError::ApplicationClosed(reason)) if reason.error_code == NOT_TRUSTED => {
-                let own = fingerprint(self.endpoint.id());
-                bail!("it does not trust this node yet: run \"mulo trust {own}\" there")
+                Ok(None)
             }
             Err(error) => Err(error.into()),
         }
@@ -269,12 +276,13 @@ async fn keep_connected(node: &Arc<Node>) -> Result<()> {
 async fn try_to_reach(node: &Arc<Node>, other: TrustedNode) {
     let attempt = tokio::time::timeout(TIME_TO_CONNECT, node.network.connect(&other)).await;
     let problem = match attempt {
-        Ok(Ok(connection)) => {
+        Ok(Ok(Some(connection))) => {
             tokio::spawn(serve(node.clone(), connection));
             return;
         }
-        Ok(Err(error)) => format!("{error:#}"),
-        Err(_) => "it does not answer".into(),
+        Ok(Ok(None)) => Problem::NotTrusted,
+        Ok(Err(error)) => Problem::Other(format!("{error:#}")),
+        Err(_) => Problem::Other("it does not answer".into()),
     };
     node.network.problems.lock().unwrap().insert(other.id, problem);
 }

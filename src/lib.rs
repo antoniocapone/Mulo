@@ -35,6 +35,9 @@ pub mod verify;
 // Putting it all together.
 pub mod commands;
 pub mod control;
+pub mod desktop;
 pub mod ledger;
 pub mod net;
 pub mod node;
+pub mod page;
+pub mod status;

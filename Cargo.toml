@@ -7,6 +7,7 @@ description = "Share computing power for neural networks with the machines aroun
 [dependencies]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 blake3 = "1"
 bollard = "0.22"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }

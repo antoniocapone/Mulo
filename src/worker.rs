@@ -53,6 +53,7 @@ async fn serve_one_unit(
     };
 
     info!("running {} for {}", name_of(&unit), node.name_of(requester));
+    turn.is_for(name_of(&unit));
     let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {
         info!("stopped {}: it is no longer needed", name_of(&unit));
         return Ok(());

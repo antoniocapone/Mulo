@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use mulo::net::fingerprint;
+use mulo::commands::{Request, carry_out};
+use mulo::net::{Problem, fingerprint};
+use tokio::sync::mpsc;
 
 use crate::simulation::{Job, Machine, introduce, wait_until};
 
@@ -96,9 +98,14 @@ async fn trust_must_be_mutual() {
 
     let problem = || laptop.node.network.problem_with(pc.node.id);
     wait_until("the connection to be refused", || problem().is_some()).await;
-    let advice = format!("run \"mulo trust {}\" there", fingerprint(laptop.node.id));
-    assert!(problem().unwrap().contains(&advice), "{:?}", problem());
+    assert!(matches!(problem(), Some(Problem::NotTrusted)), "{:?}", problem());
     assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
+
+    let (listener, mut lines) = mpsc::channel(10);
+    carry_out(&laptop.node, Request::ShowPeers, &listener).await.unwrap();
+    let (_laptop, pc) = (lines.recv().await, lines.recv().await.unwrap());
+    let advice = format!("run \"mulo trust {}\" there", fingerprint(laptop.node.id));
+    assert!(pc.contains(&advice), "{pc}");
 }
 
 #[tokio::test]

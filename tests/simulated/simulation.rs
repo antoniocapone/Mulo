@@ -13,6 +13,10 @@ use mulo::ledger::{History, Ledger, TrustedNode};
 use mulo::machine;
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::Node;
+use mulo::page::{
+    self,
+    access::{Access, OwnerOnly},
+};
 use mulo::progress::End;
 use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
@@ -109,7 +113,7 @@ impl Machine {
             speed: self.speed,
         };
         let key = iroh::SecretKey::generate();
-        let id = key.public();
+        let (id, access) = (key.public(), Access::new(&key));
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite")).unwrap());
@@ -124,6 +128,7 @@ impl Machine {
             queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
             jobs: Jobs::default(),
+            access,
         })
     }
 }
@@ -172,6 +177,12 @@ impl SimulatedNode {
     pub fn listen(&self) {
         let (node, folder) = (self.node.clone(), self.node.folder.clone());
         self.handle.spawn(async move { control::listen(node, &folder).await });
+    }
+
+    /// Lets browsers use this node, from now on.
+    pub async fn serve_the_page(&self) {
+        let browsers = OwnerOnly::listen(self.node.network.port()).await.unwrap();
+        self.handle.spawn(page::serve(self.node.clone(), browsers));
     }
 
     /// Decides to trust another node, as its owner would.

@@ -44,6 +44,7 @@ pub struct ImageVariants {
 
 /// What `mulo share` can change. Whatever is not mentioned stays as it is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Args)]
+#[serde(default, deny_unknown_fields)]
 pub struct Changes {
     /// How many CPUs to lend
     #[arg(long, value_name = "COUNT")]

@@ -87,8 +87,8 @@ async fn send(to: &mut (impl AsyncWriteExt + Unpin), reply: Reply) -> Result<()>
     Ok(to.write_all(&line).await?)
 }
 
-/// Gives a command to the node and shows its answer.
-pub async fn ask(folder: &Path, request: Request) -> Result<()> {
+/// Gives a command to the node, and shows its answer line by line.
+pub async fn ask(folder: &Path, request: Request, mut show: impl FnMut(String)) -> Result<()> {
     let stream = UnixStream::connect(socket_path(folder))
         .await
         .context("the node is not running: start it with \"mulo start\"")?;
@@ -100,7 +100,7 @@ pub async fn ask(folder: &Path, request: Request) -> Result<()> {
     let mut replies = BufReader::new(from).lines();
     while let Some(reply) = replies.next_line().await? {
         match serde_json::from_str(&reply)? {
-            Reply::Line(line) => println!("{line}"),
+            Reply::Line(line) => show(line),
             Reply::Done => return Ok(()),
             Reply::Failed(reason) => bail!(reason),
         }

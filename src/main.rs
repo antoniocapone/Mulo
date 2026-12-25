@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use mulo::commands::Request;
-use mulo::control;
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
+use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
+use mulo::{control, desktop};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -30,10 +31,13 @@ struct Arguments {
 enum Command {
     /// Run the node, which lends this machine and carries out your jobs
     Start {
-        /// The UDP port where other nodes reach this one
+        /// The UDP port where other nodes reach this one. The page has the TCP
+        /// port with the same number
         #[arg(long, default_value_t = net::DEFAULT_PORT)]
         port: u16,
     },
+    /// Use the node from a page in the browser
+    Open,
     /// Run a job and save its results
     Submit {
         /// The file that describes the job, such as examples/unet/train.toml
@@ -78,10 +82,12 @@ async fn main() -> Result<()> {
 
     let request = match arguments.command {
         Command::Start { port } => return start(&home, port).await,
+        Command::Open => return open_page(&home).await,
         // The node runs in a folder of its own, so it needs whole paths.
         Command::Submit { manifest, results } => Request::Submit {
             manifest: std::path::absolute(manifest)?,
             results: results.map(std::path::absolute).transpose()?,
+            follow: true,
         },
         Command::Jobs => Request::ShowJobs,
         Command::Cancel { job } => Request::Cancel { job },
@@ -93,7 +99,7 @@ async fn main() -> Result<()> {
     };
     let is_job = matches!(request, Request::Submit { .. });
     tokio::select! {
-        result = control::ask(&home, request) => result,
+        result = control::ask(&home, request, |line| println!("{line}")) => result,
         _ = tokio::signal::ctrl_c(), if is_job => {
             println!("\nthe job goes on: see \"mulo jobs\" and \"mulo cancel\"");
             Ok(())
@@ -117,9 +123,12 @@ fn start_logging() -> Result<()> {
 /// Runs the node until its owner stops it.
 async fn start(home: &Path, port: u16) -> Result<()> {
     let node = Node::start(home, &NetworkOptions { port, ..Default::default() }).await?;
+    let browsers = OwnerOnly::listen(node.network.port()).await?;
     info!("{} is ready, with the fingerprint {}", node.name, fingerprint(node.id));
+    info!("to use it from a page in the browser, run \"mulo open\"");
     let result = tokio::select! {
         result = control::listen(node.clone(), home) => result,
+        result = page::serve(node.clone(), browsers) => result,
         result = net::run(node.clone()) => result,
         result = wait_until_asked_to_stop() => result,
     };
@@ -128,6 +137,14 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     node.network.close().await;
     node.runner.stop_everything().await?;
     result
+}
+
+/// Opens the page of the node that is running.
+async fn open_page(home: &Path) -> Result<()> {
+    let mut address = String::new();
+    control::ask(home, Request::OpenPage, |line| address = line).await?;
+    println!("The page is at this address, which works once and for a minute:\n{address}");
+    desktop::open(address).await
 }
 
 /// Returns when the owner presses Ctrl-C, closes the terminal or stops the

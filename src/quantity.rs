@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use chrono::Timelike;
 use serde::{Deserialize, Serialize};
 
 const SIZE_UNITS: [(&str, u64); 5] =
@@ -61,6 +62,10 @@ impl TimeSpan {
 }
 
 impl Hours {
+    pub fn include_now(self) -> bool {
+        self.include(chrono::Local::now().hour())
+    }
+
     /// Whether the hour that starts at this time is one of these.
     pub fn include(self, hour: u32) -> bool {
         match self {

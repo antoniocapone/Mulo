@@ -69,7 +69,14 @@ impl Progress {
 
     /// To be called once, when nothing of the job is running any more.
     pub fn end(&self, end: End) {
-        self.0.send_modify(|report| report.end = Some(end));
+        self.0.send_modify(|report| {
+            for unit in report.rounds.iter_mut().flatten() {
+                if matches!(unit, UnitState::RunningOn(_)) {
+                    *unit = UnitState::ToDo;
+                }
+            }
+            report.end = Some(end);
+        });
     }
 
     /// How the job is going right now. It cannot write while someone holds on
@@ -162,5 +169,7 @@ mod tests {
         progress.show_units(0, vec![done]);
         progress.show_units(1, vec![running]);
         assert_eq!(progress.report().rounds, [[done], [running]]);
+        progress.end(End::Cancelled);
+        assert_eq!(progress.report().rounds, [[done], [UnitState::ToDo]]);
     }
 }

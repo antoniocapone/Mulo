@@ -16,6 +16,7 @@ use crate::ledger::Ledger;
 use crate::machine::Machine;
 use crate::net::protocol::Conversation;
 use crate::net::{Network, NetworkOptions, NodeId, fingerprint};
+use crate::page::access::Access;
 use crate::queue::Queue;
 use crate::runner::Runner;
 use crate::runner::docker::DockerRunner;
@@ -35,6 +36,8 @@ pub struct Node {
     pub network: Network,
     /// What this node is doing for its owner.
     pub jobs: Jobs,
+    /// Who may use the page.
+    pub access: Access,
 }
 
 impl Node {
@@ -54,6 +57,7 @@ impl Node {
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"))?);
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
+            access: Access::new(&key),
             id,
             name: settings.name.clone(),
             folder: folder.to_owned(),
@@ -78,6 +82,11 @@ impl Node {
         self.store.set_limit(settings.cache);
         self.queue.change_settings(settings.clone());
         Ok(settings)
+    }
+
+    /// Where our owner can open the page, within a minute.
+    pub fn page_address(&self) -> String {
+        format!("http://127.0.0.1:{}/#code={}", self.network.port(), self.access.new_code())
     }
 
     /// The nodes that can run units for this one right now, itself included.

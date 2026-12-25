@@ -3,10 +3,11 @@
 //! They belong to the node, not to whoever sent them. So they go on when a
 //! terminal or a page is closed, until they end or their owner cancels them.
 
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
@@ -44,8 +45,18 @@ pub fn usual_results(manifest: &Path, name: &str) -> PathBuf {
     manifest.with_file_name("results").join(name)
 }
 
+/// The usual folder, with a number if there already is one with that name.
+pub fn new_results(manifest: &Path, name: &str) -> PathBuf {
+    let usual = usual_results(manifest, name);
+    let numbered = (2..).map(|number| usual.with_file_name(format!("{name}-{number}")));
+    iter::once(usual.clone()).chain(numbered).find(|folder| !folder.exists()).unwrap()
+}
+
 /// Starts the job that a manifest describes. From here on it goes on by itself.
 pub fn start(node: &Arc<Node>, path: &Path, results: Option<&Path>) -> Result<Arc<Job>> {
+    // The folder where the node runs means nothing to our owner.
+    let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
+    ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
     let manifest = Manifest::read(path)?;
     let results = results.map_or_else(|| usual_results(path, &manifest.job.name), Path::to_owned);
     let folder = ResultsFolder::create(&results, &manifest.work, node.store.clone())?;
@@ -171,6 +182,17 @@ mod tests {
         assert!(jobs.find(running.number).is_ok());
         assert!(jobs.find(running.number + 1).is_err());
         assert_eq!(add_to(&jobs).number as usize, 2 * MOST_JOBS + 2);
+    }
+
+    #[test]
+    fn the_folder_proposed_for_the_results_is_always_new() {
+        let folder = tempfile::tempdir().unwrap();
+        let manifest = folder.path().join("job.toml");
+        for expected in ["job", "job-2", "job-3"] {
+            let results = new_results(&manifest, "job");
+            assert_eq!(results, folder.path().join("results").join(expected));
+            std::fs::create_dir_all(results).unwrap();
+        }
     }
 
     #[test]

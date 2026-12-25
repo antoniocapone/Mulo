@@ -44,7 +44,7 @@ pub struct Program {
 }
 
 /// How a job is split into units.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Work {
     /// Units that do not depend on each other.
@@ -139,6 +139,14 @@ impl Default for Limits {
 }
 
 impl Manifest {
+    /// Whether this file looks like a manifest, even if it has mistakes.
+    pub fn seems_to_be(path: &Path) -> bool {
+        let is_candidate =
+            path.extension().is_some_and(|ending| ending == "toml") && path.is_file();
+        let text = is_candidate.then(|| fs::read_to_string(path).ok()).flatten();
+        text.is_some_and(|text| text.lines().any(|line| line.trim() == "[job]"))
+    }
+
     /// Reads and checks a manifest. The paths in it are relative to its folder.
     pub fn read(path: &Path) -> Result<Manifest> {
         let text = fs::read_to_string(path)

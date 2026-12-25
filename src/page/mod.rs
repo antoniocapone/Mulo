@@ -1,0 +1,166 @@
+//! Serves the page with which our owner uses the node from a browser.
+//!
+//! The page itself is in the folder `page`. It asks for the node's status every
+//! second, and sends the same commands as the terminal. `access.rs` decides who
+//! may use it, and `chooser.rs` helps to find a job to send.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use axum::extract::{Query, Request, State};
+use axum::http::header::{
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue,
+};
+use axum::http::{StatusCode, Uri};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use tokio::sync::mpsc;
+
+use crate::commands;
+use crate::node::Node;
+use crate::status::{self, Status};
+use access::OwnerOnly;
+
+pub mod access;
+mod chooser;
+
+/// The files of the page, which are inside the program.
+const FILES: [(&str, &str, &str); 13] = [
+    ("/", "text/html", include_str!("../../page/index.html")),
+    ("/style.css", "text/css", include_str!("../../page/style.css")),
+    ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
+    ("/app.js", "text/javascript", include_str!("../../page/app.js")),
+    ("/node.js", "text/javascript", include_str!("../../page/node.js")),
+    ("/draw.js", "text/javascript", include_str!("../../page/draw.js")),
+    ("/question.js", "text/javascript", include_str!("../../page/question.js")),
+    ("/lend.js", "text/javascript", include_str!("../../page/lend.js")),
+    ("/machines.js", "text/javascript", include_str!("../../page/machines.js")),
+    ("/send.js", "text/javascript", include_str!("../../page/send.js")),
+    ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
+    ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),
+    ("/credits.js", "text/javascript", include_str!("../../page/credits.js")),
+];
+
+/// The browser must not run anything that is not one of our files, nor show the
+/// page inside another one.
+const ONLY_OUR_FILES: &str = "default-src 'self'; frame-ancestors 'none'";
+
+const HOW_TO_OPEN: &str =
+    "To use this page, run \"mulo open\". The address that it gives works once, and for a minute";
+
+/// What went wrong, for our owner to read.
+type Refusal = (StatusCode, String);
+
+/// Serves the page until the node stops.
+pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
+    let only_with_the_key = middleware::from_fn_with_state(node.clone(), ask_for_the_key);
+    let app = Router::new()
+        .route("/status", get(show_status))
+        .route("/folder", get(chooser::show_folder))
+        .route("/manifest", get(chooser::show_manifest))
+        .route("/command", post(carry_out))
+        .route_layer(only_with_the_key)
+        // Everything from here on can be seen without the key.
+        .route("/key", post(give_key))
+        .fallback(show_file)
+        .layer(middleware::map_response(protect))
+        .with_state(node);
+    Ok(axum::serve(browsers, app).await?)
+}
+
+async fn ask_for_the_key(State(node): State<Arc<Node>>, request: Request, next: Next) -> Response {
+    let header = request.headers().get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+    let key = header.and_then(|value| value.strip_prefix("Bearer "));
+    if key.is_some_and(|key| node.access.is_key(key)) {
+        next.run(request).await
+    } else {
+        (StatusCode::UNAUTHORIZED, HOW_TO_OPEN).into_response()
+    }
+}
+
+async fn protect(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(ONLY_OUR_FILES));
+    // The files change when the node is updated, and the rest is private.
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn show_file(address: Uri) -> Response {
+    match FILES.iter().find(|(path, ..)| *path == address.path()) {
+        Some((_, kind, content)) => ([(CONTENT_TYPE, *kind)], *content).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn give_key(State(node): State<Arc<Node>>, code: String) -> Result<String, Refusal> {
+    let refusal = || (StatusCode::UNAUTHORIZED, HOW_TO_OPEN.into());
+    node.access.redeem(&code).ok_or_else(refusal)
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    /// The job whose lines are wanted too.
+    lines_of: Option<u32>,
+}
+
+async fn show_status(
+    State(node): State<Arc<Node>>,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<Status>, Refusal> {
+    status::status(&node, wanted.lines_of).map(Json).map_err(refuse)
+}
+
+/// Does the same as a command given from the terminal, and returns the same
+/// lines.
+async fn carry_out(
+    State(node): State<Arc<Node>>,
+    Json(request): Json<serde_json::Value>,
+) -> Result<Json<Vec<String>>, Refusal> {
+    let request = serde_json::from_value(request).map_err(|error| refuse(error.into()))?;
+    let (listener, mut answer) = mpsc::channel(100);
+    let mut lines = Vec::new();
+    let work = async {
+        let result = commands::carry_out(&node, request, &listener).await;
+        drop(listener);
+        result
+    };
+    let listen = async {
+        while let Some(line) = answer.recv().await {
+            lines.push(line);
+        }
+    };
+    let (result, ()) = tokio::join!(work, listen);
+    result.map(|()| Json(lines)).map_err(refuse)
+}
+
+fn refuse(error: anyhow::Error) -> Refusal {
+    (StatusCode::BAD_REQUEST, format!("{error:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything between `start` and the next quotation mark.
+    fn quoted_after<'a>(text: &'a str, start: &str) -> Vec<&'a str> {
+        text.split(start).skip(1).map(|rest| rest.split('"').next().unwrap()).collect()
+    }
+
+    #[test]
+    fn every_file_that_the_page_mentions_is_served() {
+        let mentioned = FILES.iter().flat_map(|(_, _, content)| {
+            let starts = ["src=\"/", "href=\"/", "from \"./"];
+            starts.into_iter().flat_map(|start| quoted_after(content, start))
+        });
+        let mentioned: Vec<&str> = mentioned.collect();
+        assert!(mentioned.len() > 5, "{mentioned:?}");
+        for name in mentioned {
+            let path = format!("/{name}");
+            assert!(FILES.iter().any(|(served, ..)| *served == path), "{path} is not served");
+        }
+    }
+}

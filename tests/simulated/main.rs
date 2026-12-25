@@ -7,5 +7,6 @@ mod credits;
 mod jobs;
 mod measurements;
 mod network;
+mod page;
 mod simulation;
 mod waiting;

@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mulo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<!-- The pictures that the page uses, each under its name. -->
+<svg hidden>
+  <symbol id="picture-lend" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="picture-send" viewBox="0 0 24 24"><path d="M21 3 3 10.5l7 3 3 7.5zM21 3 10 13.5"/></symbol>
+  <symbol id="picture-jobs" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5"/></symbol>
+  <symbol id="picture-credits" viewBox="0 0 24 24"><path d="M4 7h16M16 3l4 4-4 4M20 17H4M8 13l-4 4 4 4"/></symbol>
+  <symbol id="picture-machine" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="picture-manifest" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="picture-folder" viewBox="0 0 24 24"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="picture-up" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol>
+</svg>
+
+<nav aria-label="Sections">
+  <strong>Mulo</strong>
+  <a href="#lend"><svg aria-hidden="true"><use href="#picture-lend"/></svg>Lend</a>
+  <a href="#send"><svg aria-hidden="true"><use href="#picture-send"/></svg>Send</a>
+  <a href="#jobs"><svg aria-hidden="true"><use href="#picture-jobs"/></svg>Jobs</a>
+  <a href="#credits"><svg aria-hidden="true"><use href="#picture-credits"/></svg>Credits</a>
+</nav>
+
+<!-- What is wrong, when the node cannot be reached. -->
+<p id="trouble" role="alert"></p>
+
+<main hidden>
+  <section id="lend">
+    <svg id="emblem" viewBox="0 0 200 200" role="img" aria-label="The bright segments are the CPUs that this machine lends">
+      <g id="ring"><circle id="all-cpus" cx="100" cy="100" r="86"/><circle id="lent-cpus" cx="100" cy="100" r="86"/></g>
+      <circle class="skin" cx="100" cy="100" r="62"/>
+      <g class="mule">
+        <ellipse cx="84" cy="72" rx="7.5" ry="22" transform="rotate(-13 84 72)"/>
+        <ellipse cx="116" cy="72" rx="7.5" ry="22" transform="rotate(13 116 72)"/>
+        <path d="M78 98c0-13 44-13 44 0l-4 27c-2 17-34 17-36 0z"/>
+      </g>
+      <g class="skin"><circle cx="90" cy="107" r="3"/><circle cx="110" cy="107" r="3"/><circle cx="94" cy="128" r="1.8"/><circle cx="106" cy="128" r="1.8"/></g>
+    </svg>
+    <h1 id="own-name"></h1>
+    <p class="code" id="own-code" title="Whoever wants to trust this machine must see this same code"></p>
+
+    <form id="lending">
+      <fieldset class="choice">
+        <legend>When others may use this machine</legend>
+        <label><input type="radio" name="hours" value="never"><span>Never</span></label>
+        <label><input type="radio" name="hours" value="some"><span>Some hours</span></label>
+        <label><input type="radio" name="hours" value="always"><span>Always</span></label>
+      </fieldset>
+      <p id="range">
+        <label>From <select name="from"></select></label>
+        <label>to <select name="to"></select></label>
+      </p>
+      <p class="soft" id="lending-text"></p>
+
+      <div id="strangers"></div>
+
+      <h2>What others may use</h2>
+      <div class="card">
+        <label class="slide"><span>CPUs</span><output id="cpus-text"></output><input type="range" name="cpus" min="1"></label>
+        <label class="slide"><span>Memory</span><output id="memory-text"></output><input type="range" name="memory" min="1"></label>
+        <label class="row"><span>GPU</span><span class="soft" id="gpu-text"></span><input type="checkbox" role="switch" name="gpu"></label>
+        <label class="row"><span>Longest work unit</span><select name="longest"></select></label>
+        <label class="row"><span>Disk for the files of jobs</span><select name="cache"></select></label>
+      </div>
+    </form>
+
+    <h2>Working here now</h2>
+    <div class="card" id="guests"></div>
+  </section>
+
+  <section id="send">
+    <h2>Job</h2>
+    <div class="tiles">
+      <button type="button" id="open"><svg aria-hidden="true"><use href="#picture-folder"/></svg>Open</button>
+      <span id="remembered"></span>
+    </div>
+    <form class="card" id="chosen" hidden>
+      <b id="chosen-name"></b>
+      <dl id="chosen-plan"></dl>
+      <label class="field">Results go to <input name="results" required spellcheck="false"></label>
+      <button class="filled">Send</button>
+    </form>
+
+    <h2>Nearby machines</h2>
+    <div id="machines"></div>
+    <p class="hint">Machines on the same network appear by themselves. A job goes to all those that you trust.</p>
+    <details>
+      <summary>A machine is missing?</summary>
+      <form class="card" id="missing">
+        <p>Check that it is running, and that its firewall lets mDNS through. If that is not possible, write here where it is. Its key is in this same place, in the page of that machine.</p>
+        <label class="field">Its key <input name="key" required spellcheck="false" autocomplete="off"></label>
+        <label class="field">Its address <input name="address" required placeholder="192.168.1.20:47600" autocomplete="off"></label>
+        <button>Trust</button>
+        <p class="soft">This machine uses the port <span id="own-port"></span>, and its key is:</p>
+        <p class="code" id="own-key"></p>
+      </form>
+    </details>
+  </section>
+
+  <section id="jobs"><div id="job-list"></div></section>
+
+  <section id="credits">
+    <h2>If everyone wanted this machine now</h2>
+    <div id="shares"></div>
+    <h2>Who worked for whom</h2>
+    <div id="accounts"></div>
+    <p class="hint">Numbers are credits. One credit is the work of a billion multiplications.</p>
+  </section>
+</main>
+
+<dialog id="question" aria-labelledby="question-title">
+  <h2 id="question-title"></h2>
+  <p id="question-text"></p>
+  <p class="code" id="question-code"></p>
+  <form method="dialog"><button class="text" value="no">Go back</button><button class="filled" id="question-yes" value="yes"></button></form>
+</dialog>
+
+<dialog id="chooser" aria-labelledby="chooser-title">
+  <h2 id="chooser-title">Open a job</h2>
+  <form id="place"><input name="path" aria-label="Folder" spellcheck="false" autocomplete="off"><button>Go</button></form>
+  <div id="entries"></div>
+  <form method="dialog"><button class="text">Go back</button></form>
+</dialog>
+
+<p id="message" role="status" popover="manual"></p>
+
+</body>
+</html>

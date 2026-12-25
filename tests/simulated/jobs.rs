@@ -79,8 +79,9 @@ async fn a_job_goes_on_when_the_terminal_that_sent_it_is_closed() {
     let folder = machine.node.folder.clone();
     wait_until("the node to listen", || folder.join("control.sock").exists()).await;
 
-    let request = Request::Submit { manifest: machine.write_manifest(ONE_BY_ONE), results: None };
-    let terminal = tokio::spawn(async move { control::ask(&folder, request).await });
+    let manifest = machine.write_manifest(ONE_BY_ONE);
+    let request = Request::Submit { manifest, results: None, follow: true };
+    let terminal = tokio::spawn(async move { control::ask(&folder, request, |_| {}).await });
     let job = || machine.node.jobs.find(1);
     wait_until("the job to start", || {
         job().is_ok_and(|job| job.describe() == "1 of 10 units done")

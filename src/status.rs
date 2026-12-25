@@ -106,6 +106,7 @@ pub struct JobStatus {
     /// How it is going, in a few words.
     pub state: String,
     pub is_running: bool,
+    pub is_done: bool,
     pub has_failed: bool,
     /// How many rounds it has, or none if its units are independent.
     pub rounds: Option<u32>,
@@ -115,6 +116,7 @@ pub struct JobStatus {
     pub last_line: Option<String>,
     /// The last things it said, if they were asked for.
     pub lines: Vec<String>,
+    pub manifest: PathBuf,
     /// Missing if there is nothing there yet.
     pub results: Option<PathBuf>,
 }
@@ -245,12 +247,14 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         name: job.manifest.job.name.clone(),
         state,
         is_running: end.is_none(),
+        is_done: end == Some(End::Done),
         has_failed: matches!(end, Some(End::Failed(_))),
         rounds: matches!(job.manifest.work, Work::Rounds { .. }).then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
         units: assignments(node, &units),
         last_line,
         lines,
+        manifest: job.path.clone(),
         results: Some(job.results.clone()).filter(|folder| folder.exists()),
     }
 }

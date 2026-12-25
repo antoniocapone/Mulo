@@ -130,7 +130,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .units span.running { border-color: transparent; background: var(--bright); color: var(--on-bright); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: 0.55; } }
 .job > p, pre { font-size: 14px; color: var(--soft); }
-.job > button { margin: 4px 0 -8px -20px; }
+.others { display: flex; flex-wrap: wrap; margin: 4px 0 -8px -20px; }
 /* Upside down, so that it stays at the end when lines are added. */
 pre { display: flex; flex-direction: column-reverse; max-height: 320px; margin: 0; overflow: auto; padding: 12px; border-radius: 10px; background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; font-family: "Roboto Mono", "JetBrains Mono", ui-monospace, monospace; }
 

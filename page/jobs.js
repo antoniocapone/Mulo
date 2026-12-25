@@ -17,50 +17,77 @@ export function wantedLines() {
 
 export function showJobs({ jobs }) {
   const none = make("p", { class: "card soft" },
-    "No job was sent since the node has started. ",
+    "No job was sent yet. ",
     make("a", { href: "#send" }, "Send one"));
   show(find("job-list"), ...(jobs.length ? jobs.map(card) : [none]));
 }
 
 function card(job) {
   const title = `Job ${job.number} · ${job.state}`;
-  const isOpen = opened === job.number;
-  const openOrClose = () => {
-    opened = isOpen ? undefined : job.number;
-    dispatchEvent(new Event("refresh"));
-  };
+  const [mainButton, ...otherButtons] = buttons(job);
   return make("article", { class: "card job" },
     make("div", { class: "row" },
       make("div", {},
         make("b", {}, job.name),
         make("p", { class: job.has_failed ? "bad" : "soft" }, title)),
-      mainButton(job)),
+      mainButton),
     grid(job),
-    isOpen ? make("pre", {}, job.lines.join("\n")) : make("p", {}, job.last_line),
-    job.last_line && button(isOpen ? "Show less" : "Show more", openOrClose, "text"));
+    opened === job.number
+      ? make("pre", {}, job.lines.join("\n"))
+      : make("p", {}, job.last_line),
+    make("div", { class: "others" }, ...otherButtons));
 }
 
-function mainButton(job) {
-  if (job.is_running) return button("Cancel", () => cancel(job), "text bad");
-  const openResults = () => command({ OpenResults: { job: job.number } });
-  return job.results && button("Open results", openResults);
+/** What our owner can do with a job. What matters most comes first. */
+function buttons(job) {
+  const openResults = (look) => job.results &&
+    button("Open results", () => command({ OpenResults: { job: job.number } }), look);
+  if (job.is_running) return [button("Cancel", () => cancel(job), "text bad"), showLines(job)];
+  if (job.is_done) return [openResults(), showLines(job), job.rounds && addRounds(job)];
+  return [button("Resume", () => resume(job)), showLines(job), openResults("text")];
+}
+
+function showLines({ number, last_line }) {
+  const isOpen = opened === number;
+  const openOrClose = () => {
+    opened = isOpen ? undefined : number;
+    dispatchEvent(new Event("refresh"));
+  };
+  return last_line && button(isOpen ? "Show less" : "Show more", openOrClose, "text");
 }
 
 async function cancel({ number, name }) {
   const agrees = await askOwner({
     title: `Cancel ${name}?`,
-    text: "It stops on all machines. The results that are ready stay.",
+    text: "It stops on all machines. The results that are ready stay, and you can resume it later.",
     yes: "Cancel the job",
   });
   if (agrees) await command({ Cancel: { job: number } });
 }
 
+const resume = ({ number }) => command({ Resume: { job: number, follow: false } });
+
+function addRounds(job) {
+  const onclick = async () => {
+    const agrees = await askOwner({
+      title: `More rounds for ${job.name}?`,
+      text: `First write a larger number of rounds in ${job.manifest} and save it. Then the job `
+        + "goes on from its last round.",
+      yes: "Resume the job",
+    });
+    if (agrees) await resume(job);
+  };
+  return button("More rounds", onclick, "text");
+}
+
 /** One cell for each unit. The units of a round are on top of each other. */
 function grid({ rounds, units_per_round, units }) {
-  const cells = (round) =>
-    Array.from({ length: units_per_round }, (_, unit) => cell(units[round]?.[unit]));
-  const column = (_, round) => make("div", { class: "round" }, ...cells(round));
-  const columns = rounds === null ? cells(0) : Array.from({ length: rounds }, column);
+  const cells = (round, length) => Array.from({ length }, (_, unit) => cell(units[round]?.[unit]));
+  // The number of units may have changed when the job was resumed.
+  const column = (_, round) =>
+    make("div", { class: "round" }, ...cells(round, units[round]?.length ?? units_per_round));
+  const columns =
+    rounds === null ? cells(0, units_per_round) : Array.from({ length: rounds }, column);
   const hasNames = units_per_round * (rounds ?? 1) <= MOST_NAMES;
   return make("div", { class: hasNames ? "units" : "units small" }, ...columns);
 }

@@ -77,7 +77,7 @@ async fn the_page_works_only_for_whoever_has_the_key() {
 }
 
 #[tokio::test]
-async fn a_job_is_chosen_sent_and_cancelled_from_the_page() {
+async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
     let manifest = laptop.write_manifest(JOB);
@@ -104,6 +104,14 @@ async fn a_job_is_chosen_sent_and_cancelled_from_the_page() {
 
     page.command(json!({"Cancel": {"job": 1}})).await.unwrap();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
+    let shown = &page.status().await["jobs"][0];
+    assert_eq!((&shown["is_running"], &shown["is_done"]), (&json!(false), &json!(false)));
+
+    page.command(json!({"Resume": {"job": 1, "follow": false}})).await.unwrap();
+    laptop.node.jobs.find(1).unwrap().progress.wait_for_the_end().await;
+    let shown = &page.status().await["jobs"][0];
+    assert_eq!((&shown["state"], &shown["is_done"]), (&json!("done"), &json!(true)));
+    assert_eq!(shown["manifest"], json!(manifest));
 }
 
 #[tokio::test]

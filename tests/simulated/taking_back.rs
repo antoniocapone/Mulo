@@ -11,7 +11,8 @@ use mulo::net::protocol::{Conversation, Message};
 use mulo::settings::Changes;
 use mulo::worker;
 
-use crate::names::{connect_to, say};
+use crate::names::{connect_again, connect_to, hear, say};
+use crate::notices::wait_to_be_asked;
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until, your_turn};
 
 /// A unit takes two seconds, and a machine runs two of them at a time.
@@ -90,6 +91,25 @@ async fn a_node_that_is_closed_has_not_failed() {
     assert_eq!(job.times_shown("pc has stopped unit"), 2, "{:?}", job.lines);
     assert!(!job.has_shown("failed"), "{:?}", job.lines);
     assert_eq!(pc.history_with(&laptop).given, 0.0);
+}
+
+/// It has two connections, like two nodes that have called each other. So after
+/// the first goodbye we ask it again.
+#[tokio::test]
+async fn a_node_that_is_closed_while_we_ask_for_a_turn_has_not_failed() {
+    let laptop = Machine::named("laptop").start().await;
+    let (us, first) = connect_to(&laptop).await;
+    let second = connect_again(&us, &laptop).await;
+    for connection in [first, second] {
+        assert_eq!(hear(&connection).await, "welcome");
+        assert!(hear(&connection).await.contains("laptop"));
+        tokio::spawn(async move {
+            wait_to_be_asked(&connection).await;
+            connection.close(0_u32.into(), b"");
+        });
+    }
+    let job = laptop.submit(Job { run: r#"["train", "200"]"#, ..LONG_UNITS }).await.unwrap();
+    assert!(!job.has_shown("not using friend"), "{:?}", job.lines);
 }
 
 #[tokio::test]

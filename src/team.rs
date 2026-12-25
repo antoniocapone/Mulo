@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use crate::availability::{Availability, on_the_clock};
 use crate::job::Needs;
 use crate::jobs::Job;
-use crate::net::NodeId;
+use crate::net::{self, NodeId};
 use crate::node::Node;
 use crate::quantity::TimeSpan;
 use crate::requester::{self, Answer, GrantedTurn};
@@ -155,6 +155,11 @@ impl Team {
                 reason
             }
             Ok(Answer::Refused(reason)) => reason,
+            // Its owner has just stopped it, so there is nothing wrong with it.
+            Err(error) if net::means_goodbye(&error) => {
+                self.leave_alone(worker);
+                return None;
+            }
             Err(error) => {
                 self.count_failure(worker, &error);
                 return None;

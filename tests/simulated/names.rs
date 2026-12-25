@@ -78,10 +78,15 @@ pub async fn connect_to(machine: &SimulatedNode) -> (Endpoint, Connection) {
     let us = Endpoint::builder(presets::Minimal).bind().await.unwrap();
     let friend = TrustedNode { id: us.id(), name: "friend".into(), address: None };
     machine.node.ledger.trust(&friend).unwrap();
+    let connection = connect_again(&us, machine).await;
+    (us, connection)
+}
+
+/// The same, for someone that it trusts already.
+pub async fn connect_again(us: &Endpoint, machine: &SimulatedNode) -> Connection {
     let address = TransportAddr::Ip(([127, 0, 0, 1], machine.node.network.port()).into());
     let address = EndpointAddr::from_parts(machine.node.id, [address]);
-    let connection = us.connect(address, PROTOCOL).await.unwrap();
-    (us, connection)
+    us.connect(address, PROTOCOL).await.unwrap()
 }
 
 /// Says something on a stream that goes one way, as machines do to introduce
@@ -94,7 +99,7 @@ pub async fn say(connection: &Connection, text: &[u8]) {
 }
 
 /// The next thing that a machine says on a stream that goes one way.
-async fn hear(connection: &Connection) -> String {
+pub async fn hear(connection: &Connection) -> String {
     let listen = async {
         let mut stream = connection.accept_uni().await.unwrap();
         String::from_utf8(stream.read_to_end(100).await.unwrap()).unwrap()

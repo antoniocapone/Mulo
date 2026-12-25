@@ -2,6 +2,8 @@
 //!
 //! This is only bookkeeping. `scheduler.rs` talks to the workers.
 
+use std::collections::BTreeMap;
+
 use crate::audit::Opinion;
 use crate::job::WorkUnit;
 use crate::net::NodeId;
@@ -37,8 +39,17 @@ enum State {
 }
 
 impl Round {
-    pub fn new(units: Vec<WorkUnit>) -> Round {
-        let start = |unit| Progress { unit, state: State::ToDo, failures: 0 };
+    /// Starts a round. Some of its units may already be `done_by` someone, if
+    /// the job goes on after a stop. What they gave back is saved.
+    pub fn new(units: Vec<WorkUnit>, done_by: &BTreeMap<u32, NodeId>) -> Round {
+        let start = |unit: WorkUnit| {
+            let state = done_by.get(&unit.unit).map_or(State::ToDo, |worker| State::Done {
+                opinion: Opinion { worker: *worker, delivery: Delivery::default() },
+                confirmed: false,
+                saved: true,
+            });
+            Progress { unit, state, failures: 0 }
+        };
         Round { units: units.into_iter().map(start).collect() }
     }
 
@@ -130,7 +141,7 @@ impl Round {
 
     /// The results to save now: those of the units that are settled, unless
     /// they have been saved before.
-    pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(WorkUnit, Delivery)> {
+    pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(WorkUnit, Opinion)> {
         let mut results = Vec::new();
         for Progress { unit, state, .. } in &mut self.units {
             if let State::Done { opinion, saved, .. } = state
@@ -138,7 +149,7 @@ impl Round {
                 && is_settled(unit.unit)
             {
                 *saved = true;
-                results.push((unit.clone(), opinion.delivery.clone()));
+                results.push((unit.clone(), opinion.clone()));
             }
         }
         results
@@ -154,13 +165,13 @@ impl Round {
         self.units.iter().map(state).collect()
     }
 
-    /// What the units gave back, in order.
-    pub fn into_deliveries(self) -> Vec<Delivery> {
-        let delivery = |progress: Progress| match progress.state {
-            State::Done { opinion, .. } => Some(opinion.delivery),
+    /// What the units gave back, and who did them, in order.
+    pub fn into_opinions(self) -> Vec<Opinion> {
+        let opinion = |progress: Progress| match progress.state {
+            State::Done { opinion, .. } => Some(opinion),
             _ => None,
         };
-        self.units.into_iter().filter_map(delivery).collect()
+        self.units.into_iter().filter_map(opinion).collect()
     }
 }
 
@@ -188,7 +199,7 @@ pub mod tests {
     }
 
     fn round_of(units: u32) -> Round {
-        Round::new((0..units).map(unit).collect())
+        Round::new((0..units).map(unit).collect(), &BTreeMap::new())
     }
 
     fn result_of(worker: NodeId) -> Opinion {
@@ -250,7 +261,18 @@ pub mod tests {
         round.confirm(1, result_of(liar));
         round.hand_out(liar, 1.0).unwrap();
         assert_eq!(round.take_back_from(liar).len(), 2);
-        assert_eq!(round.into_deliveries().len(), 2);
+        assert_eq!(round.into_opinions().len(), 2);
+    }
+
+    #[test]
+    fn a_unit_done_before_a_stop_is_not_done_again_unless_a_liar_did_it() {
+        let (liar, honest) = (someone(1), someone(2));
+        let done_by = BTreeMap::from([(0, honest), (2, liar)]);
+        let mut round = Round::new((0..3).map(unit).collect(), &done_by);
+        assert_eq!(round.hand_out(honest, 1.0).unwrap().unit, 1);
+        assert!(round.hand_out(honest, 1.0).is_none());
+        assert!(round.take_unsaved(|_| true).is_empty(), "their results are already saved");
+        assert_eq!(round.take_back_from(liar)[0].unit, 2);
     }
 
     #[test]

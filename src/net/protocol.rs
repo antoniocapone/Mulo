@@ -103,7 +103,7 @@ impl Conversation {
     pub async fn fetch_missing(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
         let mut seen = HashSet::new();
         let missing: Vec<&UnitFile> =
-            files.iter().filter(|file| !store.has(file.hash) && seen.insert(file.hash)).collect();
+            files.iter().filter(|file| !store.has(file) && seen.insert(file.hash)).collect();
         let hashes = missing.iter().map(|file| file.hash).collect();
         self.say(&Message::SendFiles(hashes)).await?;
         let time = time_to_send(total_size(missing.iter().copied()));

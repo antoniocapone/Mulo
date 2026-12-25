@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::net::NodeId;
@@ -36,11 +37,13 @@ pub enum UnitState {
     DoneBy(NodeId),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum End {
     Done,
     Failed(String),
     Cancelled,
+    /// The node is closing. The job goes on when it starts again.
+    Interrupted,
 }
 
 impl Progress {

@@ -2,42 +2,49 @@
 //!
 //! They belong to the node, not to whoever sent them. So they go on when a
 //! terminal or a page is closed, until they end or their owner cancels them.
+//! Not even the end of the node is the end of its jobs: when it starts again,
+//! they go on.
 
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use tokio::sync::Notify;
+use tokio::sync::SetOnce;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
+use crate::diary::Diary;
 use crate::job::{Manifest, Work};
 use crate::node::Node;
 use crate::progress::{End, Progress, UnitState};
 use crate::quantity::count;
-use crate::saving::ResultsFolder;
+use crate::saving;
 use crate::submit;
 
 /// Jobs that have ended are remembered as long as there are no more than these.
 const MOST_JOBS: usize = 50;
+/// How long the jobs of a node that has just started wait for other machines.
+const TIME_TO_ARRIVE: Duration = Duration::from_secs(30);
 
-#[derive(Default)]
-pub struct Jobs(Mutex<List>);
-
-#[derive(Default)]
-struct List {
+pub struct Jobs {
     /// In the order in which they were sent.
-    jobs: Vec<Arc<Job>>,
-    last_number: u32,
+    list: Mutex<Vec<Arc<Job>>>,
+    pub diary: Arc<Diary>,
 }
 
 pub struct Job {
     /// What its owner calls it. Names may be the same.
     pub number: u32,
+    /// Where its manifest is.
+    pub path: PathBuf,
+    /// What the manifest said when the job was sent.
     pub manifest: Manifest,
     pub results: PathBuf,
     pub progress: Progress,
-    cancelled: Notify,
+    /// How it has to end, if it was asked to stop.
+    stop: SetOnce<End>,
 }
 
 /// Where the results go, unless the owner says otherwise.
@@ -59,30 +66,84 @@ pub fn start(node: &Arc<Node>, path: &Path, results: Option<&Path>) -> Result<Ar
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
     let manifest = Manifest::read(path)?;
     let results = results.map_or_else(|| usual_results(path, &manifest.job.name), Path::to_owned);
-    let folder = ResultsFolder::create(&results, &manifest.work, node.store.clone())?;
-    let job = node.jobs.add(manifest, results);
-    tokio::spawn(carry_through(node.clone(), job.clone(), folder));
+    saving::create_folder(&results)?;
+    let job = node.jobs.add(path, manifest, &results);
+    let job = job.inspect_err(|_| saving::delete_folder_if_empty(&results))?;
+    let work = submit::run_job(node.clone(), job.clone());
+    tokio::spawn(carry_through(node.clone(), job.clone(), work));
     Ok(job)
 }
 
-/// Runs a job until it ends, for whatever reason.
-async fn carry_through(node: Arc<Node>, job: Arc<Job>, folder: ResultsFolder) {
-    let mut work = JoinSet::new();
-    work.spawn(submit::run_job(node, job.manifest.clone(), folder, job.progress.clone()));
+/// Goes on with the jobs that were interrupted when the node stopped.
+pub fn go_on(node: &Arc<Node>) {
+    for job in node.jobs.list().into_iter().filter(|job| !job.has_ended()) {
+        let work = do_the_rest(node.clone(), job.clone());
+        tokio::spawn(carry_through(node.clone(), job, work));
+    }
+}
+
+/// Does what is left of a job, once the other machines are here. Without waiting
+/// for them, a node that has just started would do by itself what a faster
+/// machine does better.
+async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
+    let trusted = node.ledger.trusted_nodes()?;
+    let names_of_the_missing = || {
+        let connected = node.network.connected();
+        let missing = trusted.iter().filter(|other| !connected.contains(&other.id));
+        missing.map(|other| other.name.as_str()).collect::<Vec<_>>().join(" and ")
+    };
+    let (names, seconds) = (names_of_the_missing(), TIME_TO_ARRIVE.as_secs());
+    if !names.is_empty() {
+        job.progress.tell(format!("waiting for {names}, for {seconds} seconds at most"));
+    }
+    let mut changes = node.network.changes();
+    let all_are_here = changes.wait_for(|()| names_of_the_missing().is_empty());
+    // Whoever is late can still join later.
+    let _ = timeout(TIME_TO_ARRIVE, all_are_here).await;
+    submit::run_job(node.clone(), job).await
+}
+
+/// Follows the work of a job until it ends, for whatever reason.
+async fn carry_through(
+    node: Arc<Node>,
+    job: Arc<Job>,
+    work: impl Future<Output = Result<()>> + Send + 'static,
+) {
+    let mut tasks = JoinSet::new();
+    tasks.spawn(work);
     let end = tokio::select! {
-        Some(result) = work.join_next() => match result.map_err(anyhow::Error::from).flatten() {
+        Some(result) = tasks.join_next() => match result.map_err(anyhow::Error::from).flatten() {
             Ok(()) => End::Done,
             Err(error) => End::Failed(format!("{error:#}")),
         },
-        () = job.cancelled.notified() => End::Cancelled,
+        end = job.stop.wait() => end.clone(),
     };
-    work.shutdown().await;
+    tasks.shutdown().await;
+    if end != End::Interrupted {
+        saving::delete_folder_if_empty(&job.results);
+        if let Err(error) = node.jobs.diary.job_has_ended(job.number, &end) {
+            job.progress.tell(format!(
+                "cannot write down that this job has ended, so it will go on when the node starts \
+                 again: {error:#}"
+            ));
+        }
+    }
     job.progress.end(end);
 }
 
 impl Jobs {
+    /// Remembers the jobs that are in the diary.
+    pub fn open(path: &Path) -> Result<Jobs> {
+        let diary = Diary::open(path)?;
+        let jobs = diary.jobs().with_context(|| {
+            format!("cannot read {}: delete it if you can do without your old jobs", path.display())
+        })?;
+        let list = Mutex::new(jobs.into_iter().map(Arc::new).collect());
+        Ok(Jobs { list, diary: Arc::new(diary) })
+    }
+
     pub fn list(&self) -> Vec<Arc<Job>> {
-        self.0.lock().unwrap().jobs.clone()
+        self.list.lock().unwrap().clone()
     }
 
     pub fn find(&self, number: u32) -> Result<Arc<Job>> {
@@ -90,40 +151,45 @@ impl Jobs {
         job.with_context(|| format!("there is no job {number}: \"mulo jobs\" lists them"))
     }
 
-    /// Cancels all jobs, because the node is closing. Returns when nothing of
+    /// Interrupts all jobs, because the node is closing. Returns when nothing of
     /// them is running any more.
     pub async fn stop_everything(&self) {
         let jobs = self.list();
-        jobs.iter().for_each(|job| job.cancel());
+        jobs.iter().for_each(|job| job.stop(End::Interrupted));
         for job in jobs {
             job.progress.wait_for_the_end().await;
         }
     }
 
-    fn add(&self, manifest: Manifest, results: PathBuf) -> Arc<Job> {
-        let mut list = self.0.lock().unwrap();
-        while list.jobs.len() >= MOST_JOBS
-            && let Some(oldest) = list.jobs.iter().position(|job| job.has_ended())
+    fn add(&self, path: &Path, manifest: Manifest, results: &Path) -> Result<Arc<Job>> {
+        let mut list = self.list.lock().unwrap();
+        while list.len() >= MOST_JOBS
+            && let Some(oldest) = list.iter().position(|job| job.has_ended())
         {
-            list.jobs.remove(oldest);
+            self.diary.forget(list[oldest].number)?;
+            list.remove(oldest);
         }
-        list.last_number += 1;
-        let job = Arc::new(Job {
-            number: list.last_number,
-            manifest,
-            results,
-            progress: Progress::default(),
-            cancelled: Notify::new(),
-        });
-        list.jobs.push(job.clone());
-        job
+        let number = self.diary.add(path, &manifest, results)?;
+        let job = Arc::new(Job::new(number, path.into(), manifest, results.into()));
+        list.push(job.clone());
+        Ok(job)
     }
 }
 
 impl Job {
+    pub fn new(number: u32, path: PathBuf, manifest: Manifest, results: PathBuf) -> Job {
+        let (progress, stop) = (Progress::default(), SetOnce::new());
+        Job { number, path, manifest, results, progress, stop }
+    }
+
     /// Stops the job soon. What it has saved so far stays.
     pub fn cancel(&self) {
-        self.cancelled.notify_one();
+        self.stop(End::Cancelled);
+    }
+
+    fn stop(&self, end: End) {
+        // Whoever was first decides how it ends.
+        let _ = self.stop.set(end);
     }
 
     pub fn has_ended(&self) -> bool {
@@ -133,52 +199,55 @@ impl Job {
     /// How it is going, in a few words.
     pub fn describe(&self) -> String {
         let report = self.progress.report();
-        let is_done = |unit: &&UnitState| matches!(unit, UnitState::DoneBy(_));
-        let units_done = |round: &Vec<UnitState>| round.iter().filter(is_done).count() as u32;
+        let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
         match (&report.end, &self.manifest.work) {
             (Some(End::Done), _) => "done".into(),
             (Some(End::Failed(reason)), _) => format!("failed: {reason}"),
             (Some(End::Cancelled), _) => "cancelled".into(),
+            (Some(End::Interrupted), _) => "interrupted until the node starts again".into(),
             (None, Work::Map { units }) => {
-                let done: u32 = report.rounds.iter().map(units_done).sum();
+                let done = report.rounds.iter().flatten().filter(|unit| is_done(unit)).count();
                 format!("{done} of {} done", count(*units, "unit"))
             }
-            (None, Work::Rounds { rounds: all, units, .. }) => {
-                let is_over = |round: &&Vec<UnitState>| units_done(round) == *units;
+            (None, Work::Rounds { rounds, .. }) => {
+                let is_over = |units: &&Vec<_>| !units.is_empty() && units.iter().all(is_done);
                 let done = report.rounds.iter().filter(is_over).count();
-                format!("{done} of {} done", count(*all, "round"))
+                format!("{done} of {} done", count(*rounds, "round"))
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    const JOB: &str = r#"
-        [job]
-        name = "job"
-        image = "torch"
-        code = "code"
-        run = ["python", "/job/train.py"]
-        [work]
-        kind = "rounds"
-        rounds = 3
-        units = 2
-        state = "state.safetensors"
-    "#;
+    pub const INDEPENDENT: &str = "kind = \"map\"\nunits = 4";
+    pub const TRAINING: &str =
+        "kind = \"rounds\"\nrounds = 3\nunits = 2\nstate = \"state.safetensors\"";
+
+    /// The manifest of a job that is split into units in this way.
+    pub fn manifest(work: &str) -> Manifest {
+        let program = "name = \"job\"\nimage = \"torch\"\ncode = \"code\"\nrun = [\"python\"]";
+        let text = format!("[job]\n{program}\n[work]\n{work}\n[limits]\ntimeout = \"7m\"");
+        toml::from_str(&text).unwrap()
+    }
+
+    fn no_jobs() -> Jobs {
+        Jobs::open(Path::new(":memory:")).unwrap()
+    }
 
     fn add_to(jobs: &Jobs) -> Arc<Job> {
-        jobs.add(toml::from_str(JOB).unwrap(), PathBuf::new())
+        jobs.add(Path::new("/job.toml"), manifest(TRAINING), Path::new("/results")).unwrap()
     }
 
     #[test]
     fn old_jobs_are_forgotten_but_never_one_that_is_still_running() {
-        let jobs = Jobs::default();
+        let jobs = no_jobs();
         let running = add_to(&jobs);
         (0..2 * MOST_JOBS).for_each(|_| add_to(&jobs).progress.end(End::Done));
         assert_eq!(jobs.list().len(), MOST_JOBS);
+        assert_eq!(jobs.diary.jobs().unwrap().len(), MOST_JOBS);
         assert!(jobs.find(running.number).is_ok());
         assert!(jobs.find(running.number + 1).is_err());
         assert_eq!(add_to(&jobs).number as usize, 2 * MOST_JOBS + 2);
@@ -197,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_round_counts_once_all_its_units_are_done() {
-        let job = add_to(&Jobs::default());
+        let job = add_to(&no_jobs());
         let node = crate::round::tests::someone(1);
         let (done, running) = (UnitState::DoneBy(node), UnitState::RunningOn(node));
         assert_eq!(job.describe(), "0 of 3 rounds done");

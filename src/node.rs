@@ -58,6 +58,7 @@ impl Node {
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"))?);
+        let jobs = Jobs::open(&folder.join("jobs.sqlite"))?;
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
             access: Access::new(&key),
@@ -71,7 +72,7 @@ impl Node {
             store,
             ledger,
             runner: Arc::new(runner),
-            jobs: Jobs::default(),
+            jobs,
         }))
     }
 

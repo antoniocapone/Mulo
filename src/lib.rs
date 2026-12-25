@@ -16,6 +16,7 @@ pub mod settings;
 pub mod worker;
 
 // Using other machines.
+pub mod diary;
 pub mod jobs;
 pub mod payment;
 pub mod progress;

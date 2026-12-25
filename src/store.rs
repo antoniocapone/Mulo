@@ -67,8 +67,10 @@ impl Store {
         self.folder.join(hash.to_string())
     }
 
-    pub fn has(&self, hash: FileHash) -> bool {
-        self.path(hash).exists()
+    /// Whether the file is here, and whole. A power cut may leave a file too
+    /// short, if it was still being written to the disk.
+    pub fn has(&self, file: &UnitFile) -> bool {
+        fs::metadata(self.path(file.hash)).is_ok_and(|details| details.len() == file.size)
     }
 
     pub fn read(&self, hash: FileHash) -> Result<Vec<u8>> {
@@ -154,7 +156,8 @@ impl Store {
     }
 
     /// Copies a file out of the store, replacing what was there in one go, so
-    /// that an interruption cannot leave half a file.
+    /// that an interruption cannot leave half a file. When this returns, the
+    /// file is on the disk, and not even a power cut can undo it.
     pub fn copy_out(&self, file: &UnitFile, place: &Path) -> Result<()> {
         let folder = place.parent().context("a file needs a folder")?;
         fs::create_dir_all(folder)
@@ -163,7 +166,10 @@ impl Store {
         fs::copy(self.path(file.hash), copy.path())
             .with_context(|| format!("cannot write {}", place.display()))?;
         fs::set_permissions(copy.path(), fs::Permissions::from_mode(0o644))?;
+        copy.as_file().sync_all()?;
         copy.persist(place)?;
+        // Some file systems cannot do this with a folder, and do not need it.
+        let _ = File::open(folder)?.sync_all();
         Ok(())
     }
 
@@ -185,7 +191,7 @@ impl Store {
         // The same content counts once, unless someone gives it two sizes.
         let mut seen = HashSet::new();
         let arriving =
-            files.iter().filter(|file| !self.has(file.hash) && seen.insert((file.hash, file.size)));
+            files.iter().filter(|file| !self.has(file) && seen.insert((file.hash, file.size)));
         self.make_room(total_size(arriving), &protected)?;
         for hash in &reservation.files {
             self.mark_as_used(*hash);
@@ -291,9 +297,16 @@ mod tests {
         (folder, store)
     }
 
+    /// A file with this content, which no store has yet.
+    fn file(content: &str) -> UnitFile {
+        let hash = FileHash(blake3::hash(content.as_bytes()));
+        UnitFile { path: format!("in/{content}"), hash, size: content.len() as u64 }
+    }
+
     fn add(store: &Store, content: &str) -> UnitFile {
-        let (hash, size) = store.add(content.as_bytes()).unwrap();
-        UnitFile { path: format!("in/{content}"), hash, size }
+        let file = file(content);
+        assert_eq!(store.add(content.as_bytes()).unwrap(), (file.hash, file.size));
+        file
     }
 
     #[test]
@@ -326,23 +339,30 @@ mod tests {
     #[tokio::test]
     async fn an_altered_file_is_refused() {
         let (_folder, store) = store_of(1000);
-        let promised = FileHash(blake3::hash(b"good"));
-        assert!(store.receive(&mut &b"evil"[..], promised, 4).await.is_err());
-        assert!(store.receive(&mut &b"go"[..], promised, 4).await.is_err());
-        assert!(!store.has(promised));
-        store.receive(&mut &b"good"[..], promised, 4).await.unwrap();
-        assert!(store.has(promised));
+        let promised = file("good");
+        assert!(store.receive(&mut &b"evil"[..], promised.hash, 4).await.is_err());
+        assert!(store.receive(&mut &b"go"[..], promised.hash, 4).await.is_err());
+        assert!(!store.has(&promised));
+        store.receive(&mut &b"good"[..], promised.hash, 4).await.unwrap();
+        assert!(store.has(&promised));
+    }
+
+    #[test]
+    fn a_file_that_a_power_cut_left_too_short_is_missing_until_it_arrives_again() {
+        let (_folder, store) = store_of(1000);
+        let weights = add(&store, "weights");
+        fs::remove_file(store.path(weights.hash)).unwrap();
+        fs::write(store.path(weights.hash), "").unwrap();
+        assert!(!store.has(&weights));
+        add(&store, "weights");
+        assert!(store.has(&weights));
     }
 
     #[test]
     fn a_request_that_can_never_fit_is_refused_without_deleting_anything() {
         let (_folder, store) = store_of(100);
         let useful = add(&store, "useful");
-        let huge = |name: &str, size| UnitFile {
-            path: name.into(),
-            hash: FileHash(blake3::hash(name.as_bytes())),
-            size,
-        };
+        let huge = |name: &str, size| UnitFile { size, ..file(name) };
         for files in [
             vec![huge("a", 101)],
             // Without care, their sum would be 1.
@@ -352,7 +372,7 @@ mod tests {
             vec![huge("a", 1), huge("a", 101)],
         ] {
             assert!(store.reserve(&files).is_err());
-            assert!(store.has(useful.hash));
+            assert!(store.has(&useful));
         }
     }
 
@@ -363,13 +383,10 @@ mod tests {
         let old = add(&store, "abcde");
         let reservation = store.reserve(std::slice::from_ref(&in_use)).unwrap();
 
-        let arriving =
-            UnitFile { path: "in/new".into(), hash: FileHash(blake3::hash(b"new")), size: 5 };
-        let _arriving = store.reserve(std::slice::from_ref(&arriving)).unwrap();
-        assert!(store.has(in_use.hash) && !store.has(old.hash));
+        let _arriving = store.reserve(&[file("a new")]).unwrap();
+        assert!(store.has(&in_use) && !store.has(&old));
 
-        let too_much =
-            UnitFile { path: "in/more".into(), hash: FileHash(blake3::hash(b"more")), size: 6 };
+        let too_much = file("a more");
         assert!(store.reserve(std::slice::from_ref(&too_much)).is_err());
         drop(reservation);
         assert!(store.reserve(&[too_much]).is_ok());

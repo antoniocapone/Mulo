@@ -106,13 +106,14 @@ async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) ->
         End::Done => Ok(()),
         End::Failed(reason) => bail!(reason),
         End::Cancelled => bail!("the job was cancelled"),
+        End::Interrupted => bail!("the node is closing: the job goes on when it starts again"),
     }
 }
 
 fn show_jobs(node: &Node) -> Vec<String> {
     let jobs = node.jobs.list();
     if jobs.is_empty() {
-        return vec!["No job was sent since this node has started.".into()];
+        return vec!["No job was sent yet.".into()];
     }
     let show = |job: &Arc<jobs::Job>| {
         let (number, name) = (job.number, &job.manifest.job.name);

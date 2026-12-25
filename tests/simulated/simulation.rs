@@ -26,6 +26,7 @@ use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
 
+#[derive(Clone, Copy)]
 pub struct Machine {
     pub name: &'static str,
     /// Machines of the same kind round numbers in the same way.
@@ -38,12 +39,12 @@ pub struct Machine {
 
 pub struct SimulatedNode {
     pub node: Arc<Node>,
-    name: &'static str,
+    machine: Machine,
     /// Every machine has a runtime of its own. Without it nothing in the node
     /// moves any more, as when a real machine loses power.
     runtime: Option<Runtime>,
     handle: runtime::Handle,
-    folder: TempDir,
+    folder: Arc<TempDir>,
 }
 
 /// What a job is about, in the words of the manifest.
@@ -68,23 +69,28 @@ impl Machine {
     }
 
     pub async fn start(self) -> SimulatedNode {
-        let folder = tempfile::tempdir().unwrap();
+        self.start_in(tempfile::tempdir().unwrap().into()).await
+    }
+
+    /// Starts a machine that finds in this folder what it had left there.
+    async fn start_in(self, folder: Arc<TempDir>) -> SimulatedNode {
         let runtime =
             runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let name = self.name;
         let node = runtime.spawn(self.build_node(folder.path().to_owned())).await.unwrap();
         runtime.spawn(net::run(node.clone()));
         let handle = runtime.handle().clone();
-        SimulatedNode { node, name, runtime: Some(runtime), handle, folder }
+        let node = SimulatedNode { node, machine: self, runtime: Some(runtime), handle, folder };
+        node.go_on_with_old_jobs();
+        node
     }
 
     /// Starts a machine that shares the clock of the test, where minutes can
     /// pass at once. It has no contact with others.
     pub async fn start_alone(self) -> SimulatedNode {
-        let folder = tempfile::tempdir().unwrap();
-        let name = self.name;
+        let folder = Arc::new(tempfile::tempdir().unwrap());
         let node = self.build_node(folder.path().to_owned()).await;
-        SimulatedNode { node, name, runtime: None, handle: runtime::Handle::current(), folder }
+        let handle = runtime::Handle::current();
+        SimulatedNode { node, machine: self, runtime: None, handle, folder }
     }
 
     async fn build_node(self, folder: PathBuf) -> Arc<Node> {
@@ -112,11 +118,12 @@ impl Machine {
             kind: self.kind.into(),
             speed: self.speed,
         };
-        let key = iroh::SecretKey::generate();
+        let key = node::read_or_create_key(&folder).unwrap();
         let (id, access) = (key.public(), Access::new(&key));
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
         let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite")).unwrap());
+        let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,
             name: settings.name.clone(),
@@ -128,7 +135,7 @@ impl Machine {
             network: Network::start(key, self.name, &options).await.unwrap(),
             queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
-            jobs: Jobs::default(),
+            jobs,
             access,
         })
     }
@@ -137,11 +144,17 @@ impl Machine {
 impl SimulatedNode {
     /// Sends a job from this node and waits for its results.
     pub async fn submit(&self, job: Job<'_>) -> Result<FinishedJob, String> {
-        let job = self.start_job(job);
+        let number = self.start_job(job).number;
+        self.wait_for(number).await
+    }
+
+    /// Waits for the results of a job that is running.
+    pub async fn wait_for(&self, job: u32) -> Result<FinishedJob, String> {
+        let job = self.node.jobs.find(job).unwrap();
         match job.progress.wait_for_the_end().await {
             End::Done => {}
             End::Failed(reason) => return Err(reason),
-            End::Cancelled => panic!("nobody should have cancelled this job"),
+            end => panic!("nobody should have stopped this job: {end:?}"),
         }
         let lines = job.progress.report().lines.iter().cloned().collect();
         Ok(FinishedJob { results: job.results.clone(), lines })
@@ -155,6 +168,11 @@ impl SimulatedNode {
         job.progress.wait_for_the_end().await;
     }
 
+    fn go_on_with_old_jobs(&self) {
+        let _runtime = self.handle.enter();
+        jobs::go_on(&self.node);
+    }
+
     /// Sends a job from this node, without waiting for it.
     pub fn start_job(&self, job: Job<'_>) -> Arc<jobs::Job> {
         let _runtime = self.handle.enter();
@@ -162,7 +180,7 @@ impl SimulatedNode {
     }
 
     pub fn write_manifest(&self, job: Job<'_>) -> PathBuf {
-        let folder = tempfile::tempdir_in(&self.folder).unwrap().keep();
+        let folder = tempfile::tempdir_in(self.folder.path()).unwrap().keep();
         fs::create_dir(folder.join("code")).unwrap();
         fs::write(folder.join("code/script"), "the fake runner ignores this").unwrap();
         let Job { run, work, limits, verify } = job;
@@ -189,7 +207,7 @@ impl SimulatedNode {
     /// Decides to trust another node, as its owner would.
     pub fn trust(&self, other: &SimulatedNode) {
         let address = Some(([127, 0, 0, 1], other.node.network.port()).into());
-        let other = TrustedNode { id: other.node.id, name: other.name.into(), address };
+        let other = TrustedNode { id: other.node.id, name: other.node.name.clone(), address };
         self.node.ledger.trust(&other).unwrap();
         self.node.network.trust_has_changed();
     }
@@ -218,6 +236,15 @@ impl SimulatedNode {
     /// Switches the machine off without any warning.
     pub fn pull_the_plug(self) {
         drop(self);
+    }
+
+    /// The same, but then someone switches it on again.
+    pub async fn crash_and_start_again(self) -> SimulatedNode {
+        let (machine, folder) = (self.machine, self.folder.clone());
+        self.pull_the_plug();
+        let is_off = || node::lock(folder.path()).is_ok();
+        wait_until("the machine to be off", is_off).await;
+        machine.start_in(folder).await
     }
 }
 

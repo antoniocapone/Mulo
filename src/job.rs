@@ -15,7 +15,7 @@ use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
 
 /// The file that describes a job, such as `examples/unet/train.toml`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub job: Program,
@@ -29,7 +29,7 @@ pub struct Manifest {
     pub verify: Verify,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Program {
     pub name: String,
@@ -81,7 +81,7 @@ pub enum GpuUse {
 }
 
 /// How the requester makes sure that results are right.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Verify {
     /// The share of units, from 0 to 1, that a second machine repeats.

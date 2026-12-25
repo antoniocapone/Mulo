@@ -104,12 +104,16 @@ impl Scheduler {
         }
     }
 
-    /// Runs all units of a round, and saves their results. Returns what they
-    /// gave back, in order.
-    pub async fn run_round(&mut self, units: Vec<WorkUnit>) -> Result<Vec<Delivery>> {
+    /// Runs the units of a round, except those that are already `done_by`
+    /// someone, and saves their results. Returns what they gave back, in order.
+    pub async fn run_round(
+        &mut self,
+        units: Vec<WorkUnit>,
+        done_by: &BTreeMap<u32, NodeId>,
+    ) -> Result<Vec<Opinion>> {
         let number = units[0].round;
         let mut current = CurrentRound {
-            round: Round::new(units),
+            round: Round::new(units, done_by),
             audit: Audit::new(self.node.id, self.manifest.verify.tolerance.is_some()),
             runs: JoinSet::new(),
             unpaid: Vec::new(),
@@ -134,7 +138,7 @@ impl Scheduler {
         // It is too late for more opinions, so what we have is final.
         current.audit = Audit::new(self.node.id, false);
         self.settle(&mut current).await?;
-        Ok(current.round.into_deliveries())
+        Ok(current.round.into_opinions())
     }
 
     /// Whether every unit has a result, and nobody is giving a second opinion
@@ -365,8 +369,8 @@ impl Scheduler {
     /// for them.
     async fn settle(&mut self, current: &mut CurrentRound) -> Result<()> {
         let is_settled = |unit| !current.audit.is_watching(unit);
-        for (unit, delivery) in current.round.take_unsaved(is_settled) {
-            self.results.save(&unit, &delivery)?;
+        for (unit, opinion) in current.round.take_unsaved(is_settled) {
+            self.results.save(&unit, &opinion)?;
         }
         let unpaid = current.unpaid.extract_if(.., |unpaid| is_settled(unpaid.unit.unit));
         self.pay(unpaid.collect()).await

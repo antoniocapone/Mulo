@@ -8,5 +8,6 @@ mod jobs;
 mod measurements;
 mod network;
 mod page;
+mod restarts;
 mod simulation;
 mod waiting;

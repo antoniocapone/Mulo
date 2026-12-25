@@ -1,147 +1,291 @@
-//! Saves the results of a job where its owner wants them.
+//! Saves the results of a job where its owner wants them, and tells the diary.
+//!
+//! The order matters, because the node may stop at any moment. The diary says
+//! that something is done only once it is on the disk. So at worst something is
+//! done twice, but nothing is ever missing.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
+use crate::audit::Opinion;
+use crate::diary::Diary;
 use crate::job::{UnitFile, Work, WorkUnit};
-use crate::requester::Delivery;
-use crate::store::Store;
+use crate::jobs::Job;
+use crate::net::NodeId;
+use crate::store::{Reservation, Store};
 
 /// The folder of one job. Nobody else uses it, so nothing is ever overwritten.
 pub struct ResultsFolder {
     path: PathBuf,
     store: Arc<Store>,
-    /// The result that holds the state, if this job has one.
+    diary: Arc<Diary>,
+    /// The number of the job in the diary.
+    job: u32,
+    /// The result that holds the state, if this job has rounds.
     state: Option<String>,
 }
 
+/// Creates the folder of a new job. It must not be there yet.
+pub fn create_folder(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create the folder {}", parent.display()))?;
+    }
+    match fs::create_dir(path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            bail!("{} already exists: delete it, or choose another folder", path.display())
+        }
+        result => result.with_context(|| format!("cannot create the folder {}", path.display())),
+    }
+}
+
+/// A job that saved nothing leaves no folder behind, which would only be in the
+/// way the next time.
+pub fn delete_folder_if_empty(path: &Path) {
+    // This fails if there is anything inside.
+    let _ = fs::remove_dir(path);
+}
+
 impl ResultsFolder {
-    /// Creates the folder. It must not be there yet.
-    pub fn create(path: &Path, work: &Work, store: Arc<Store>) -> Result<ResultsFolder> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("cannot create the folder {}", parent.display()))?;
-        }
-        match fs::create_dir(path) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                bail!("{} already exists: delete it, or choose another folder", path.display())
-            }
-            result => {
-                result.with_context(|| format!("cannot create the folder {}", path.display()))?
-            }
-        }
-        let state = match work {
+    /// Opens the folder of a job, or creates it again if it is gone.
+    pub fn open(job: &Job, store: Arc<Store>, diary: Arc<Diary>) -> Result<ResultsFolder> {
+        let path = job.results.clone();
+        fs::create_dir_all(&path)
+            .with_context(|| format!("cannot create the folder {}", path.display()))?;
+        let state = match &job.manifest.work {
             Work::Map { .. } => None,
             Work::Rounds { state, .. } => Some(state.clone()),
         };
-        Ok(ResultsFolder { path: path.to_owned(), store, state })
+        Ok(ResultsFolder { path, store, diary, job: job.number, state })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// How many rounds are over.
+    pub fn rounds_done(&self) -> Result<u32> {
+        Ok(self.diary.units_done(self.job)?.len() as u32)
     }
 
-    /// Saves what a unit gave back. Its state is left out, because it only
-    /// matters once it is averaged with the others.
-    pub fn save(&self, unit: &WorkUnit, delivery: &Delivery) -> Result<()> {
-        let folder = self.folder_of(unit);
-        for file in &delivery.results {
+    /// Who did the units that are done, if they do not depend on each other. If
+    /// the owner has deleted the results of some, those have to be done again.
+    pub fn units_done(&self) -> Result<BTreeMap<u32, NodeId>> {
+        let mut done_by = self.diary.units_done(self.job)?.pop().unwrap_or_default();
+        done_by.retain(|unit, _| self.folder_of(0, *unit).exists());
+        Ok(done_by)
+    }
+
+    /// Saves what a unit gave back, in place of what an interrupted attempt may
+    /// have left. The state is left out, because it only matters once it is
+    /// averaged with the others.
+    pub fn save(&self, unit: &WorkUnit, opinion: &Opinion) -> Result<()> {
+        self.discard(unit)?;
+        let folder = self.folder_of(unit.round, unit.unit);
+        for file in &opinion.delivery.results {
             if Some(&file.path) != self.state.as_ref() {
                 self.store.copy_out(file, &folder.join(file.safe_path()?))?;
             }
+        }
+        if self.state.is_none() {
+            self.diary.unit_is_done(self.job, unit.unit, opinion.worker)?;
         }
         Ok(())
     }
 
     /// Deletes what a unit gave back, because it turned out to be wrong.
     pub fn discard(&self, unit: &WorkUnit) -> Result<()> {
-        let folder = self.folder_of(unit);
-        match fs::remove_dir_all(&folder) {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            result => result.with_context(|| format!("cannot delete {}", folder.display())),
+        if self.state.is_none() {
+            self.diary.unit_is_not_done(self.job, unit.unit)?;
         }
+        delete_folder(&self.folder_of(unit.round, unit.unit))
     }
 
-    /// Saves the state at the end of a round, in place of the previous one.
-    pub fn save_state(&self, average: &UnitFile, name: &str) -> Result<()> {
-        self.store.copy_out(average, &self.path.join("state").join(name))
+    /// Deletes what an interrupted round may have left. When it starts again, it
+    /// may have fewer units than before.
+    pub fn discard_round(&self, round: u32) -> Result<()> {
+        delete_folder(&self.folder_of_round(round))
     }
 
-    fn folder_of(&self, unit: &WorkUnit) -> PathBuf {
-        let name = format!("unit-{}", unit.unit);
+    /// Saves the state at the end of a round, in place of the previous one. The
+    /// job will never do this round again.
+    pub fn save_round(&self, round: u32, opinions: &[Opinion], state: &UnitFile) -> Result<()> {
+        self.store.copy_out(state, &self.place_of_state(state)?)?;
+        let workers: Vec<NodeId> = opinions.iter().map(|opinion| opinion.worker).collect();
+        self.diary.round_is_over(self.job, round, &workers, state)
+    }
+
+    /// The state at the end of the last round, protected in the store. If the
+    /// store has lost it, there still is a copy here.
+    pub fn last_state(&self) -> Result<Option<(UnitFile, Reservation)>> {
+        let Some(state) = self.diary.state_of(self.job)? else { return Ok(None) };
+        let kept = self.store.reserve(slice::from_ref(&state))?;
+        if !self.store.has(&state) {
+            let copy = self.place_of_state(&state)?;
+            let is_right = self.store.add_file(&copy).is_ok_and(|(hash, _)| hash == state.hash);
+            ensure!(
+                is_right,
+                "{} is missing or has changed, and without it the job cannot go on: submit it \
+                 again, to start from the beginning",
+                copy.display()
+            );
+        }
+        Ok(Some((state, kept)))
+    }
+
+    fn folder_of(&self, round: u32, unit: u32) -> PathBuf {
+        let name = format!("unit-{unit}");
         match self.state {
             None => self.path.join(name),
-            Some(_) => self.path.join(format!("round-{}", unit.round)).join(name),
+            Some(_) => self.folder_of_round(round).join(name),
         }
+    }
+
+    fn folder_of_round(&self, round: u32) -> PathBuf {
+        self.path.join(format!("round-{round}"))
+    }
+
+    fn place_of_state(&self, state: &UnitFile) -> Result<PathBuf> {
+        Ok(self.path.join("state").join(state.safe_path()?))
     }
 }
 
-impl Drop for ResultsFolder {
-    /// A job that saved nothing leaves no folder behind, which would only be in
-    /// the way the next time. This fails if there is anything inside.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir(&self.path);
+/// Deletes a folder and all that is inside, if it exists.
+fn delete_folder(folder: &Path) -> Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result.with_context(|| format!("cannot delete {}", folder.display())),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::Manifest;
+    use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::quantity::Size;
-    use crate::round::tests::unit;
+    use crate::requester::Delivery;
+    use crate::round::tests::{someone, unit};
 
-    /// A place for the results of a job, and what one of its units gave back.
-    fn job(work: Work) -> (tempfile::TempDir, Result<ResultsFolder>, Delivery) {
+    const STATE: &str = "state.safetensors";
+
+    /// A job that was just sent, and what one of its units gave back.
+    struct Setting {
+        _folder: tempfile::TempDir,
+        results: ResultsFolder,
+        opinion: Opinion,
+    }
+
+    fn setting(manifest: Manifest) -> Setting {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().join("files"), Size::gigabytes(1)).unwrap();
-        let results = ["scores.json", "state.safetensors"].map(|name| {
+        let mut delivery = Delivery::default();
+        delivery.results.extend(["scores.json", STATE].map(|name| {
             let (hash, size) = store.add(name.as_bytes()).unwrap();
             UnitFile { path: name.into(), hash, size }
-        });
-        let mut delivery = Delivery::default();
-        delivery.results.extend(results);
-        let results = ResultsFolder::create(&folder.path().join("a/b"), &work, Arc::new(store));
-        (folder, results, delivery)
+        }));
+        let diary = Diary::open(Path::new(":memory:")).unwrap();
+        let (path, place) = (folder.path().join("job.toml"), folder.path().join("results"));
+        let number = diary.add(&path, &manifest, &place).unwrap();
+        let job = Job::new(number, path, manifest, place);
+        let results = ResultsFolder::open(&job, store.into(), diary.into()).unwrap();
+        let opinion = Opinion { worker: someone(1), delivery };
+        Setting { _folder: folder, results, opinion }
+    }
+
+    impl Setting {
+        fn has(&self, result: &str) -> bool {
+            self.results.path.join(result).exists()
+        }
+
+        fn state(&self) -> &UnitFile {
+            &self.opinion.delivery.results[1]
+        }
     }
 
     #[test]
     fn independent_units_save_everything_and_rounds_leave_the_state_out() {
-        let (folder, results, delivery) = job(Work::Map { units: 2 });
-        results.unwrap().save(&unit(1), &delivery).unwrap();
-        assert!(folder.path().join("a/b/unit-1/scores.json").exists());
-        assert!(folder.path().join("a/b/unit-1/state.safetensors").exists());
+        let independent = setting(manifest(INDEPENDENT));
+        independent.results.save(&unit(1), &independent.opinion).unwrap();
+        assert!(
+            independent.has("unit-1/scores.json") && independent.has("unit-1/state.safetensors")
+        );
 
-        let state = "state.safetensors".to_owned();
-        let (folder, results, delivery) = job(Work::Rounds { rounds: 2, units: 2, state });
-        results.unwrap().save(&unit(1), &delivery).unwrap();
-        assert!(folder.path().join("a/b/round-0/unit-1/scores.json").exists());
-        assert!(!folder.path().join("a/b/round-0/unit-1/state.safetensors").exists());
+        let training = setting(manifest(TRAINING));
+        training.results.save(&unit(1), &training.opinion).unwrap();
+        assert!(training.has("round-0/unit-1/scores.json"));
+        assert!(!training.has("round-0/unit-1/state.safetensors"));
     }
 
     #[test]
-    fn what_turned_out_to_be_wrong_is_deleted() {
-        let (folder, results, delivery) = job(Work::Map { units: 2 });
-        let results = results.unwrap();
-        results.save(&unit(0), &delivery).unwrap();
-        results.save(&unit(1), &delivery).unwrap();
-        results.discard(&unit(0)).unwrap();
-        results.discard(&unit(0)).unwrap();
-        assert!(!folder.path().join("a/b/unit-0").exists());
-        assert!(folder.path().join("a/b/unit-1").exists());
+    fn what_turned_out_to_be_wrong_is_deleted_and_no_longer_done() {
+        let job = setting(manifest(INDEPENDENT));
+        job.results.save(&unit(0), &job.opinion).unwrap();
+        job.results.save(&unit(1), &job.opinion).unwrap();
+        job.results.discard(&unit(0)).unwrap();
+        job.results.discard(&unit(0)).unwrap();
+        assert!(!job.has("unit-0") && job.has("unit-1"));
+        assert_eq!(job.results.units_done().unwrap(), BTreeMap::from([(1, someone(1))]));
+    }
+
+    #[test]
+    fn nothing_is_left_of_an_attempt_that_was_interrupted() {
+        let job = setting(manifest(TRAINING));
+        for file in ["round-0/unit-1/half.json", "round-0/unit-7/scores.json"] {
+            let file = job.results.path.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        }
+        job.results.save(&unit(1), &job.opinion).unwrap();
+        assert!(job.has("round-0/unit-1/scores.json") && !job.has("round-0/unit-1/half.json"));
+        job.results.discard_round(0).unwrap();
+        job.results.discard_round(0).unwrap();
+        assert!(!job.has("round-0"));
+    }
+
+    #[test]
+    fn a_unit_whose_results_were_deleted_is_not_done() {
+        let job = setting(manifest(INDEPENDENT));
+        for number in 0..3 {
+            job.results.save(&unit(number), &job.opinion).unwrap();
+        }
+        fs::remove_dir_all(job.results.path.join("unit-1")).unwrap();
+        let done: Vec<u32> = job.results.units_done().unwrap().into_keys().collect();
+        assert_eq!(done, [0, 2]);
+    }
+
+    #[test]
+    fn a_state_that_the_store_has_lost_comes_back_from_the_results() {
+        let job = setting(manifest(TRAINING));
+        assert!(job.results.last_state().unwrap().is_none());
+        let state = job.state();
+        job.results.save_round(0, slice::from_ref(&job.opinion), state).unwrap();
+        assert_eq!(job.results.rounds_done().unwrap(), 1);
+
+        let lose = || fs::remove_file(job.results.store.path(state.hash)).unwrap();
+        lose();
+        let (found, _kept) = job.results.last_state().unwrap().unwrap();
+        assert!(found == *state && job.results.store.has(state));
+
+        lose();
+        fs::write(job.results.path.join("state").join(STATE), "of something else").unwrap();
+        let error = job.results.last_state().err().unwrap().to_string();
+        assert!(error.contains("is missing or has changed"), "{error}");
     }
 
     #[test]
     fn two_jobs_never_share_a_folder_and_an_empty_one_is_not_left_behind() {
-        let (folder, results, _) = job(Work::Map { units: 2 });
-        let path = folder.path().join("a/b");
-        let store = results.as_ref().unwrap().store.clone();
-        let again = || ResultsFolder::create(&path, &Work::Map { units: 2 }, store.clone());
-        assert!(again().err().unwrap().to_string().contains("already exists"));
-        drop(results);
-        assert!(again().is_ok());
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().join("a/b");
+        create_folder(&place).unwrap();
+        let error = create_folder(&place).unwrap_err().to_string();
+        assert!(error.contains("already exists"), "{error}");
+        delete_folder_if_empty(&place);
+        create_folder(&place).unwrap();
+        fs::write(place.join("scores.json"), "").unwrap();
+        delete_folder_if_empty(&place);
+        assert!(place.join("scores.json").exists());
     }
 }

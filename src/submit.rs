@@ -1,68 +1,134 @@
 //! Carries a job through, from its manifest to its results.
+//!
+//! If the node has stopped in the meantime, only what is left has to be done.
+//! `saving.rs` says what that is.
 
+use std::collections::BTreeMap;
+use std::slice;
 use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 
-use crate::job::{Manifest, UnitFile, Work, WorkUnit};
+use crate::audit::Opinion;
+use crate::job::{UnitFile, Work, WorkUnit};
+use crate::jobs::Job;
 use crate::node::Node;
-use crate::progress::Progress;
 use crate::quantity::count;
 use crate::reduce;
-use crate::requester::Delivery;
 use crate::saving::ResultsFolder;
 use crate::scheduler::Scheduler;
-use crate::store::Reservation;
+use crate::store::{Reservation, Store};
 
 /// Where the units of a round find the state left by the previous one.
 const STATE_FOLDER: &str = "in/state/";
 
-/// Runs a job. Dropping the future cancels it.
-pub async fn run_job(
-    node: Arc<Node>,
-    manifest: Manifest,
-    results: ResultsFolder,
-    progress: Progress,
-) -> Result<()> {
+/// Runs a job, or what is left of it. Dropping the future stops it.
+pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let started = Instant::now();
-    let files = {
-        let (manifest, node) = (manifest.clone(), node.clone());
-        tokio::task::spawn_blocking(move || manifest.collect_files(&node.store)).await??
-    };
-    let _kept = node.store.reserve(&files)?;
-    let (mut state, inputs): (Vec<UnitFile>, Vec<UnitFile>) =
-        files.into_iter().partition(|file| file.path.starts_with(STATE_FOLDER));
-    let mut _state_kept: Reservation;
+    // What the diary remembers is on show from the beginning.
+    let is_new = job.progress.report().rounds.is_empty();
+    let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
+    let (files, _kept) = find_files(&node, &job).await?;
 
-    let job = format!("{}-{:08x}", manifest.job.name, rand::random::<u32>());
-    let rounds = manifest.rounds();
-    let mut scheduler = Scheduler::new(node.clone(), manifest.clone(), results, progress.clone());
-    for round in 0..rounds {
-        let files = [inputs.as_slice(), &state].concat();
-        let units = units_of(&manifest, &job, round, &files.into());
-        let deliveries = scheduler.run_round(units).await?;
-        if let Work::Rounds { state: name, .. } = &manifest.work {
-            let average = average_states(&node, &deliveries, name)?;
-            scheduler.results.save_state(&average, name)?;
-            state = vec![average];
-            _state_kept = node.store.reserve(&state)?;
-            progress.tell(format!("round {round} is done, {} to go", rounds - round - 1));
+    let mut scheduler =
+        Scheduler::new(node.clone(), job.manifest.clone(), results, job.progress.clone());
+    match &job.manifest.work {
+        Work::Map { .. } => run_units(&job, files, &mut scheduler).await?,
+        Work::Rounds { state, .. } => {
+            run_rounds(&job, files, state, &node.store, &mut scheduler).await?;
         }
     }
     scheduler.tell_who_helped();
-    progress.tell(format!(
-        "done in {}: the results are in {}",
+    job.progress.tell(format!(
+        "{} in {}: the results are in {}",
+        if is_new { "done" } else { "the rest was done" },
         count(started.elapsed().as_secs(), "second"),
-        scheduler.results.path().display()
+        job.results.display()
     ));
     Ok(())
 }
 
-fn units_of(manifest: &Manifest, job: &str, round: u32, files: &Arc<[UnitFile]>) -> Vec<WorkUnit> {
+/// Finds the scripts and inputs of a job, and protects them in the store. A job
+/// that goes on after a stop uses those that it had before, even if its owner
+/// has changed them in the meantime.
+async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, Reservation)> {
+    if let Some(files) = node.jobs.diary.files_of(job.number)? {
+        let kept = node.store.reserve(&files)?;
+        if files.iter().all(|file| node.store.has(file)) {
+            return Ok((files, kept));
+        }
+        job.progress
+            .tell("some files of this job are gone from the store: reading them again".into());
+    }
+    let files = {
+        let (node, job) = (node.clone(), job.clone());
+        tokio::task::spawn_blocking(move || job.manifest.collect_files(&node.store)).await??
+    };
+    let kept = node.store.reserve(&files)?;
+    node.jobs.diary.remember_files(job.number, &files)?;
+    Ok((files, kept))
+}
+
+/// Runs the units that are left of a job without rounds.
+async fn run_units(job: &Job, files: Vec<UnitFile>, scheduler: &mut Scheduler) -> Result<()> {
+    let done_by = scheduler.results.units_done()?;
+    tell_what_is_done(job, done_by.len() as u32, job.manifest.units_per_round(), "unit");
+    scheduler.run_round(units_of(job, &new_name(job), 0, files), &done_by).await?;
+    Ok(())
+}
+
+/// Runs the rounds that are left. Each of them starts from the state that the
+/// previous one has left, which is the result with this name.
+async fn run_rounds(
+    job: &Job,
+    files: Vec<UnitFile>,
+    state_name: &str,
+    store: &Store,
+    scheduler: &mut Scheduler,
+) -> Result<()> {
+    let (mut state, inputs): (Vec<UnitFile>, Vec<UnitFile>) =
+        files.into_iter().partition(|file| file.path.starts_with(STATE_FOLDER));
+    let as_input = |state| UnitFile { path: format!("{STATE_FOLDER}{state_name}"), ..state };
+    let mut _state_kept: Reservation;
+    if let Some((last_state, kept)) = scheduler.results.last_state()? {
+        state = vec![as_input(last_state)];
+        _state_kept = kept;
+    }
+
+    let (done, all) = (scheduler.results.rounds_done()?, job.manifest.rounds());
+    tell_what_is_done(job, done, all, "round");
+    let name = new_name(job);
+    for round in done..all {
+        scheduler.results.discard_round(round)?;
+        let units = units_of(job, &name, round, [inputs.as_slice(), &state].concat());
+        let opinions = scheduler.run_round(units, &BTreeMap::new()).await?;
+        let average = average_states(&opinions, state_name, store)?;
+        scheduler.results.save_round(round, &opinions, &average)?;
+        _state_kept = store.reserve(slice::from_ref(&average))?;
+        state = vec![as_input(average)];
+        job.progress.tell(format!("round {round} is done, {} to go", all - round - 1));
+    }
+    Ok(())
+}
+
+fn tell_what_is_done(job: &Job, done: u32, all: u32, thing: &str) {
+    if done > 0 {
+        job.progress.tell(format!("going on: {done} of {} done", count(all, thing)));
+    }
+}
+
+/// What the other machines call the job. This changes whenever the job goes on,
+/// so that two receipts for the same unit do not look like copies.
+fn new_name(job: &Job) -> String {
+    format!("{}-{:08x}", job.manifest.job.name, rand::random::<u32>())
+}
+
+fn units_of(job: &Job, name: &str, round: u32, files: Vec<UnitFile>) -> Vec<WorkUnit> {
+    let (manifest, files) = (&job.manifest, Arc::from(files));
     let units = manifest.units_per_round();
     let unit = |unit| WorkUnit {
-        job: job.to_owned(),
+        job: name.to_owned(),
         unit,
         units,
         round,
@@ -70,25 +136,24 @@ fn units_of(manifest: &Manifest, job: &str, round: u32, files: &Arc<[UnitFile]>)
         image: manifest.job.image.clone(),
         run: manifest.job.run.clone(),
         limits: manifest.limits.clone(),
-        files: files.clone(),
+        files: Arc::clone(&files),
     };
     (0..units).map(unit).collect()
 }
 
-/// Combines the states of a round into the one that the next round starts from.
-fn average_states(node: &Node, deliveries: &[Delivery], name: &str) -> Result<UnitFile> {
+/// Combines the states that the units of a round have arrived at into the one
+/// that the next round starts from.
+fn average_states(opinions: &[Opinion], name: &str, store: &Store) -> Result<UnitFile> {
     let mut states = Vec::new();
-    for (unit, delivery) in deliveries.iter().enumerate() {
-        let state = delivery.results.iter().find(|file| file.path == name);
+    for (unit, opinion) in opinions.iter().enumerate() {
+        let state = opinion.delivery.results.iter().find(|file| file.path == name);
         states.push(state.with_context(|| format!("unit {unit} did not write its state, {name}"))?);
     }
-    let (hash, size) = match states.as_slice() {
-        [only] => (only.hash, only.size),
-        _ => {
-            let contents = states.iter().map(|state| node.store.read(state.hash));
-            let average = reduce::average(&contents.collect::<Result<Vec<_>>>()?)?;
-            node.store.add(average.as_slice())?
-        }
-    };
-    Ok(UnitFile { path: format!("{STATE_FOLDER}{name}"), hash, size })
+    if let [only] = states.as_slice() {
+        return Ok(UnitFile::clone(only));
+    }
+    let contents = states.iter().map(|state| store.read(state.hash));
+    let average = reduce::average(&contents.collect::<Result<Vec<_>>>()?)?;
+    let (hash, size) = store.add(average.as_slice())?;
+    Ok(UnitFile { path: name.to_owned(), hash, size })
 }

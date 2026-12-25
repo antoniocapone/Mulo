@@ -111,7 +111,7 @@ pub async fn ask(folder: &Path, request: Request, mut show: impl FnMut(String)) 
             Reply::Failed(reason) => bail!(reason),
         }
     }
-    bail!("the node has stopped")
+    bail!("the node has stopped. Its jobs go on when it starts again")
 }
 
 fn socket_path(folder: &Path) -> PathBuf {

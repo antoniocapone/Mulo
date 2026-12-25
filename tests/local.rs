@@ -66,7 +66,7 @@ impl TestNode {
         match job.progress.wait_for_the_end().await {
             End::Done => Ok(job.results.clone()),
             End::Failed(reason) => Err(reason),
-            End::Cancelled => panic!("nobody should have cancelled this job"),
+            end => panic!("nobody should have stopped this job: {end:?}"),
         }
     }
 }

@@ -12,7 +12,7 @@ use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{control, desktop, install};
+use mulo::{control, desktop, install, jobs};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -144,6 +144,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     info!("{} is ready, with the fingerprint {}", node.name, fingerprint(node.id));
     info!("to use it from a page in the browser, run \"mulo open\"");
     tell_systemd(News::Ready);
+    jobs::go_on(&node);
     let result = tokio::select! {
         result = control::serve(node.clone(), commands) => result,
         result = page::serve(node.clone(), browsers) => result,

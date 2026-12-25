@@ -98,6 +98,23 @@ async fn a_job_that_is_running_cannot_be_resumed() {
     assert!(one.is_ok() != other.is_ok(), "only one of them can go on with it");
 }
 
+/// Whoever wants to start from the beginning may well delete the folder first.
+#[tokio::test]
+async fn a_job_that_is_running_keeps_its_folder_even_if_someone_deletes_it() {
+    let laptop = Machine::named("laptop").start().await;
+    let job = laptop.start_job(UNITS);
+    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    fs::remove_dir_all(&job.results).unwrap();
+    let error = laptop.start_from(&job.path).err().unwrap().to_string();
+    assert!(error.contains("job 1 is still running"), "{error}");
+    assert!(error.contains("run \"mulo cancel 1\""), "{error}");
+
+    job.cancel();
+    job.progress.wait_for_the_end().await;
+    let _ = fs::remove_dir_all(&job.results);
+    laptop.start_from(&job.path).unwrap();
+}
+
 #[tokio::test]
 async fn two_jobs_never_put_their_results_in_the_same_folder() {
     let laptop = Machine::named("laptop").start().await;

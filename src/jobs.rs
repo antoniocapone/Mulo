@@ -86,14 +86,23 @@ pub fn start(
 /// Creates the folder for the results of a new job. If an earlier job has left
 /// it there, that may be the one that our owner wants to go on with.
 fn create_folder(node: &Node, results: &Path) -> Result<()> {
-    let earlier = node.jobs.list().into_iter().rfind(|job| job.results == results);
-    saving::create_folder(results).map_err(|error| match earlier {
-        None => error,
-        Some(job) => anyhow!(
-            "{error:#}. To go on with job {0} instead, which has its results there, run \"mulo \
-             resume {0}\"",
-            job.number
-        ),
+    let jobs = node.jobs.list();
+    let Some(earlier) = jobs.iter().rfind(|job| job.results == results) else {
+        return saving::create_folder(results);
+    };
+    let number = earlier.number;
+    // Even if someone has deleted the folder, that job would create it again.
+    ensure!(
+        earlier.has_ended(),
+        "job {number} is still running and saves its results in {}: to start from the beginning, \
+         run \"mulo cancel {number}\" first",
+        results.display()
+    );
+    saving::create_folder(results).map_err(|error| {
+        anyhow!(
+            "{error:#}. To go on with job {number} instead, which has its results there, run \
+             \"mulo resume {number}\""
+        )
     })
 }
 

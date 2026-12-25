@@ -109,7 +109,8 @@ given it 300, 100 and 0 units of work, over the first 40 turns:
 
 ## What we measured
 
-All on the same laptop (Intel i5-13420H), with the U-Net in `examples/unet`.
+All on the same laptop (Intel i5-13420H), with the U-Net in `examples/unet` if
+we do not say otherwise.
 
 **Starting a container costs 0.2 seconds, or 1.3 with PyTorch.** A work unit
 should last at least half a minute, so that this stays below 5%.
@@ -220,6 +221,25 @@ At first, when three units with `transformers` started together on another
 machine, each of them asked for all the files, and 608 MB travelled. Now the
 first one gets them for all: 207 MB.
 
+**Rounds cost time, not quality.** We trained the YOLO in `examples/yolo` for 30
+epochs on 480 pictures, in different ways. `mAP50` goes from 0 to 1:
+
+| Who trains | mAP50 | Time |
+|---|---|---|
+| One machine, all at once | 0.97 | 210 seconds |
+| One machine, in 6 rounds | 0.97 | 228 seconds |
+| Two machines, in 6 rounds with half of the pictures each | 0.62 | 131 seconds |
+| One of these two, without the other | 0.57 | 131 seconds |
+
+Every round starts PyTorch again, prepares the pictures and measures the
+network, which takes 3 seconds here. The last two lines show how little a small
+training gains from a second machine: averaging two networks helps much less than
+doing twice as many steps. Both nodes ran on this laptop, so the time is that of
+one of them by itself.
+
+In an honest training, mAP50 can also fall for a while: here by up to 0.22 in one
+epoch. So the check of this example accepts 0.3.
+
 ## Still to try on a GPU
 
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
@@ -233,6 +253,9 @@ these are the first things to look at:
    strict.
 4. `scripts/compare-machines.sh` shows how far training drifts apart between the
    two. We expect about as much as between two different processors.
+5. `examples/yolo` trains too. There, ultralytics keeps the weights in another
+   order in memory, which we could only imitate, and reads the pictures with
+   several processes.
 
 ## Not in this version
 

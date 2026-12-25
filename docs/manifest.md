@@ -15,6 +15,7 @@ name = "unet-train"
 image = "torch"
 code = "code"
 run = ["python", "/job/train.py", "--steps", "100"]
+libraries = ["timm==1.0.32", "einops"]
 seed = 1
 
 [inputs]
@@ -31,18 +32,67 @@ units = 4
 | `image` | The Docker image to run in. Each owner decides which images may be used on their machine, so a job can only name one of those | |
 | `code` | The folder with the scripts. Units find it in `/job` | |
 | `run` | The command that every unit runs | |
+| `libraries` | What the scripts import that is not in the image, as [explained below](#its-libraries) | nothing |
 | `seed` | A number that all units receive, for their random choices | `0` |
 | `[inputs]` | Files or folders to give to every unit. This one appears as `/in/data` | nothing |
 
 **What a unit finds.** Its inputs in `/in`, and in the environment which piece
 of the work is its own: `MULO_UNIT` counts from 0 to `MULO_UNITS` - 1.
 [work_unit.py](../examples/unet/code/work_unit.py) explains all variables. A
-unit has no network, so whatever it needs must be in the image or in its
-inputs.
+unit has no network, so whatever it needs must be in the image, in its libraries
+or in its inputs.
 
 **What a unit leaves.** The files it writes to `/out`. They must be data:
 `safetensors`, `json`, `csv`, `npy` or `png`. Formats that can carry programs,
 such as pickle, are refused, and so are `npy` files that hold Python objects.
+
+## Its data
+
+Your node sends the inputs to every machine that works on the job. A machine
+keeps the files that it has received, so each of them travels there only once,
+however many units, rounds and jobs need it.
+
+Every unit sees all the data, and its script chooses which part to use.
+[infer.py](../examples/unet/code/infer.py) deals the pictures like cards: with
+four units, each takes one picture in four.
+[train.py](../examples/unet/code/train.py) picks them at random, and every unit
+picks different ones.
+
+With a lot of data there are some limits to know:
+
+- All of them must fit in the space that each owner gives to the files of jobs,
+  on your machine too. `mulo share --cache 100GB` makes more room.
+- A job can have about a hundred thousand files, so pack small ones together.
+- Whoever lends you a machine can read what it receives.
+
+## Its libraries
+
+`libraries` names what your scripts import and the image does not have. Write
+the names as on [PyPI](https://pypi.org), with a version if you care which one.
+Your node gets them, together with all that they need, and sends them along with
+the scripts. The first time this takes some seconds: `transformers` comes to 200
+MB. Later jobs find them ready.
+
+Another machine can use them if both of these are true:
+
+- **Its owner has allowed them**, with `mulo share --allow timm einops` or from
+  the page. Those that they need come with them, and do not have to be allowed.
+  An owner who has not decided yet sees that you would like to bring them. Once
+  they agree, the job goes there within a minute.
+- **Its image has the same Python** as yours. It does if both were built from
+  the same Dockerfile.
+
+What to do in some cases:
+
+- **To use a network that others have trained**, give its files as an input.
+  Units cannot download anything, so write `from_pretrained("/in/model")` and
+  not `from_pretrained("gpt2")`.
+- **To run a program that comes with a library**, start it with `python -m`.
+- **To always have the same versions**, write them in the manifest. The job says
+  which ones it has got.
+- **To have a library in all your jobs**, add it to the image, on all machines.
+  This is also the only way for those that have code of their own for the GPU,
+  such as `torch`, and for those that PyPI does not offer ready to use.
 
 ## How to split it
 

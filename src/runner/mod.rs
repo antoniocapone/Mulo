@@ -8,12 +8,15 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::job::{UnitFile, WorkUnit};
+use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::machine::Device;
 
 pub mod docker;
 pub mod fake;
-mod speed;
+mod image;
+mod pip;
+mod shelf;
+mod unpack;
 
 const LONGEST_LINE: usize = 500;
 
@@ -54,9 +57,19 @@ pub trait Runner: Send + Sync {
         output: mpsc::Sender<String>,
     ) -> Result<Outcome>;
 
-    /// Describes this machine, as seen by a unit that uses this many of its
-    /// CPUs, or explains why it cannot run the image.
-    fn describe(&self, image: &str, device: Device, cpus: u32) -> Result<MachineInfo>;
+    /// Describes this machine as seen by a unit with these needs, or explains
+    /// why it cannot run it.
+    fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo>;
+
+    /// Gets libraries from the Internet, for a job of our owner that uses this
+    /// image. Returns the files that its units need to find, which are in the
+    /// store. What there is to say in the meantime goes to `output`.
+    async fn get_libraries(
+        &self,
+        libraries: &[String],
+        image: &str,
+        output: mpsc::Sender<String>,
+    ) -> Result<Vec<UnitFile>>;
 
     /// Stops every unit that is still running, because the node is closing.
     async fn stop_everything(&self) -> Result<()>;

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use mulo::job::{Limits, WorkUnit};
+use mulo::job::WorkUnit;
 use mulo::net::protocol::Conversation;
 use mulo::payment::Receipt;
 use mulo::requester::{self, Answer};
@@ -11,7 +11,7 @@ use mulo::settings::Changes;
 use mulo::worker;
 
 use crate::cheaters::TRAINING;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with};
 
 /// Work for everybody: any machine can run its units.
 const SMALL: Job = Job {
@@ -170,17 +170,7 @@ async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
 async fn a_receipt_is_kept_only_if_it_is_genuine_and_about_the_unit() {
     let pc = Machine::named("pc").start().await;
     let (key, someone_else) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
-    let unit = WorkUnit {
-        job: "job".into(),
-        unit: 0,
-        units: 2,
-        round: 0,
-        seed: 0,
-        image: "fake".into(),
-        run: vec!["infer".into()],
-        limits: Limits::default(),
-        files: [].into(),
-    };
+    let unit = unit_with(&[]);
     let receipt_for = |unit| Receipt::new(key.public(), pc.node.id, unit, 100.0);
     let another = WorkUnit { unit: 1, ..unit.clone() };
     let receipts = [
@@ -193,7 +183,7 @@ async fn a_receipt_is_kept_only_if_it_is_genuine_and_about_the_unit() {
         let before = pc.node.ledger.signed_for_by(key.public()).unwrap();
         let (ours, theirs) = Conversation::within_this_node();
         let using = async {
-            let turn = requester::ask_for_turn(pc.node.id, ours, &unit.image, &unit.limits).await;
+            let turn = requester::ask_for_turn(pc.node.id, ours, &unit.needs).await;
             let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused") };
             turn.run(&unit, &pc.node.store, |_| {}).await.unwrap();
             turn.pay(receipt.unwrap()).await.unwrap();

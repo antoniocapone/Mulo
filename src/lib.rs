@@ -3,11 +3,13 @@
 
 // What a job is.
 pub mod job;
+pub mod libraries;
 pub mod quantity;
 pub mod results;
 pub mod store;
 
 // Lending this machine.
+pub mod asking;
 pub mod machine;
 pub mod merit;
 pub mod queue;

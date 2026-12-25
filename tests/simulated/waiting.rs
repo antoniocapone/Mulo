@@ -3,13 +3,16 @@
 
 use std::time::Duration;
 
-use mulo::job::Limits;
+use mulo::job::{Limits, UnitFile};
 use mulo::net::protocol::{Conversation, Message};
+use mulo::quantity::Size;
 use mulo::settings::Changes;
+use mulo::store::Store;
 use mulo::worker;
-use tokio::time::sleep;
+use tempfile::TempDir;
+use tokio::time::{Instant, sleep};
 
-use crate::simulation::{Job, Machine};
+use crate::simulation::{Job, Machine, SimulatedNode, unit_with};
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 2", limits: "", verify: "" };
@@ -49,8 +52,9 @@ async fn whoever_gets_a_turn_and_does_not_use_it_loses_it() {
     let (mut ours, theirs) = Conversation::within_this_node();
     let serving = worker::serve(&laptop.node, stranger, theirs);
     let hogging = async {
-        let limits = Limits { cpus: 4, ..Default::default() };
-        ours.say(&Message::AskForTurn { image: "fake".into(), limits }).await.unwrap();
+        let mut needs = unit_with(&[]).needs;
+        needs.limits = Limits { cpus: 4, ..Default::default() };
+        ours.say(&Message::AskForTurn(needs)).await.unwrap();
         assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
         // It never says which unit to run.
         ours
@@ -58,4 +62,62 @@ async fn whoever_gets_a_turn_and_does_not_use_it_loses_it() {
     let (result, _ours) = tokio::join!(serving, hogging);
     result.unwrap();
     laptop.submit(Job { limits: "cpus = 4", ..JOB }).await.unwrap();
+}
+
+/// A file that only the requester has.
+fn one_file() -> (TempDir, Store, UnitFile) {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::open(folder.path().to_owned(), Size(1 << 20)).unwrap();
+    let (hash, size) = store.add(b"something to compute".as_slice()).unwrap();
+    (folder, store, UnitFile { path: "in/file".into(), hash, size })
+}
+
+/// A file that nobody has. At the lowest speed that is allowed, it would take
+/// more than ten minutes to arrive.
+fn large_file() -> UnitFile {
+    let hash = "0".repeat(64).parse().unwrap();
+    UnitFile { path: "in/large".into(), hash, size: 400_000_000 }
+}
+
+/// Sends a unit to a machine, up to when the machine asks for its file.
+async fn send_unit_with(file: &UnitFile, machine: &SimulatedNode) -> Conversation {
+    let (mut ours, theirs) = Conversation::within_this_node();
+    let (node, stranger) = (machine.node.clone(), iroh::SecretKey::generate().public());
+    tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
+    let unit = unit_with(std::slice::from_ref(file));
+    ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
+    assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
+    ours.say(&Message::Run(Box::new(unit))).await.unwrap();
+    sleep(Duration::from_secs(1)).await;
+    ours
+}
+
+#[tokio::test(start_paused = true)]
+async fn units_that_start_together_get_only_once_the_files_that_they_share() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let (_folder, store, file) = one_file();
+    let mut first = send_unit_with(&file, &laptop).await;
+    let mut second = send_unit_with(&file, &laptop).await;
+    first.hand_over(&[file], &store).await.unwrap();
+    let Message::SendFiles(missing) = second.hear().await.unwrap() else { panic!("no answer") };
+    assert!(missing.is_empty(), "it asks for them again: {missing:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_gets_its_files_by_itself_if_another_takes_too_long() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let (_folder, store, file) = one_file();
+    let _slow = send_unit_with(&large_file(), &laptop).await;
+    let mut second = send_unit_with(&file, &laptop).await;
+    second.hand_over(std::slice::from_ref(&file), &store).await.unwrap();
+    assert!(matches!(second.hear().await.unwrap(), Message::Output(_)), "the unit has started");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unit_that_has_all_its_files_does_not_wait_for_those_of_others() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let _slow = send_unit_with(&large_file(), &laptop).await;
+    let start = Instant::now();
+    laptop.submit(JOB).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10), "it took {:?}", start.elapsed());
 }

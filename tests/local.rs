@@ -1,6 +1,7 @@
 //! Runs real jobs in real containers, on this machine only.
 //!
-//! These tests need Docker and the "torch" image, so they run on request:
+//! These tests need Docker and the "torch" image, so they run on request. One
+//! of them also needs the Internet:
 //!
 //!     cargo test --test local -- --ignored
 
@@ -149,16 +150,16 @@ fn write_job(folder: &Path, name: &str, script: &str, limits: &str) -> PathBuf {
 
 /// The first unit of a job, for tests that run it without a scheduler.
 fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
+    let files = manifest.collect_files(store).unwrap();
     WorkUnit {
         job: manifest.job.name.clone(),
         unit: 0,
         units: 1,
         round: 0,
         seed: manifest.job.seed,
-        image: manifest.job.image.clone(),
+        needs: manifest.needs(&files).unwrap(),
         run,
-        limits: manifest.limits.clone(),
-        files: manifest.collect_files(store).unwrap().into(),
+        files: files.into(),
     }
 }
 
@@ -350,14 +351,30 @@ async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
     let (mut ours, theirs) = Conversation::within_this_node();
     let (node, stranger) = (test.node.clone(), iroh::SecretKey::generate().public());
     tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
-    let (image, limits) = (unit.image.clone(), unit.limits.clone());
-    ours.say(&Message::AskForTurn { image, limits }).await.unwrap();
+    ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
     assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
     ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
     ours.hand_over(&unit.files, &test.node.store).await.unwrap();
 
     wait_for_a_running_unit(folder).await;
     wait_until_no_container_is_left(folder).await;
+}
+
+/// The unit itself has no network, so the node has to get the library before.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker, the torch image and the Internet"]
+async fn a_job_brings_a_library_that_its_image_does_not_have() {
+    let test = TestNode::start().await;
+    let script = "import einops, json; json.dump(einops.__version__, open('/out/v.json', 'w'))";
+    let path = write_job(test.folder.path(), "with-library", script, "");
+    let without = test.run(&path).await.unwrap_err();
+    assert!(without.contains("No module named 'einops'"), "{without}");
+
+    let manifest = fs::read_to_string(&path).unwrap();
+    let libraries = "libraries = [\"einops==0.8.2\"]\ncode = ";
+    fs::write(&path, manifest.replace("code = ", libraries)).unwrap();
+    let results = test.run(&path).await.unwrap();
+    assert_eq!(fs::read_to_string(results.join("unit-0/v.json")).unwrap(), "\"0.8.2\"");
 }
 
 #[tokio::test(flavor = "multi_thread")]

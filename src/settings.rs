@@ -3,7 +3,7 @@
 //! The settings are a small text file in the node's folder. `mulo share`
 //! changes them, and they can also be edited by hand.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
+use crate::libraries::LibraryName;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
 
@@ -29,6 +30,10 @@ pub struct Settings {
     pub longest_unit: TimeSpan,
     /// How much disk space the files of jobs may take.
     pub cache: Size,
+    /// The libraries that the jobs of others may bring, with all those that
+    /// they need. Our own jobs may bring any.
+    #[serde(default)]
+    pub libraries: BTreeSet<LibraryName>,
     /// The images that jobs may use. A job can only name one of these: it
     /// cannot bring its own.
     pub images: BTreeMap<String, ImageVariants>,
@@ -67,6 +72,13 @@ pub struct Changes {
     /// How much disk space the files of jobs may take, such as 10GB
     #[arg(long, value_name = "SIZE")]
     pub cache: Option<Size>,
+    /// Let the jobs of others bring these libraries, such as timm, with all
+    /// those that they need
+    #[arg(long, value_name = "LIBRARY", num_args = 1..)]
+    pub allow: Vec<LibraryName>,
+    /// No longer let them bring these libraries
+    #[arg(long, value_name = "LIBRARY", num_args = 1..)]
+    pub forbid: Vec<LibraryName>,
 }
 
 impl Settings {
@@ -100,6 +112,7 @@ impl Settings {
             hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
+            libraries: BTreeSet::new(),
             images: BTreeMap::from([("torch".into(), torch)]),
         }
     }
@@ -135,6 +148,8 @@ impl Settings {
         self.hours = changes.hours.unwrap_or(self.hours);
         self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
         self.cache = changes.cache.unwrap_or(self.cache);
+        self.libraries.retain(|name| !changes.forbid.contains(name));
+        self.libraries.extend(changes.allow.iter().cloned());
         Ok(())
     }
 
@@ -165,18 +180,42 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut settings = Settings::load(folder.path()).unwrap();
         settings.cpus = 3;
+        settings.libraries = ["timm".parse().unwrap()].into();
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
     }
 
-    #[test]
-    fn an_owner_changes_only_what_is_mentioned_and_cannot_lend_what_is_not_there() {
-        let machine = Machine {
+    fn machine() -> Machine {
+        Machine {
             processor: "test".into(),
             cpus: 8,
             memory: Size::gigabytes(16),
             gpu: Err(anyhow!("no NVIDIA GPU found")),
-        };
+        }
+    }
+
+    #[test]
+    fn an_owner_allows_and_forbids_one_library_at_a_time() {
+        let mut settings = Settings::default_for(&machine());
+        assert!(settings.libraries.is_empty(), "nothing is allowed until its owner says so");
+        let names = |names: &[&str]| names.iter().map(|name| name.parse().unwrap()).collect();
+        let steps: [(&[&str], &[&str], &[&str]); 3] = [
+            (&["timm", "Einops"], &[], &["einops", "timm"]),
+            (&["transformers"], &["einops"], &["timm", "transformers"]),
+            (&[], &["Timm", "unknown"], &["transformers"]),
+        ];
+        for (allow, forbid, expected) in steps {
+            let changes =
+                Changes { allow: names(allow), forbid: names(forbid), ..Default::default() };
+            settings.change(&changes, &machine()).unwrap();
+            let allowed: Vec<_> = settings.libraries.iter().map(ToString::to_string).collect();
+            assert_eq!(allowed, expected);
+        }
+    }
+
+    #[test]
+    fn an_owner_changes_only_what_is_mentioned_and_cannot_lend_what_is_not_there() {
+        let machine = machine();
         let mut settings = Settings::default_for(&machine);
         let night = Changes { hours: Some("22-8".parse().unwrap()), ..Default::default() };
         settings.change(&night, &machine).unwrap();

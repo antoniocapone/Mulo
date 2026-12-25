@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 
-use crate::job::{UnitFile, WorkUnit};
+use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::node::Node;
 use crate::requester::{self, Answer, Delivery, Failure};
 
@@ -29,17 +29,17 @@ pub async fn find_fault(
     unit: &WorkUnit,
     delivery: &Delivery,
 ) -> Result<Option<String>> {
-    let limits = node.queue.reduced_to_fit(&unit.limits);
+    let limits = node.queue.reduced_to_fit(&unit.needs.limits);
+    let needs = Needs { limits, ..unit.needs.clone() };
     let results = delivery.results.iter().map(|file| {
         let path = format!("in/result/{}", file.path);
         UnitFile { path, ..file.clone() }
     });
     let files = unit.files.iter().cloned().chain(results).collect();
-    let unit = WorkUnit { run: check.to_vec(), limits, files, ..unit.clone() };
+    let unit = WorkUnit { run: check.to_vec(), needs, files, ..unit.clone() };
 
     let conversation = node.talk_to(node.id).await?;
-    let answer = requester::ask_for_turn(node.id, conversation, &unit.image, &unit.limits).await?;
-    let mut turn = match answer {
+    let mut turn = match requester::ask_for_turn(node.id, conversation, &unit.needs).await? {
         Answer::Granted(turn) => turn,
         Answer::Refused(reason) => bail!("this machine cannot run the job's check: {reason}"),
     };

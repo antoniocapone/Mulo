@@ -37,11 +37,13 @@ export function showSending(status) {
   const rows = [
     ["Split into", describeWork(chosen.work)],
     ["Each needs", describeLimits(chosen.limits)],
+    ["Brings", chosen.libraries.join(", ")],
     ["Goes to", machines.join(", ") || "The first machine that can run it"],
+    [`Not to ${status.name}`, chosen.problem_here && `Because ${chosen.problem_here}`],
   ];
-  if (chosen.problem_here) rows.push([`Not to ${status.name}`, `Because ${chosen.problem_here}`]);
+  const rowsWithText = rows.filter(([, text]) => text);
   find("chosen-name").textContent = chosen.name;
-  show(find("chosen-plan"), ...rows.flatMap(([title, text]) =>
+  show(find("chosen-plan"), ...rowsWithText.flatMap(([title, text]) =>
     [make("dt", {}, title), make("dd", {}, text)]));
 }
 

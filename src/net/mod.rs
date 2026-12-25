@@ -18,15 +18,14 @@ use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use tokio::sync::{Notify, watch};
 use tracing::{debug, info};
 
+use crate::asking::Asking;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
 use crate::payment::{Receipt, SignedReceipt};
 use crate::worker;
-use asking::Asking;
 use discovery::Neighbours;
 use protocol::Conversation;
 
-pub mod asking;
 pub mod discovery;
 pub mod protocol;
 
@@ -44,6 +43,10 @@ const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 const MOST_CONVERSATIONS: u32 = 64;
 /// Why a connection was closed.
 const NOT_TRUSTED: VarInt = VarInt::from_u32(1);
+/// Anyone can make as many keys as they like, and ask with all of them.
+const MOST_ASKING: usize = 10;
+/// Whoever wants to connect tries again every few seconds.
+const TIME_TO_GIVE_UP: Duration = Duration::from_secs(15);
 
 pub struct NetworkOptions {
     pub port: u16,
@@ -64,7 +67,8 @@ pub enum Problem {
 pub struct Network {
     endpoint: Endpoint,
     pub neighbours: Neighbours,
-    pub asking: Asking,
+    /// Those that trust us already, and wait for our owner to trust them.
+    pub asking: Asking<NodeId>,
     /// Two nodes that call each other at the same time end up with two
     /// connections. That does no harm, because both are served.
     connections: Mutex<Vec<Connection>>,
@@ -109,7 +113,7 @@ impl Network {
         let network = Network {
             endpoint,
             neighbours: Neighbours::default(),
-            asking: Asking::default(),
+            asking: Asking::new(MOST_ASKING, TIME_TO_GIVE_UP),
             connections: Mutex::default(),
             problems: Mutex::default(),
             changes: watch::Sender::new(()),

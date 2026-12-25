@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, ensure};
 
-use crate::job::{Limits, UnitFile, WorkUnit};
+use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
 use crate::payment::SignedReceipt;
@@ -59,11 +59,9 @@ pub enum Failure {
 pub async fn ask_for_turn(
     worker: NodeId,
     mut conversation: Conversation,
-    image: &str,
-    limits: &Limits,
+    needs: &Needs,
 ) -> Result<Answer> {
-    let request = Message::AskForTurn { image: image.to_owned(), limits: limits.clone() };
-    conversation.say(&request).await?;
+    conversation.say(&Message::AskForTurn(needs.clone())).await?;
     match conversation.hear().await? {
         Message::YourTurn(machine) => {
             let is_possible = machine.speed > 0.0 && machine.speed < TOO_FAST;
@@ -88,7 +86,8 @@ impl GrantedTurn {
         self.conversation.say(&Message::Run(Box::new(unit.clone()))).await?;
         self.conversation.hand_over(&unit.files, store).await?;
 
-        let time = unit.limits.timeout.as_duration() + DELAYS;
+        let limits = &unit.needs.limits;
+        let time = limits.timeout.as_duration() + DELAYS;
         let outcome = tokio::time::timeout(time, self.wait_for_the_end(show))
             .await
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
@@ -97,7 +96,7 @@ impl GrantedTurn {
             Outcome::Failed { reason } => return Err(Failure::Unit(reason)),
         };
 
-        results::check(&results, unit.limits.results)?;
+        results::check(&results, limits.results)?;
         let kept = Some(Arc::new(store.reserve(&results)?));
         self.conversation.fetch_missing(&results, store).await?;
         results::refuse_hidden_code(&results, store)?;
@@ -143,15 +142,19 @@ impl From<anyhow::Error> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::job::Limits;
     use crate::machine::Device;
+    use crate::quantity::Size;
     use crate::round::tests::someone;
 
     async fn answer_of_a_worker_with(speed: f64) -> Result<Answer> {
         let (ours, mut theirs) = Conversation::within_this_node();
         let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed };
-        let (turn, limits) = (Message::YourTurn(machine), Limits::default());
+        let (files, limits) = (Size(0), Limits::default());
+        let needs = Needs { image: "torch".into(), libraries: None, files, limits };
+        let turn = Message::YourTurn(machine);
         let (answer, said) =
-            tokio::join!(ask_for_turn(someone(1), ours, "torch", &limits), theirs.say(&turn));
+            tokio::join!(ask_for_turn(someone(1), ours, &needs), theirs.say(&turn));
         said.unwrap();
         answer
     }

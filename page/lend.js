@@ -4,7 +4,7 @@ import { count, find, make, show } from "./draw.js";
 import { command } from "./node.js";
 
 const form = find("lending");
-const { hours, from, to, cpus, memory, gpu, longest, cache } = form.elements;
+const { hours, from, to, cpus, memory, gpu, longest, cache, libraries } = form.elements;
 
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
 const LONGEST_UNITS = ["15m", "30m", "1h", "2h", "4h", "8h", "24h"];
@@ -20,7 +20,12 @@ const changes = {
   gpu: () => (gpu.checked ? { gpu: true } : { no_gpu: true }),
   longest: () => ({ longest: longest.value }),
   cache: () => ({ cache: cache.value }),
+  // What was there before goes away, unless it is still written.
+  libraries: () => ({ forbid: allowed, allow: libraries.value.split(/[\s,]+/).filter(Boolean) }),
 };
+
+/** The libraries that our owner saw before writing others. */
+let allowed = [];
 
 /** How many changes the node has yet to confirm. */
 let changesOnTheirWay = 0;
@@ -33,6 +38,12 @@ form.onchange = async ({ target }) => {
   } finally {
     changesOnTheirWay -= 1;
   }
+};
+
+// Without this, the key Enter would leave the page.
+form.onsubmit = (event) => {
+  event.preventDefault();
+  libraries.blur();
 };
 
 export function showLending({ name, fingerprint, lending, guests }) {
@@ -58,6 +69,11 @@ function moveControls(lending) {
   gpu.checked = lending.lends_gpu;
   offer(longest, LONGEST_UNITS, lending.longest_unit);
   offer(cache, DISK_SPACES, lending.cache);
+  // The names must not change while our owner is writing them.
+  if (document.activeElement !== libraries) {
+    allowed = lending.libraries;
+    libraries.value = allowed.join(", ");
+  }
 
   const [start, end] = lending.hours.split("-");
   const isPartOfTheDay = end !== undefined;

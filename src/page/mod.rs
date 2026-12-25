@@ -27,7 +27,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 14] = [
+const FILES: [(&str, &str, &str); 15] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -38,6 +38,7 @@ const FILES: [(&str, &str, &str); 14] = [
     ("/memory.js", "text/javascript", include_str!("../../page/memory.js")),
     ("/lend.js", "text/javascript", include_str!("../../page/lend.js")),
     ("/machines.js", "text/javascript", include_str!("../../page/machines.js")),
+    ("/wishes.js", "text/javascript", include_str!("../../page/wishes.js")),
     ("/send.js", "text/javascript", include_str!("../../page/send.js")),
     ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
     ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),

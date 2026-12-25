@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+use crate::libraries::WITH_TIMM;
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
 
 /// Half a second for each unit.
@@ -50,8 +51,12 @@ impl<'a> Browser<'a> {
         if is_good { Ok(body.into()) } else { Err(body.into()) }
     }
 
+    async fn ask(&self, path: &str) -> Value {
+        serde_json::from_str(&self.send("GET", path, "").await.unwrap()).unwrap()
+    }
+
     async fn status(&self) -> Value {
-        serde_json::from_str(&self.send("GET", "/status", "").await.unwrap()).unwrap()
+        self.ask("/status").await
     }
 
     async fn command(&self, request: Value) -> Result<String, String> {
@@ -82,15 +87,13 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     let page = Browser::open(&laptop).await;
     let manifest = laptop.write_manifest(JOB);
 
-    let folder = format!("/folder?path={}", manifest.parent().unwrap().display());
-    let folder: Value =
-        serde_json::from_str(&page.send("GET", &folder, "").await.unwrap()).unwrap();
+    let folder = manifest.parent().unwrap().display();
+    let folder = page.ask(&format!("/folder?path={folder}")).await;
     assert_eq!(
         (&folder["folders"], &folder["manifests"]),
         (&json!(["code"]), &json!(["job.toml"]))
     );
-    let plan = format!("/manifest?path={}", manifest.display());
-    let plan: Value = serde_json::from_str(&page.send("GET", &plan, "").await.unwrap()).unwrap();
+    let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
     assert_eq!(plan["work"], json!({"kind": "map", "units": 4}));
     assert_eq!(plan["problem_here"], json!(null));
 
@@ -129,6 +132,28 @@ async fn the_page_shows_who_is_using_this_machine() {
 }
 
 #[tokio::test]
+async fn an_owner_sees_on_the_page_who_would_like_to_bring_a_library_and_allows_it() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let (sender, owner) = (Browser::open(&laptop).await, Browser::open(&pc).await);
+
+    let manifest = laptop.write_manifest(WITH_TIMM);
+    let plan = sender.ask(&format!("/manifest?path={}", manifest.display())).await;
+    assert_eq!(plan["libraries"], json!(["timm==1.0.32"]));
+    assert_eq!(owner.status().await["wishes"], json!([]));
+
+    laptop.submit(WITH_TIMM).await.unwrap();
+    let wish = json!({"name": "laptop", "libraries": ["timm"]});
+    assert_eq!(owner.status().await["wishes"], json!([wish]));
+
+    owner.command(json!({"Share": {"allow": ["timm"]}})).await.unwrap();
+    let status = owner.status().await;
+    assert_eq!(status["wishes"], json!([]));
+    assert_eq!(status["lending"]["libraries"], json!(["timm"]));
+}
+
+#[tokio::test]
 async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
@@ -140,6 +165,7 @@ async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
     let mistakes = [
         (json!({"Share": {"hours": "8-8"}}), "\"8-8\" is not clear"),
         (json!({"Share": {"cpus": 64}}), "this machine has only 4 CPUs"),
+        (json!({"Share": {"allow": ["timm==1.0.32"]}}), "without a version"),
         (json!({"Cancel": {"job": 7}}), "there is no job 7"),
         (json!({"Trust": {"node": "17f2"}}), "\"17f2\" is too short"),
         (json!({"Submit": {"manifest": "job.toml", "follow": false}}), "the whole path"),

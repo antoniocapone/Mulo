@@ -35,6 +35,8 @@ pub struct Plan {
     name: String,
     work: Work,
     limits: Limits,
+    /// Those that it brings along.
+    libraries: Vec<String>,
     /// A new folder for the results, which our owner can change.
     results: PathBuf,
     /// Why this machine cannot take part, if so.
@@ -78,12 +80,13 @@ fn look_into(path: &Path) -> Result<Folder> {
 fn plan(node: &Node, path: &Path) -> Result<Plan> {
     ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
     let manifest = Manifest::read(path)?;
-    let device = node.queue.device_for(node.id, &manifest.limits);
+    let device = node.queue.device_for(node.id, &manifest.needs(&[])?);
     Ok(Plan {
         results: jobs::new_results(path, &manifest.job.name),
         name: manifest.job.name,
         work: manifest.work,
         limits: manifest.limits,
+        libraries: manifest.job.libraries,
         problem_here: device.err().map(|reason| format!("{reason:#}")),
     })
 }

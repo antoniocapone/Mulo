@@ -32,6 +32,9 @@ pub struct Store {
     limit: Mutex<Size>,
     /// How many reservations mention each file.
     reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
+    /// Held by the unit that is receiving files, because others may need them
+    /// too.
+    pub arrivals: tokio::sync::Mutex<()>,
 }
 
 /// As long as this exists, its files are not deleted to make room for others.
@@ -52,7 +55,8 @@ impl Store {
                 fs::remove_file(entry.path())?;
             }
         }
-        Ok(Store { folder, limit: Mutex::new(limit), reserved: Arc::default() })
+        let (limit, reserved, arrivals) = (Mutex::new(limit), Arc::default(), Default::default());
+        Ok(Store { folder, limit, reserved, arrivals })
     }
 
     pub fn set_limit(&self, limit: Size) {

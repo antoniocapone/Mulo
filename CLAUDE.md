@@ -36,16 +36,18 @@ If a part would need explaining, rewrite it.
   `/in` and writes `/out` is a valid job.
 - Work units run other people's code. Never loosen the container restrictions
   in `src/runner/docker.rs` to make a job work.
+- Only the container in `src/runner/pip.rs` reaches the network. It must never
+  run code that comes from a job or a library.
 - Results are data. Never load a format that can carry code, such as pickle.
 - The page can do all that the owner can. Without the key, the node must tell
   nothing and do nothing.
-- The names of machines and jobs are written by other people. The page adds them
-  as text, never as HTML.
+- The names of machines, jobs and libraries are written by other people. The
+  page adds them as text, never as HTML.
 
 ## Checks
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings
     cargo test                              # fast, needs nothing installed
-    cargo test --test local -- --ignored    # needs Docker and the torch image
-    scripts/check-discovery.sh              # the same, after a cargo build
+    cargo test --test local -- --ignored    # needs Docker, torch image, PyPI
+    scripts/check-discovery.sh              # needs the first two, and a build

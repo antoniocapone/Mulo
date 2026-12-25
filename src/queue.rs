@@ -4,15 +4,19 @@
 //! unit on part of the machine. Our own jobs come first, and the others share
 //! what is left as `merit.rs` explains.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::warn;
 
-use crate::job::{GpuUse, Limits};
+use crate::asking::Asking;
+use crate::job::{GpuUse, Limits, Needs};
 use crate::ledger::Ledger;
+use crate::libraries::LibraryName;
 use crate::machine::Device;
 use crate::merit::{self, Road};
 use crate::net::NodeId;
@@ -20,10 +24,16 @@ use crate::quantity::{Hours, Size, count};
 use crate::runner::MachineInfo;
 use crate::settings::Settings;
 
+const MOST_WISHES: usize = 50;
+/// Our owner may look at them only once a day.
+const TIME_TO_FORGET_WISHES: Duration = Duration::from_secs(24 * 3600);
+
 pub struct Queue {
     us: NodeId,
     ledger: Arc<Ledger>,
     settings: Mutex<Settings>,
+    /// The libraries that others wanted to bring when they were not allowed.
+    wishes: Asking<(NodeId, LibraryName)>,
     state: Mutex<State>,
     /// Rung whenever someone may have become next.
     changed: Notify,
@@ -75,13 +85,21 @@ pub struct UnitOfOthers {
 impl Queue {
     pub fn new(us: NodeId, ledger: Arc<Ledger>, settings: Settings) -> Arc<Queue> {
         let (settings, state) = (Mutex::new(settings), Mutex::default());
-        Arc::new(Queue { us, ledger, settings, state, changed: Notify::new() })
+        let wishes = Asking::new(MOST_WISHES, TIME_TO_FORGET_WISHES);
+        Arc::new(Queue { us, ledger, settings, wishes, state, changed: Notify::new() })
     }
 
-    /// Says which device would run a unit with these limits, or why this
-    /// machine does not accept it.
-    pub fn device_for(&self, requester: NodeId, limits: &Limits) -> Result<Device> {
-        let settings = self.settings();
+    /// Says which device would run a unit with these needs, or why this machine
+    /// does not accept it.
+    pub fn device_for(&self, requester: NodeId, needs: &Needs) -> Result<Device> {
+        let (settings, limits) = (self.settings(), &needs.limits);
+        // This comes first, because our owner can decide about it even while
+        // the machine is not lent.
+        if requester != self.us
+            && let Some(libraries) = &needs.libraries
+        {
+            self.check_libraries(requester, &libraries.names, &settings.libraries)?;
+        }
         // Docker takes a limit of zero for no limit at all.
         ensure!(
             limits.cpus > 0 && limits.memory > Size(0),
@@ -105,11 +123,13 @@ impl Queue {
             settings.longest_unit,
             limits.timeout
         );
+        // For what a unit brings, and then for what it writes.
+        let room = needs.files.max(limits.results);
         ensure!(
-            limits.results <= settings.cache,
-            "it has room for {} of files, but the job may write {}",
-            settings.cache,
-            limits.results
+            room <= settings.cache,
+            "it has room for {} of files, but the job needs {room}: its owner can change this \
+             with \"mulo share --cache\"",
+            settings.cache
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
         if requester != self.us && !settings.hours.include_now() {
@@ -120,6 +140,36 @@ impl Queue {
         }
         let use_gpu = settings.gpu && limits.gpu != GpuUse::Never;
         Ok(if use_gpu { Device::Cuda } else { Device::Cpu })
+    }
+
+    /// Fails if our owner has not allowed some of these libraries. Whoever wants
+    /// them is remembered.
+    fn check_libraries(
+        &self,
+        requester: NodeId,
+        wanted: &BTreeSet<LibraryName>,
+        allowed: &BTreeSet<LibraryName>,
+    ) -> Result<()> {
+        let missing: Vec<&LibraryName> = wanted.difference(allowed).collect();
+        for name in &missing {
+            self.wishes.add((requester, LibraryName::clone(name)));
+        }
+        let names: Vec<String> = missing.iter().map(ToString::to_string).collect();
+        ensure!(
+            names.is_empty(),
+            "its owner has not allowed {} yet: run \"mulo share --allow {}\" there",
+            names.join(" and "),
+            names.join(" ")
+        );
+        Ok(())
+    }
+
+    /// The libraries that others would like to bring here, and may not.
+    pub fn wishes(&self) -> BTreeSet<(NodeId, LibraryName)> {
+        let settings = self.settings();
+        let mut wishes = self.wishes.list();
+        wishes.retain(|(_, library)| !settings.libraries.contains(library));
+        wishes
     }
 
     /// The same limits, reduced to what this machine lends.
@@ -172,16 +222,16 @@ impl Queue {
     pub async fn wait_for_turn(
         self: &Arc<Queue>,
         requester: NodeId,
-        limits: &Limits,
+        needs: &Needs,
         machine: &MachineInfo,
     ) -> Result<Turn> {
-        let turn = self.join(requester, limits, machine);
+        let turn = self.join(requester, &needs.limits, machine);
         loop {
             // Listen before looking, or we could miss a change in between.
             let changed = self.changed.notified();
             // While we were waiting, the owner may have changed what it lends,
             // or the hours in which it lends may have ended.
-            let device = self.device_for(requester, limits)?;
+            let device = self.device_for(requester, needs)?;
             ensure!(device == machine.device, "its owner has just changed what it lends");
             if self.start_if_next(turn.ticket) {
                 return Ok(turn);
@@ -315,6 +365,7 @@ mod tests {
     use tokio::time::sleep;
 
     use super::*;
+    use crate::libraries::Libraries;
     use crate::quantity::TimeSpan;
     use crate::round::tests::someone;
 
@@ -327,6 +378,7 @@ mod tests {
             hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
+            libraries: BTreeSet::new(),
             images: BTreeMap::new(),
         }
     }
@@ -337,14 +389,18 @@ mod tests {
         Queue::new(someone(0), Arc::new(ledger), settings())
     }
 
-    fn unit_with(cpus: u32) -> Limits {
+    fn limits(cpus: u32) -> Limits {
         Limits { cpus, memory: Size::gigabytes(1), ..Default::default() }
+    }
+
+    fn unit_with(limits: Limits) -> Needs {
+        Needs { image: "torch".into(), libraries: None, files: Size(0), limits }
     }
 
     /// Any part of the machine does one credit of work in a second.
     async fn wait_for_turn(queue: &Arc<Queue>, requester: u8, cpus: u32) -> Result<Turn> {
         let machine = MachineInfo { device: Device::Cpu, kind: "worker".into(), speed: 1.0 };
-        queue.wait_for_turn(someone(requester), &unit_with(cpus), &machine).await
+        queue.wait_for_turn(someone(requester), &unit_with(limits(cpus)), &machine).await
     }
 
     /// Uses the whole machine again and again, for a second each time.
@@ -441,24 +497,53 @@ mod tests {
         assert!(poll!(&mut waiting).is_pending());
         queue.change_settings(Settings { hours: Hours::Never, ..settings() });
         assert!(waiting.await.is_err());
-        assert!(queue.device_for(someone(0), &unit_with(4)).is_ok(), "our own jobs still run");
+        let ours = queue.device_for(someone(0), &unit_with(limits(4)));
+        assert!(ours.is_ok(), "our own jobs still run");
     }
 
     #[test]
     fn a_unit_that_needs_too_much_is_refused_with_the_reason() {
         let queue = queue();
-        let refuses = |limits| queue.device_for(someone(1), &limits).is_err();
-        let error = queue.device_for(someone(1), &unit_with(8)).unwrap_err();
+        let answer = |limits| queue.device_for(someone(1), &unit_with(limits));
+        let error = answer(limits(8)).unwrap_err();
         assert_eq!(error.to_string(), "it lends 4 CPUs, but the job needs 8");
-        assert!(refuses(Limits { gpu: GpuUse::Required, ..unit_with(1) }));
-        assert!(refuses(Limits { results: Size::gigabytes(2), ..unit_with(1) }));
+        assert!(answer(Limits { gpu: GpuUse::Required, ..limits(1) }).is_err());
+        assert!(answer(Limits { results: Size::gigabytes(2), ..limits(1) }).is_err());
+        let large = Needs { files: Size::gigabytes(2), ..unit_with(limits(1)) };
+        assert!(queue.device_for(someone(1), &large).is_err());
+    }
+
+    #[test]
+    fn libraries_need_the_permission_of_the_owner_and_whoever_wants_them_is_remembered() {
+        let queue = queue();
+        let name = |name: &str| name.parse::<LibraryName>().unwrap();
+        let names = [name("einops"), name("timm")].into();
+        let libraries = Some(Libraries { names, python: "python".into() });
+        let unit = Needs { libraries, ..unit_with(limits(1)) };
+        let allow = |names: &[&str]| {
+            let libraries = names.iter().map(|allowed| name(allowed)).collect();
+            queue.change_settings(Settings { libraries, hours: Hours::Never, ..settings() });
+        };
+        assert!(queue.device_for(someone(0), &unit).is_ok(), "our own jobs may bring anything");
+        assert!(queue.wishes().is_empty());
+
+        // The machine is not lent now, but its owner can already decide.
+        allow(&["einops"]);
+        let error = queue.device_for(someone(1), &unit).unwrap_err().to_string();
+        assert!(error.contains("not allowed timm yet"), "{error}");
+        assert_eq!(queue.wishes(), [(someone(1), name("timm"))].into());
+
+        allow(&["einops", "timm"]);
+        assert!(queue.wishes().is_empty());
+        let error = queue.device_for(someone(1), &unit).unwrap_err().to_string();
+        assert!(error.contains("not lending"), "{error}");
     }
 
     #[test]
     fn nobody_escapes_the_limits_by_asking_for_zero() {
         let queue = queue();
-        assert!(queue.device_for(someone(1), &unit_with(0)).is_err());
-        let without_memory = Limits { memory: Size(0), ..unit_with(1) };
-        assert!(queue.device_for(someone(1), &without_memory).is_err());
+        for limits in [limits(0), Limits { memory: Size(0), ..limits(1) }] {
+            assert!(queue.device_for(someone(1), &unit_with(limits)).is_err());
+        }
     }
 }

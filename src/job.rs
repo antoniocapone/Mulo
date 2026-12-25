@@ -11,6 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
 
@@ -35,6 +36,9 @@ pub struct Program {
     pub name: String,
     /// One of the images that the workers' owners have approved.
     pub image: String,
+    /// What the scripts use besides what is in the image, such as `timm==1.0.32`.
+    #[serde(default)]
+    pub libraries: Vec<String>,
     /// The folder with the scripts, which the units find in `/job`.
     pub code: PathBuf,
     pub run: Vec<String>,
@@ -59,7 +63,18 @@ pub enum Work {
     },
 }
 
-/// What a unit needs. It is stopped if it takes more.
+/// What a machine has to accept before it can run a unit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Needs {
+    pub image: String,
+    /// Missing if the image is enough.
+    pub libraries: Option<Libraries>,
+    /// How much space there must be for the files that it brings.
+    pub files: Size,
+    pub limits: Limits,
+}
+
+/// How much of a machine a unit needs. It is stopped if it takes more.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -103,9 +118,8 @@ pub struct WorkUnit {
     pub units: u32,
     pub round: u32,
     pub seed: u64,
-    pub image: String,
+    pub needs: Needs,
     pub run: Vec<String>,
-    pub limits: Limits,
     /// All units of a round share this list, which may be long.
     pub files: Arc<[UnitFile]>,
 }
@@ -166,6 +180,9 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(text)?;
         ensure!(is_plain_name(&manifest.job.name), "the job's name must be a plain word");
         ensure!(!manifest.job.run.is_empty(), "\"run\" must say which program to start");
+        for library in &manifest.job.libraries {
+            libraries::name_in(library)?;
+        }
         ensure!(manifest.units_per_round() > 0, "\"units\" must be at least 1");
         ensure!(manifest.rounds() > 0, "\"rounds\" must be at least 1");
         ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
@@ -196,6 +213,18 @@ impl Manifest {
         match self.work {
             Work::Map { units } | Work::Rounds { units, .. } => units,
         }
+    }
+
+    /// What a machine has to accept to run a unit of this job, which brings
+    /// these files.
+    pub fn needs(&self, files: &[UnitFile]) -> Result<Needs> {
+        Ok(Needs {
+            image: self.job.image.clone(),
+            libraries: Libraries::among(files, &self.job.libraries)?,
+            // People will read it, so it is in whole megabytes.
+            files: Size(total_size(files).next_multiple_of(1 << 20)),
+            limits: self.limits.clone(),
+        })
     }
 
     /// Copies the job's scripts and inputs into the store.
@@ -309,6 +338,17 @@ mod tests {
     fn a_misspelled_word_in_a_manifest_is_not_ignored() {
         let error = Manifest::parse(&TRAINING.replace("rounds =", "round =")).unwrap_err();
         assert!(format!("{error:#}").contains("round"), "{error:#}");
+    }
+
+    #[test]
+    fn a_manifest_can_only_name_libraries_as_pypi_does() {
+        let with = |library: &str| {
+            let libraries = format!("libraries = [\"{library}\"]\ncode =");
+            Manifest::parse(&TRAINING.replace("code =", &libraries))
+        };
+        assert_eq!(with("timm>=1").unwrap().job.libraries, ["timm>=1"]);
+        let error = with("http://evil/timm.whl").unwrap_err();
+        assert!(format!("{error:#}").contains("is not a library"), "{error:#}");
     }
 
     #[test]

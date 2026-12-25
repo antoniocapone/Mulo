@@ -63,6 +63,7 @@
       <p class="hint" id="alone">You do not trust any other machine yet. <a href="#send">Choose one</a></p>
 
       <div id="requests"></div>
+      <div id="wishes"></div>
 
       <h2>What others may use</h2>
       <div class="card">
@@ -71,6 +72,7 @@
         <label class="row"><span>GPU</span><span class="soft" id="gpu-text"></span><input type="checkbox" role="switch" name="gpu"></label>
         <label class="row"><span>Longest work unit</span><select name="longest"></select></label>
         <label class="row"><span>Disk for the files of jobs</span><select name="cache"></select></label>
+        <label class="field">Libraries that their jobs may bring <input name="libraries" placeholder="None. Write their names, such as einops, timm" spellcheck="false" autocomplete="off"></label>
       </div>
     </form>
 

@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 
-use crate::job::{Limits, UnitFile, WorkUnit, total_size};
+use crate::job::{Needs, UnitFile, WorkUnit, total_size};
 use crate::payment::SignedReceipt;
-use crate::runner::{MachineInfo, Outcome};
+use crate::runner::{MachineInfo, Outcome, printable};
 use crate::store::{FileHash, Store};
 
 /// Enough for a unit with a hundred thousand files.
@@ -27,7 +27,7 @@ const SLOWEST_TRANSFER: u64 = 500_000;
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
     /// Requester: I have a unit that needs this. Tell me when it is my turn.
-    AskForTurn { image: String, limits: Limits },
+    AskForTurn(Needs),
     /// Worker: this machine cannot help you. Requester: your results are wrong.
     Refuse { reason: String },
     /// Worker: it is your turn, on this machine.
@@ -119,8 +119,10 @@ impl Conversation {
     /// Sends the files that the other side is missing, but only if they belong
     /// to the unit we are talking about.
     pub async fn hand_over(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
-        let Message::SendFiles(missing) = self.hear_soon().await? else {
-            bail!("the other node did not say which files it needs");
+        let missing = match self.hear_soon().await? {
+            Message::SendFiles(missing) => missing,
+            Message::Refuse { reason } => bail!(printable(&reason)),
+            _ => bail!("the other node did not say which files it needs"),
         };
         let offered: HashSet<FileHash> = files.iter().map(|file| file.hash).collect();
         let send = async {

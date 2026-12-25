@@ -5,6 +5,7 @@
 mod cheaters;
 mod credits;
 mod jobs;
+mod libraries;
 mod measurements;
 mod network;
 mod page;

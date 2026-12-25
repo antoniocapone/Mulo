@@ -39,7 +39,9 @@ report, [progress.rs](../src/progress.rs), and the terminal reads it there.
 **2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
 and lists the job's scripts and inputs. They are copied to the store,
 [store.rs](../src/store.rs), which names each file after its content. From here
-on a file is known by its hash, and nobody ever needs the same one twice.
+on a file is known by its hash, and nobody ever needs the same one twice. If the
+scripts need libraries that are not in the image, the node gets them now, as
+explained [below](#libraries).
 
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) goes through the job one round after the other.
@@ -66,8 +68,9 @@ waiting, their credit decides who is next, as explained below.
 **6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
 means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container
 that sees nothing but its inputs, follows what it prints, and stops it if it
-breaks a limit. What it leaves in `/out` goes through
-[results.rs](../src/results.rs), which only lets plain data pass.
+breaks a limit. [unpack.rs](../src/runner/unpack.rs) brings what it leaves in
+`/out` to the store, and [results.rs](../src/results.rs) only lets plain data
+pass.
 
 **7. The results come back, are checked, and are paid.** The requester fetches
 the files it does not have. The next two sections explain how it knows that they
@@ -123,7 +126,7 @@ itself credit.
 receipt. [payment.rs](../src/payment.rs) finds the price: all units of a job are
 worth the same, so a slow machine does not earn more than a fast one. Work is
 speed multiplied by time, and every node measures its own speed with a small
-training, in [speed.rs](../src/runner/speed.rs).
+training, [speed_test.py](../src/runner/speed_test.py).
 
 **Spending.** When that worker sends us a job of its own, it waits in our queue
 like anyone else, but it gets more turns than those to whom we owe less.
@@ -149,6 +152,35 @@ What this cannot do: workers say by themselves how fast they are. An
 exaggeration only fails if our own machine runs some units of the same job,
 because then nothing but our own measures counts.
 
+## Libraries
+
+A unit has no network, so it cannot get the libraries that its image lacks. The
+node that sends the job gets them for everyone, and sends them along like the
+scripts. [libraries.rs](../src/libraries.rs) has what a job says about them.
+
+**Getting them.** `get_libraries` in `submit.rs` asks the runner, and
+[pip.rs](../src/runner/pip.rs) runs pip in the job's image. This container is
+locked down like that of a unit, but it is the only one that reaches the
+network. So nothing runs there except pip, which only takes packages that are
+ready to use: to prepare the others it would run code that comes with them.
+[shelf.rs](../src/runner/shelf.rs) remembers what came out, for the next job
+that wants the same.
+
+**Using them.** A unit finds them in `/libraries`, in a folder named after the
+Python that they were made for. The node tells the Python of the image to look
+in the folder with its own name, which [image.rs](../src/runner/image.rs) has
+found out. A machine whose image has another Python refuses the unit.
+
+**Allowing them.** With its first message a requester says what a unit `Needs`,
+which includes the names of the libraries in the manifest. The worker's queue
+refuses those that its owner has not allowed. [asking.rs](../src/asking.rs)
+remembers for a day who wanted them, so that `mulo share` and the page can ask
+the owner.
+
+This lets owners decide what their machine is used for, but it is not what keeps
+it safe: a job could copy a library among its scripts, and nobody would notice.
+What keeps the machine safe is the closed container.
+
 ## Finding the other machines
 
 [discovery.rs](../src/net/discovery.rs) announces this node on the local
@@ -162,7 +194,7 @@ proves who is on the other side. `serve` then waits for the other node to start
 conversations, and hands each one to `worker.rs`.
 
 A node that we do not trust is turned away, but
-[asking.rs](../src/net/asking.rs) remembers it for a while. If it called, its
+[asking.rs](../src/asking.rs) remembers it for a while. If it called, its
 owner trusts us already, so all that is missing is a decision of ours. The page
 asks for it.
 
@@ -179,10 +211,10 @@ program when it is built.
 
 **On the browser's side** there are plain JavaScript modules, without libraries
 and with nothing to build. [app.js](../page/app.js) asks for the status once a
-second and passes it on to `lend.js`, `machines.js`, `send.js`, `jobs.js` and
-`credits.js`. Each of them builds its part of the page from the status, as if it
-were the first time. [draw.js](../page/draw.js) then changes only what differs
-from what is on the screen.
+second and passes it on to `lend.js`, `machines.js`, `wishes.js`, `send.js`,
+`jobs.js` and `credits.js`. Each of them builds its part of the page from the
+status, as if it were the first time. [draw.js](../page/draw.js) then changes
+only what differs from what is on the screen.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)
@@ -229,10 +261,10 @@ then tells the diary that they are done. When it has to delete some, it tells
 the diary first. So whenever the node stops, at worst something is done twice.
 
 **By itself.** When the node starts, `go_on` in `jobs.rs` takes up the jobs that
-have not ended. They use the manifest, the scripts and the inputs that they were
-sent with, whatever has happened to those files since. First they wait half a
-minute at most for the machines that our owner trusts, because a node that has
-just started has not found them yet.
+have not ended. They use the manifest, the scripts, the inputs and the libraries
+that they were sent with, whatever has happened to those files since. First they
+wait half a minute at most for the machines that our owner trusts, because a
+node that has just started has not found them yet.
 
 **When our owner says so.** `resume` takes up a job that has ended: it failed,
 was cancelled, or is done but could do more rounds. This time the manifest, the
@@ -248,7 +280,7 @@ them.
 | A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
-| A worker cannot run the job, for example because it lends too little memory | It is left out, and the reason is shown. It is asked again every minute, in case its owner lends more |
+| A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15
@@ -267,7 +299,8 @@ this folder while it runs, so there is never a second one.
 | `jobs.sqlite` | The diary: the last 50 jobs, and how far each of them has got |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
-| `speeds.json` | How fast this machine is, measured once for each image |
+| `images.json` | What the node has found out about each image: how fast this machine is with it, and which Python it has |
+| `libraries.json` | Which files the libraries of the last jobs consist of. The files are in the store |
 | `control.sock` | Where commands reach the running node |
 
 ## Tests
@@ -276,7 +309,7 @@ this folder while it runs, so there is never a second one.
 |---|---|
 | `cargo test --lib` | Each module by itself |
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
-| `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, what a unit is not allowed to do, and a training whose node is killed |
+| `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, what a unit is not allowed to do, a library from PyPI, and a training whose node is killed |
 | `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |
 
 The simulated tests also use the page as a browser would, but they do not look

@@ -11,11 +11,12 @@ use tokio::sync::mpsc;
 use crate::desktop;
 use crate::jobs;
 use crate::ledger::TrustedNode;
+use crate::libraries::LibraryName;
 use crate::net::{self, fingerprint};
 use crate::node::Node;
 use crate::progress::End;
 use crate::settings::Changes;
-use crate::status::{self, PeerState};
+use crate::status::{self, PeerState, Wish};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -240,15 +241,34 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
         Ok(_) => "no".into(),
         Err(reason) => format!("{reason:#}"),
     };
-    Ok(vec![
+    let mut lines = vec![
         "This node lends:".into(),
-        format!("  CPUs     {} of {}", lent.cpus, machine.cpus),
-        format!("  memory   {} of {}GB", lent.memory, machine.memory.0 >> 30),
-        format!("  GPU      {gpu}"),
-        format!("  hours    {}", lent.hours),
-        format!("  longest  {} for one work unit", lent.longest_unit),
-        format!("  cache    {} of disk for the files of jobs", lent.cache),
-    ])
+        format!("  CPUs       {} of {}", lent.cpus, machine.cpus),
+        format!("  memory     {} of {}GB", lent.memory, machine.memory.0 >> 30),
+        format!("  GPU        {gpu}"),
+        format!("  hours      {}", lent.hours),
+        format!("  longest    {} for one work unit", lent.longest_unit),
+        format!("  cache      {} of disk for the files of jobs", lent.cache),
+        format!(
+            "  libraries  {}",
+            match list(&lent.libraries, ", ").as_str() {
+                "" => "none, besides those in its images".into(),
+                names => format!("{names}, if a job brings them"),
+            }
+        ),
+    ];
+    for Wish { name, libraries } in status::wishes(node)? {
+        lines.push(format!(
+            "\n{name} would like to bring {}. To allow it, run \"mulo share --allow {}\"",
+            list(&libraries, " and "),
+            list(&libraries, " ")
+        ));
+    }
+    Ok(lines)
+}
+
+fn list<'a>(names: impl IntoIterator<Item = &'a LibraryName>, separator: &str) -> String {
+    names.into_iter().map(ToString::to_string).collect::<Vec<_>>().join(separator)
 }
 
 fn show_credits(node: &Node) -> Result<Vec<String>> {

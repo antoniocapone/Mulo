@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use async_trait::async_trait;
 use bollard::errors::Error as DockerError;
 use bollard::models::{
@@ -18,30 +18,34 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, DataUsageOptions, DownloadFromContainerOptionsBuilder,
-    InspectContainerOptions, InspectImageOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
+    InspectContainerOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
     RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
     WaitContainerOptionsBuilder,
 };
 use bollard::{BollardRequest, Docker};
 use futures_util::{StreamExt, TryStreamExt};
-use tokio::sync::{RwLock, mpsc};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use tracing::{info, warn};
 
-use crate::job::{Limits, UnitFile, WorkUnit};
+use super::image::Image;
+use super::shelf::Shelf;
+use super::unpack::unpack;
+use super::{MachineInfo, Outcome, Runner, printable};
+use crate::job::{Limits, Needs, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
 use crate::results;
-use crate::runner::{MachineInfo, Outcome, Runner, printable};
 use crate::settings::Settings;
 use crate::store::Store;
 
 /// Marks our containers, to find those that a crash has left behind.
 const OWNER_LABEL: &str = "mulo.node";
-/// Images with the same text in this label give the same results.
-const CONTENTS_LABEL: &str = "mulo.contents";
 /// The user "nobody", who owns nothing on this machine.
 const NOBODY: &str = "65534:65534";
+/// What a unit can read, each in a folder with this name.
+const INPUTS: [&str; 3] = ["job", "in", "libraries"];
 const MOST_PROCESSES: i64 = 512;
 const SIZE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// How much of a unit's output is quoted when it fails.
@@ -53,22 +57,14 @@ const ALREADY_BEING_REMOVED: u16 = 409;
 const ALREADY_GONE: u16 = 404;
 
 pub struct DockerRunner {
-    docker: Docker,
+    pub(super) docker: Docker,
     pub(super) store: Arc<Store>,
     /// Where the inputs of running units are laid out.
     pub(super) folder: PathBuf,
     images: HashMap<(String, Device), Image>,
+    pub(super) shelf: Mutex<Shelf>,
     /// Once this is true, no container starts.
     closing: Arc<RwLock<bool>>,
-}
-
-/// An approved image. It is remembered by its exact content, so giving its
-/// name to another image later changes nothing.
-pub(super) struct Image {
-    pub(super) id: String,
-    /// The processor and the libraries: what decides how results are rounded.
-    pub(super) kind: String,
-    speed: f64,
 }
 
 /// A container that disappears, with everything it wrote, when dropped.
@@ -97,7 +93,8 @@ impl DockerRunner {
         fs::create_dir_all(&folder)?;
 
         let (images, closing) = (HashMap::new(), Arc::default());
-        let mut runner = DockerRunner { docker, store, folder, images, closing };
+        let shelf = Mutex::new(Shelf::open(node_folder.join("libraries.json")));
+        let mut runner = DockerRunner { docker, store, folder, images, shelf, closing };
         // Some may be left from a crash.
         runner.remove_containers().await?;
         for (name, image) in &settings.images {
@@ -130,28 +127,10 @@ impl DockerRunner {
         }
     }
 
-    async fn find_image(&self, tag: &str, device: Device, machine: &Machine) -> Result<Image> {
-        let details = self.docker.inspect_image(tag, None::<InspectImageOptions>).await?;
-        let id = details.id.context("Docker did not give the image's ID")?;
-        let labels = details.config.and_then(|config| config.labels).unwrap_or_default();
-        let contents = labels.get(CONTENTS_LABEL).unwrap_or(&id);
-        let chip = match (device, &machine.gpu) {
-            (Device::Cpu, _) => &machine.processor,
-            (Device::Cuda, Ok(name)) => name,
-            (Device::Cuda, Err(reason)) => anyhow::bail!("{reason:#}"),
-        };
-        let kind = format!("{chip}, {contents}");
-        let mut image = Image { id, kind, speed: 1.0 };
-        image.speed = match (self.measure_speed(&image, device).await, device) {
-            (Ok(speed), _) => speed,
-            // A GPU that fails here would fail in every job.
-            (Err(error), Device::Cuda) => return Err(error),
-            (Err(error), Device::Cpu) => {
-                warn!("\"{tag}\" will earn little credit, because {error:#}");
-                1.0
-            }
-        };
-        Ok(image)
+    fn image(&self, name: &str, device: Device) -> Result<&Image> {
+        self.images.get(&(name.to_owned(), device)).with_context(|| {
+            format!("it has no approved image \"{name}\" for the {}", device.name())
+        })
     }
 
     pub(super) async fn run_image(
@@ -161,14 +140,45 @@ impl DockerRunner {
         device: Device,
         output: mpsc::Sender<String>,
     ) -> Result<Outcome> {
-        let inputs = tempfile::tempdir_in(&self.folder)?;
-        for folder in ["job", "in"] {
-            fs::create_dir(inputs.path().join(folder))?;
-        }
+        let (inputs, limits) = (self.empty_inputs()?, &unit.needs.limits);
         self.store.lay_out(&unit.files, inputs.path())?;
-        let container = self.start_container(image, unit, device, inputs.path()).await?;
+        let body = ContainerCreateBody {
+            image: Some(image.id.clone()),
+            cmd: Some(unit.run.clone()),
+            env: Some(environment(unit, device, image)),
+            host_config: Some(locked_down(limits, device, inputs.path())),
+            ..Default::default()
+        };
+        let outcome = self.run_container(body, limits, results::MOST_FILES, output).await?;
+        if let Outcome::Finished { results, .. } = &outcome {
+            let fault = results::check(results, limits.results)
+                .and_then(|()| results::refuse_hidden_code(results, &self.store));
+            if let Err(error) = fault {
+                return Ok(Outcome::Failed { reason: format!("{error:#}") });
+            }
+        }
+        Ok(outcome)
+    }
 
-        let limits = &unit.limits;
+    /// Creates a folder for each kind of input, with nothing inside.
+    pub(super) fn empty_inputs(&self) -> Result<TempDir> {
+        let inputs = tempfile::tempdir_in(&self.folder)?;
+        for name in INPUTS {
+            fs::create_dir(inputs.path().join(name))?;
+        }
+        Ok(inputs)
+    }
+
+    /// Runs a container to its end, unless it goes beyond its limits. The files
+    /// that it writes are results, whatever they contain.
+    pub(super) async fn run_container(
+        &self,
+        body: ContainerCreateBody,
+        limits: &Limits,
+        most_files: usize,
+        output: mpsc::Sender<String>,
+    ) -> Result<Outcome> {
+        let container = self.start_container(body).await?;
         let started = Instant::now();
         let problem = tokio::select! {
             problem = container.run_to_the_end(output) => problem?,
@@ -185,7 +195,7 @@ impl DockerRunner {
         }
 
         let seconds = started.elapsed().as_secs_f64();
-        Ok(match container.collect_results(&self.store, limits.results).await {
+        Ok(match container.collect_files(&self.store, limits.results, most_files).await {
             Ok(results) => Outcome::Finished { results, seconds },
             Err(error) => Outcome::Failed { reason: format!("{error:#}") },
         })
@@ -194,34 +204,14 @@ impl DockerRunner {
     /// Docker creates a container that it was asked for even if we stop
     /// listening. So this always goes on to the end, in a task of its own. If
     /// nobody wants the container by then, it is dropped and thus removed.
-    async fn start_container(
-        &self,
-        image: &Image,
-        unit: &WorkUnit,
-        device: Device,
-        inputs: &Path,
-    ) -> Result<Container> {
+    async fn start_container(&self, body: ContainerCreateBody) -> Result<Container> {
         let closing = self.closing.clone().read_owned().await;
         ensure!(!*closing, "the node is closing");
-        let environment = [
-            format!("MULO_UNIT={}", unit.unit),
-            format!("MULO_UNITS={}", unit.units),
-            format!("MULO_ROUND={}", unit.round),
-            format!("MULO_SEED={}", unit.seed),
-            format!("MULO_DEVICE={}", device.name()),
-            // Libraries count the machine's processors, not those they may use.
-            format!("OMP_NUM_THREADS={}", unit.limits.cpus),
-            format!("MKL_NUM_THREADS={}", unit.limits.cpus),
-        ];
         let owner = (OWNER_LABEL.to_owned(), self.folder.display().to_string());
         let body = ContainerCreateBody {
-            image: Some(image.id.clone()),
-            cmd: Some(unit.run.clone()),
-            env: Some(environment.to_vec()),
             user: Some(NOBODY.into()),
             labels: Some(HashMap::from([owner])),
-            host_config: Some(locked_down(&unit.limits, device, inputs)),
-            ..Default::default()
+            ..body
         };
         let name = format!("mulo-{:016x}", rand::random::<u64>());
         let docker = self.docker.clone();
@@ -263,16 +253,29 @@ impl Runner for DockerRunner {
         device: Device,
         output: mpsc::Sender<String>,
     ) -> Result<Outcome> {
-        let image = self.images.get(&(unit.image.clone(), device)).context("no such image")?;
-        self.run_image(image, unit, device, output).await
+        self.run_image(self.image(&unit.needs.image, device)?, unit, device, output).await
     }
 
-    fn describe(&self, image: &str, device: Device, cpus: u32) -> Result<MachineInfo> {
-        let found = self.images.get(&(image.to_owned(), device)).with_context(|| {
-            format!("it has no approved image \"{image}\" for the {}", device.name())
-        })?;
-        let parts = if device == Device::Cpu { f64::from(cpus) } else { 1.0 };
-        Ok(MachineInfo { device, kind: found.kind.clone(), speed: found.speed * parts })
+    fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo> {
+        let image = self.image(&needs.image, device)?;
+        if let Some(libraries) = &needs.libraries {
+            libraries.check_python(image.python.as_deref())?;
+        }
+        let parts = if device == Device::Cpu { f64::from(needs.limits.cpus) } else { 1.0 };
+        Ok(MachineInfo { device, kind: image.kind.clone(), speed: image.speed * parts })
+    }
+
+    async fn get_libraries(
+        &self,
+        libraries: &[String],
+        image: &str,
+        output: mpsc::Sender<String>,
+    ) -> Result<Vec<UnitFile>> {
+        // Every image is there for the CPU too, even the one made for GPUs.
+        let image = self
+            .image(image, Device::Cpu)
+            .map_err(|_| anyhow!("this machine needs the image \"{image}\" of the job too"))?;
+        self.files_of(libraries, image, output).await
     }
 
     async fn stop_everything(&self) -> Result<()> {
@@ -282,8 +285,26 @@ impl Runner for DockerRunner {
     }
 }
 
+/// What a unit can find out about itself.
+fn environment(unit: &WorkUnit, device: Device, image: &Image) -> Vec<String> {
+    let cpus = unit.needs.limits.cpus;
+    let mut variables = vec![
+        format!("MULO_UNIT={}", unit.unit),
+        format!("MULO_UNITS={}", unit.units),
+        format!("MULO_ROUND={}", unit.round),
+        format!("MULO_SEED={}", unit.seed),
+        format!("MULO_DEVICE={}", device.name()),
+        // Libraries count the machine's processors, not those they may use.
+        format!("OMP_NUM_THREADS={cpus}"),
+        format!("MKL_NUM_THREADS={cpus}"),
+    ];
+    // Python looks here for the libraries that the job brings.
+    variables.extend(image.python.iter().map(|name| format!("PYTHONUSERBASE=/libraries/{name}")));
+    variables
+}
+
 /// Everything that a unit is not allowed to do.
-fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
+pub(super) fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
     // Docker takes zero for no limit at all.
     let cpus = limits.cpus.max(1);
     let memory = Some(limits.memory.0.max(1) as i64);
@@ -296,6 +317,7 @@ fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
     };
     let results =
         Mount { typ: Some(MountType::VOLUME), target: Some("/out".into()), ..Default::default() };
+    let mounts = INPUTS.map(read_only).into_iter().chain([results]).collect();
     let gpu = DeviceRequest {
         driver: Some("nvidia".into()),
         count: Some(-1),
@@ -314,7 +336,7 @@ fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> HostConfig {
         memory_swap: memory,
         shm_size: Some(1 << 30),
         tmpfs: Some(HashMap::from([("/tmp".into(), "rw,noexec,nosuid,nodev,size=1g".into())])),
-        mounts: Some(vec![read_only("job"), read_only("in"), results]),
+        mounts: Some(mounts),
         // Without a limit, a unit could fill the disk just by printing.
         log_config: Some(HostConfigLogConfig {
             typ: Some("json-file".into()),
@@ -399,13 +421,18 @@ impl Container {
         volume.and_then(|item| item["UsageData"]["Size"].as_u64()).context("/out has disappeared")
     }
 
-    async fn collect_results(&self, store: &Arc<Store>, limit: Size) -> Result<Vec<UnitFile>> {
+    async fn collect_files(
+        &self,
+        store: &Arc<Store>,
+        limit: Size,
+        most_files: usize,
+    ) -> Result<Vec<UnitFile>> {
         let options = DownloadFromContainerOptionsBuilder::default().path("/out").build();
         let archive = self.docker.download_from_container(&self.name, Some(options));
         let archive = StreamReader::new(archive.map_err(io::Error::other).boxed());
         let archive = SyncIoBridge::new(archive);
         let store = store.clone();
-        tokio::task::spawn_blocking(move || results::unpack(archive, &store, limit)).await?
+        tokio::task::spawn_blocking(move || unpack(archive, &store, limit, most_files)).await?
     }
 }
 

@@ -8,6 +8,7 @@ import { showLending } from "./lend.js";
 import { showMachines } from "./machines.js";
 import { ask, useCode } from "./node.js";
 import { showSending } from "./send.js";
+import { showWishes } from "./wishes.js";
 
 const TIME_BETWEEN_QUESTIONS = 1000;
 const main = document.querySelector("main");
@@ -30,6 +31,7 @@ async function refresh() {
     const status = await ask("/status", wantedLines());
     showLending(status);
     showMachines(status);
+    showWishes(status);
     showSending(status);
     showJobs(status);
     showCredits(status);

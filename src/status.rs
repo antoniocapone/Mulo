@@ -10,6 +10,7 @@ use serde::Serialize;
 use crate::job::Work;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
+use crate::libraries::LibraryName;
 use crate::machine::Device;
 use crate::merit;
 use crate::net::{NodeId, Problem, fingerprint};
@@ -26,6 +27,7 @@ pub struct Status {
     pub key: NodeId,
     pub port: u16,
     pub lending: Lending,
+    pub wishes: Vec<Wish>,
     pub guests: Vec<Guest>,
     pub peers: Vec<Peer>,
     pub jobs: Vec<JobStatus>,
@@ -47,6 +49,15 @@ pub struct Lending {
     pub no_gpu: Option<String>,
     pub longest_unit: TimeSpan,
     pub cache: Size,
+    /// Those that the jobs of others may bring.
+    pub libraries: BTreeSet<LibraryName>,
+}
+
+/// The libraries that someone would like to bring here, and may not.
+#[derive(Serialize)]
+pub struct Wish {
+    pub name: String,
+    pub libraries: Vec<LibraryName>,
 }
 
 /// Someone who is using this machine.
@@ -137,6 +148,7 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
         key: node.id,
         port: node.network.port(),
         lending: lending(node),
+        wishes: wishes(node)?,
         guests: guests(node),
         peers: peers(node)?,
         jobs: latest_first.map(|job| job_status(node, &job, lines_of)).collect(),
@@ -158,7 +170,22 @@ fn lending(node: &Node) -> Lending {
         no_gpu: machine.gpu.as_ref().err().map(|reason| format!("{reason:#}")),
         longest_unit: lent.longest_unit,
         cache: lent.cache,
+        libraries: lent.libraries,
     }
+}
+
+/// Only those of nodes that we still trust, because the others cannot use this
+/// machine at all.
+pub fn wishes(node: &Node) -> Result<Vec<Wish>> {
+    let mut libraries: BTreeMap<NodeId, Vec<LibraryName>> = BTreeMap::new();
+    for (other, library) in node.queue.wishes() {
+        libraries.entry(other).or_default().push(library);
+    }
+    let trusted = node.ledger.trusted_nodes()?.into_iter();
+    let wish = |other: TrustedNode| {
+        Some(Wish { name: other.name, libraries: libraries.remove(&other.id)? })
+    };
+    Ok(trusted.filter_map(wish).collect())
 }
 
 fn guests(node: &Node) -> Vec<Guest> {

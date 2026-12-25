@@ -2,12 +2,16 @@
 //!
 //! `requester.rs` is the other side of the same conversation.
 
+use std::time::Duration;
+
 use anyhow::{Result, bail, ensure};
-use tokio::sync::mpsc;
+use tokio::sync::{MutexGuard, mpsc};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tracing::{info, warn};
 
-use crate::job::{Limits, WorkUnit};
+use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::libraries;
 use crate::machine::Device;
 use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
@@ -15,6 +19,10 @@ use crate::node::Node;
 use crate::queue::Turn;
 use crate::runner::{MachineInfo, Outcome, printable};
 use crate::store::Reservation;
+
+/// How long a unit waits for others that are receiving files. After a minute
+/// without an answer its requester would give up.
+const TIME_TO_WAIT_FOR_FILES: Duration = Duration::from_secs(45);
 
 /// Serves one unit, from the request for a turn to its results.
 pub async fn serve(node: &Node, requester: NodeId, mut conversation: Conversation) -> Result<()> {
@@ -31,11 +39,11 @@ async fn serve_one_unit(
     requester: NodeId,
     conversation: &mut Conversation,
 ) -> Result<()> {
-    let Message::AskForTurn { image, limits } = conversation.hear().await? else {
+    let Message::AskForTurn(needs) = conversation.hear().await? else {
         bail!("it expected to be asked for a turn");
     };
     let answer = tokio::select! {
-        answer = give_turn(node, requester, &image, &limits) => answer,
+        answer = give_turn(node, requester, &needs) => answer,
         () = conversation.other_side_left() => return Ok(()),
     };
     let (machine, turn) = match answer {
@@ -47,8 +55,7 @@ async fn serve_one_unit(
     };
     let device = machine.device;
     conversation.say(&Message::YourTurn(machine)).await?;
-    let received = receive_unit(node, &image, &limits, conversation).await?;
-    let Some((unit, files)) = received else {
+    let Some((unit, files)) = receive_unit(node, &needs, conversation).await? else {
         return Ok(());
     };
 
@@ -71,15 +78,10 @@ async fn serve_one_unit(
 }
 
 /// Waits for the requester's turn. Fails if this machine cannot help it.
-async fn give_turn(
-    node: &Node,
-    requester: NodeId,
-    image: &str,
-    limits: &Limits,
-) -> Result<(MachineInfo, Turn)> {
-    let device = node.queue.device_for(requester, limits)?;
-    let machine = node.runner.describe(image, device, limits.cpus)?;
-    let turn = node.queue.wait_for_turn(requester, limits, &machine).await?;
+async fn give_turn(node: &Node, requester: NodeId, needs: &Needs) -> Result<(MachineInfo, Turn)> {
+    let device = node.queue.device_for(requester, needs)?;
+    let machine = node.runner.describe(needs, device)?;
+    let turn = node.queue.wait_for_turn(requester, needs, &machine).await?;
     Ok((machine, turn))
 }
 
@@ -87,17 +89,28 @@ async fn give_turn(
 /// use its turn, usually because others have finished the work in the meantime.
 async fn receive_unit(
     node: &Node,
-    image: &str,
-    limits: &Limits,
+    needs: &Needs,
     conversation: &mut Conversation,
 ) -> Result<Option<(WorkUnit, Reservation)>> {
     let Ok(Message::Run(unit)) = conversation.hear_soon().await else {
         return Ok(None);
     };
-    ensure!(unit.image == image && unit.limits == *limits, "the unit is not the one announced");
+    // Our owner decides about libraries, so they cannot come without a word.
+    let has_said_it = needs.libraries.is_some() || !libraries::are_among(&unit.files);
+    ensure!(unit.needs == *needs && has_said_it, "the unit is not the one announced");
     let files = node.store.reserve(&unit.files)?;
+    let _arrivals = wait_for_arrivals(node, &unit.files).await;
     conversation.fetch_missing(&unit.files, &node.store).await?;
     Ok(Some((*unit, files)))
+}
+
+/// Units that start together mostly need the same files. So they receive them
+/// one after the other, and only the first has anything to receive.
+async fn wait_for_arrivals<'a>(node: &'a Node, needed: &[UnitFile]) -> Option<MutexGuard<'a, ()>> {
+    if needed.iter().all(|file| node.store.has(file)) {
+        return None;
+    }
+    timeout(TIME_TO_WAIT_FOR_FILES, node.store.arrivals.lock()).await.ok()
 }
 
 /// Runs the unit and passes on what it prints. Returns nothing if the

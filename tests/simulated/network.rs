@@ -1,12 +1,15 @@
 //! What happens between machines that trust each other, or do not.
 
+use std::fs;
 use std::time::Duration;
 
 use mulo::commands::{Request, answer};
 use mulo::net::{Problem, fingerprint};
+use mulo::quantity::Size;
+use mulo::settings::Changes;
 use mulo::status::{self, PeerState};
 
-use crate::simulation::{Job, Machine, introduce, wait_until};
+use crate::simulation::{Job, Machine, introduce, unit_with, wait_until};
 
 /// Eight units of half a second each, on the machines used here.
 const LONG_JOB: Job =
@@ -73,6 +76,35 @@ async fn a_job_waits_until_a_machine_large_enough_arrives() {
     assert!(job.has_shown("not using laptop: it lends 4 CPUs, but the job needs 16"));
     assert!(job.has_shown("waiting for a node that can run this job"));
     assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (0, 8));
+}
+
+/// Otherwise the queue could be told one thing, and the container another.
+#[tokio::test]
+async fn a_unit_gets_no_more_of_a_machine_than_it_has_announced() {
+    let pc = Machine::named("pc").start().await;
+    let mut unit = unit_with(&[]);
+    let announced = unit.needs.clone();
+    assert_eq!(pc.run_for_a_stranger(&announced, &unit).await, Ok(()));
+
+    unit.needs.limits.memory = Size::gigabytes(16);
+    let error = pc.run_for_a_stranger(&announced, &unit).await.unwrap_err();
+    assert!(error.contains("the unit is not the one announced"), "{error}");
+}
+
+#[tokio::test]
+async fn a_machine_without_room_for_the_files_of_a_job_says_what_to_do() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    pc.node.share(&Changes { cache: Some(Size(1 << 20)), ..Default::default() }).unwrap();
+
+    let manifest = laptop.write_manifest(Job { limits: "results = \"1MB\"", ..LONG_JOB });
+    fs::write(manifest.parent().unwrap().join("code/large"), vec![0; 2 << 20]).unwrap();
+    let job = laptop.start_from(&manifest).unwrap();
+    let job = laptop.wait_for(job.number).await.unwrap();
+    let reason = "it has room for 1MB of files, but the job needs 3MB: its owner can change this";
+    assert!(job.has_shown(&format!("not using pc: {reason}")), "{:?}", job.lines);
+    assert_eq!(job.units_started_on("pc"), 0);
 }
 
 #[tokio::test]

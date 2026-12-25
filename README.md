@@ -5,8 +5,9 @@ networks. It works like eMule did for files: there is no central server, you
 decide how much of your machine to lend, and the more you lend the more you
 get.
 
-A job is a folder of scripts, run in a container without network. Any network
-works, for training as well as for inference.
+A job is a folder of scripts, run in a container without network. Any neural
+network works, for training as well as for inference, and a job can bring the
+libraries that it needs, such as `transformers`.
 
 - [docs/architecture.md](docs/architecture.md): how the code works. Start here
   to read it.
@@ -26,7 +27,7 @@ You need Linux, [Rust](https://rustup.rs) and
 
 Build the image that jobs run in, and the `mulo` command:
 
-    docker build --tag mulo/torch:cpu --file images/torch/Dockerfile.cpu images/torch
+    docker build --tag mulo/torch:cpu images/torch
     cargo install --path .
 
 If your terminal cannot find `mulo` afterwards, add `~/.cargo/bin` to your
@@ -115,6 +116,13 @@ A node lends half of the machine, unless its owner decides otherwise:
 Changes take effect at once, and `mulo share` alone shows what is lent. With
 `--hours never` only your own jobs run on your machine.
 
+The jobs of others may bring only the libraries that you allow:
+
+    mulo share --allow timm einops
+
+You do not have to guess which ones: `mulo share` and the page show who would
+like to bring what.
+
 What you lend comes back. When several nodes want the same machine, it is shared
 in proportion to the work they did for its owner. `mulo credits` shows the
 account with each node:
@@ -130,7 +138,7 @@ account with each node:
 You also need `nvidia-container-toolkit` 1.17.8 or newer, and the image made for
 GPUs:
 
-    docker build --tag mulo/torch:cuda --file images/torch/Dockerfile.cuda images/torch
+    docker build --tag mulo/torch:cuda --build-arg DEVICE=cu132 images/torch
 
 For the GTX 10 series and older cards, see the note at the top of that file.
 Then start the node again, and lend the GPU:
@@ -141,6 +149,11 @@ Then start the node again, and lend the GPU:
 
 Copy one of the manifests in [examples/unet](examples/unet) and change it. Your
 script finds its files in `/job` and `/in`, and must write its results to
-`/out` as `safetensors`, `json`, `csv`, `npy` or `png` files.
-[docs/manifest.md](docs/manifest.md) explains the rest, including how Mulo makes
-sure that other machines give the right results.
+`/out` as `safetensors`, `json`, `csv`, `npy` or `png` files. If it imports
+something that is not in the image, name it in the manifest:
+
+    libraries = ["timm", "einops"]
+
+[docs/manifest.md](docs/manifest.md) explains the rest, including how your data
+reach the other machines, and how Mulo makes sure that they give the right
+results.

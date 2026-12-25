@@ -23,7 +23,7 @@ either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
 
     requester                                 worker
 
-    AskForTurn {image, limits}  ───────────>  waits in the queue
+    AskForTurn {what the unit needs}  ─────>  waits in the queue
                                 <───────────  YourTurn {device, kind, speed}
     Run {the unit and its files}  ─────────>
                                 <───────────  SendFiles [the ones it is missing]
@@ -37,6 +37,12 @@ either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
     checks the results
     Receipt {text, signature}  ────────────>
     closes
+
+What a unit needs is an image, the names of the libraries that it brings and the
+Python that they are for, room for its files, and its limits.
+
+Units that start together mostly need the same files. So a worker receives files
+for one unit at a time, and then the others are missing little or nothing.
 
 The receipt may take a while, if the requester asks another machine to repeat
 the unit. In the meantime the worker is already serving others.
@@ -80,8 +86,10 @@ Nobody has to believe the other side:
 
 - a received file must have the announced size and hash, or it is thrown away;
 - a node can only ask for the files of the unit being discussed;
-- the unit must have the image and the limits announced with `AskForTurn`, and
-  no limit can be missing or larger than what the worker lends;
+- the unit must need what was announced with `AskForTurn`, and no limit can be
+  missing or larger than what the worker lends;
+- a unit cannot bring libraries that were not announced, because the worker's
+  owner decides which ones may come;
 - the paths of inputs and results cannot lead out of their folder;
 - results must be of an accepted format, and not larger than the job allows;
 - `npy` files must not contain Python objects, which can carry code;
@@ -95,5 +103,6 @@ Nobody can keep the other side waiting forever either:
 - the end of a unit, a turn and a receipt may take long, but everything else
   must come within a minute;
 - files must travel at 500 KB per second at least;
+- a unit waits for 45 seconds at most while another one receives files;
 - a unit is stopped when it reaches its limits, even if the requester has
   stopped listening.

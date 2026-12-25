@@ -9,10 +9,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
+use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
 use crate::job::{UnitFile, Work, WorkUnit};
 use crate::jobs::Job;
+use crate::libraries;
 use crate::node::Node;
 use crate::quantity::count;
 use crate::reduce;
@@ -49,9 +51,9 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     Ok(())
 }
 
-/// Finds the scripts and inputs of a job, and protects them in the store. A job
-/// that goes on after a stop uses those that it had before, even if its owner
-/// has changed them in the meantime.
+/// Finds the scripts, inputs and libraries of a job, and protects them in the
+/// store. A job that goes on after a stop uses those that it had before, even if
+/// its owner has changed them in the meantime.
 async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, Reservation)> {
     if let Some(files) = node.jobs.diary.files_of(job.number)? {
         let kept = node.store.reserve(&files)?;
@@ -61,20 +63,49 @@ async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, 
         job.progress
             .tell("some files of this job are gone from the store: reading them again".into());
     }
-    let files = {
+    let mut files = {
         let (node, job) = (node.clone(), job.clone());
         tokio::task::spawn_blocking(move || job.manifest.collect_files(&node.store)).await??
     };
+    // Getting the libraries takes a while, and other jobs need room too.
+    let _kept_so_far = node.store.reserve(&files)?;
+    files.extend(get_libraries(node, job).await?);
     let kept = node.store.reserve(&files)?;
     node.jobs.diary.remember_files(job.number, &files)?;
     Ok((files, kept))
+}
+
+/// Gets the libraries that the manifest asks for, with those that they need.
+async fn get_libraries(node: &Node, job: &Job) -> Result<Vec<UnitFile>> {
+    let program = &job.manifest.job;
+    if program.libraries.is_empty() {
+        return Ok(Vec::new());
+    }
+    job.progress.tell(format!("getting the libraries {}", program.libraries.join(" and ")));
+    let (output, mut lines) = mpsc::channel(100);
+    let show_lines = async {
+        while let Some(line) = lines.recv().await {
+            job.progress.tell(line);
+        }
+    };
+    let get = node.runner.get_libraries(&program.libraries, &program.image, output);
+    let (files, ()) = tokio::join!(get, show_lines);
+    let files = files.context("cannot get the libraries of this job")?;
+
+    // Whoever wants these same versions again can write them in the manifest.
+    let versions: Vec<String> = libraries::versions(&files).into_iter().collect();
+    job.progress.tell(match versions.as_slice() {
+        [] => format!("the image \"{}\" has all of them already", program.image),
+        versions => format!("this job brings {}", versions.join(", ")),
+    });
+    Ok(files)
 }
 
 /// Runs the units that are left of a job without rounds.
 async fn run_units(job: &Job, files: Vec<UnitFile>, scheduler: &mut Scheduler) -> Result<()> {
     let done_by = scheduler.results.units_done()?;
     tell_what_is_done(job, done_by.len() as u32, job.manifest.units_per_round(), "unit");
-    scheduler.run_round(units_of(job, &new_name(job), 0, files), &done_by).await?;
+    scheduler.run_round(units_of(job, &new_name(job), 0, files)?, &done_by).await?;
     Ok(())
 }
 
@@ -101,7 +132,7 @@ async fn run_rounds(
     let name = new_name(job);
     for round in done..all {
         scheduler.results.discard_round(round)?;
-        let units = units_of(job, &name, round, [inputs.as_slice(), &state].concat());
+        let units = units_of(job, &name, round, [inputs.as_slice(), &state].concat())?;
         let opinions = scheduler.run_round(units, &BTreeMap::new()).await?;
         let average = average_states(&opinions, state_name, store)?;
         scheduler.results.save_round(round, &opinions, &average)?;
@@ -124,8 +155,9 @@ fn new_name(job: &Job) -> String {
     format!("{}-{:08x}", job.manifest.job.name, rand::random::<u32>())
 }
 
-fn units_of(job: &Job, name: &str, round: u32, files: Vec<UnitFile>) -> Vec<WorkUnit> {
-    let (manifest, files) = (&job.manifest, Arc::from(files));
+fn units_of(job: &Job, name: &str, round: u32, files: Vec<UnitFile>) -> Result<Vec<WorkUnit>> {
+    let manifest = &job.manifest;
+    let (needs, files) = (manifest.needs(&files)?, Arc::from(files));
     let units = manifest.units_per_round();
     let unit = |unit| WorkUnit {
         job: name.to_owned(),
@@ -133,12 +165,11 @@ fn units_of(job: &Job, name: &str, round: u32, files: Vec<UnitFile>) -> Vec<Work
         units,
         round,
         seed: manifest.job.seed,
-        image: manifest.job.image.clone(),
+        needs: needs.clone(),
         run: manifest.job.run.clone(),
-        limits: manifest.limits.clone(),
         files: Arc::clone(&files),
     };
-    (0..units).map(unit).collect()
+    Ok((0..units).map(unit).collect())
 }
 
 /// Combines the states that the units of a round have arrived at into the one

@@ -1,6 +1,6 @@
 //! Builds machines that pretend to compute, and jobs for them to run.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use mulo::control;
+use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
 use mulo::jobs::{self, Jobs};
 use mulo::ledger::{History, Ledger, TrustedNode};
 use mulo::machine;
+use mulo::net::protocol::Conversation;
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::{self, Node};
 use mulo::page::{
@@ -20,9 +22,11 @@ use mulo::page::{
 use mulo::progress::End;
 use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
+use mulo::requester::{self, Answer};
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::settings::Settings;
 use mulo::store::Store;
+use mulo::worker;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
 
@@ -31,6 +35,7 @@ pub struct Machine {
     pub name: &'static str,
     /// Machines of the same kind round numbers in the same way.
     pub kind: &'static str,
+    pub python: &'static str,
     pub cpus: u32,
     /// Steps of the fake training that it does in a second.
     pub speed: f64,
@@ -65,7 +70,7 @@ pub struct FinishedJob {
 impl Machine {
     pub fn named(name: &'static str) -> Machine {
         let behaviour = Behaviour::Honest;
-        Machine { name, kind: "laptop", cpus: 4, speed: 2000.0, behaviour }
+        Machine { name, kind: "laptop", python: "python-3", cpus: 4, speed: 2000.0, behaviour }
     }
 
     pub async fn start(self) -> SimulatedNode {
@@ -102,6 +107,7 @@ impl Machine {
             hours: Hours::Always,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
+            libraries: BTreeSet::new(),
             images: BTreeMap::new(),
         };
         settings.save(&folder).unwrap();
@@ -116,6 +122,7 @@ impl Machine {
             store: store.clone(),
             behaviour: self.behaviour,
             kind: self.kind.into(),
+            python: self.python.into(),
             speed: self.speed,
         };
         let key = node::read_or_create_key(&folder).unwrap();
@@ -206,6 +213,24 @@ impl SimulatedNode {
         );
         fs::write(folder.join("job.toml"), manifest).unwrap();
         folder.join("job.toml")
+    }
+
+    /// Runs a unit here for a stranger who has announced these needs. Returns
+    /// what went wrong, if anything did.
+    pub async fn run_for_a_stranger(
+        &self,
+        announced: &Needs,
+        unit: &WorkUnit,
+    ) -> Result<(), String> {
+        let stranger = iroh::SecretKey::generate().public();
+        let (ours, theirs) = Conversation::within_this_node();
+        let send = async {
+            let turn = requester::ask_for_turn(self.node.id, ours, announced).await;
+            let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused a turn") };
+            turn.run(unit, &self.node.store, |_| {}).await
+        };
+        let (_, result) = tokio::join!(worker::serve(&self.node, stranger, theirs), send);
+        result.map(|_| ()).map_err(|failure| format!("{failure:?}"))
     }
 
     /// Answers the commands that arrive at the node's folder, from now on.
@@ -302,6 +327,21 @@ pub async fn wait_until(what: &str, condition: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("waited too long for {what}");
+}
+
+/// A unit to send by hand, without a job.
+pub fn unit_with(files: &[UnitFile]) -> WorkUnit {
+    let limits = Limits::default();
+    WorkUnit {
+        job: "job".into(),
+        unit: 0,
+        units: 2,
+        round: 0,
+        seed: 0,
+        needs: Needs { image: "fake".into(), libraries: None, files: Size(0), limits },
+        run: vec!["infer".into()],
+        files: files.into(),
+    }
 }
 
 /// How far the state at the end of a training is from a perfect one.

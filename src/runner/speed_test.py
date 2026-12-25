@@ -46,4 +46,4 @@ elapsed = time.perf_counter() - started
 
 speed = steps * MULTIPLICATIONS_PER_STEP / elapsed / 1e9
 with open("/out/speed.json", "w") as file:
-    json.dump({"speed": speed}, file)
+    json.dump(speed, file)

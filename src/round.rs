@@ -178,7 +178,8 @@ impl Round {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::job::Limits;
+    use crate::job::{Limits, Needs};
+    use crate::quantity::Size;
 
     pub fn unit(unit: u32) -> WorkUnit {
         WorkUnit {
@@ -187,9 +188,13 @@ pub mod tests {
             units: 100,
             round: 0,
             seed: 0,
-            image: "torch".into(),
+            needs: Needs {
+                image: "torch".into(),
+                libraries: None,
+                files: Size(0),
+                limits: Limits::default(),
+            },
             run: vec!["python".into()],
-            limits: Limits::default(),
             files: [].into(),
         }
     }

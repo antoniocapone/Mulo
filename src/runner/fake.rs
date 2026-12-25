@@ -6,26 +6,30 @@
 //!
 //! The programs are `train STEPS`, `infer STEPS`, `guess STEPS`, which never
 //! gives the same result twice, `stumble UNIT`, which fails at that unit, and
-//! `check`, for the results of `train`.
+//! `check 0`, for the results of `train`. A library may follow, as in `train 9
+//! timm`: without it the program fails, like a script that cannot import it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use tokio::sync::mpsc;
 
-use crate::job::{UnitFile, WorkUnit};
+use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
 use crate::runner::{MachineInfo, Outcome, Runner};
 use crate::store::Store;
 
 /// The result that holds the state of the fake training.
 pub const STATE: &str = "state.safetensors";
+/// The only library that nobody can get.
+pub const UNKNOWN_LIBRARY: &str = "no-such-library";
 const WEIGHTS: usize = 32;
 const ANSWERS: u32 = 10;
 
@@ -49,6 +53,7 @@ pub struct FakeRunner {
     pub store: Arc<Store>,
     pub behaviour: Behaviour,
     pub kind: String,
+    pub python: String,
     /// A step of the fake training is worth one credit.
     pub speed: f64,
 }
@@ -63,8 +68,13 @@ impl Runner for FakeRunner {
     ) -> Result<Outcome> {
         let program = unit.run.first().context("no program to run")?;
         let steps = unit.run.get(1).map_or(Ok(0), |steps| steps.parse::<u32>())?;
-        let limits = &unit.limits;
+        let limits = &unit.needs.limits;
         let _ = output.try_send(format!("{program}: {steps} steps"));
+        if let Some(library) = unit.run.get(2)
+            && !self.has_library(unit, library)
+        {
+            return Ok(Outcome::Failed { reason: format!("there is no library {library}") });
+        }
 
         let time_needed = Duration::from_secs_f64(f64::from(steps) / self.speed);
         if time_needed > limits.timeout.as_duration() {
@@ -90,10 +100,32 @@ impl Runner for FakeRunner {
         Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64() })
     }
 
-    fn describe(&self, _image: &str, device: Device, _cpus: u32) -> Result<MachineInfo> {
+    fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo> {
+        if let Some(libraries) = &needs.libraries {
+            libraries.check_python(Some(&self.python))?;
+        }
         let is_honest = self.behaviour != Behaviour::ExaggeratesItsSpeed;
         let speed = if is_honest { self.speed } else { 10.0 * self.speed };
         Ok(MachineInfo { device, kind: self.kind.clone(), speed })
+    }
+
+    /// Makes up a file for each library.
+    async fn get_libraries(
+        &self,
+        libraries: &[String],
+        _image: &str,
+        output: mpsc::Sender<String>,
+    ) -> Result<Vec<UnitFile>> {
+        let mut files = Vec::new();
+        for library in libraries {
+            let name = name_in(library)?.to_string();
+            ensure!(name != UNKNOWN_LIBRARY, "nobody knows {name}");
+            output.send(format!("Downloading {name}")).await?;
+            let path = format!("{FOLDER}{}/{name}-1.0.dist-info/METADATA", self.python);
+            let (hash, size) = self.store.add(name.as_bytes())?;
+            files.push(UnitFile { path, hash, size });
+        }
+        Ok(files)
     }
 
     async fn stop_everything(&self) -> Result<()> {
@@ -102,6 +134,12 @@ impl Runner for FakeRunner {
 }
 
 impl FakeRunner {
+    /// Looks for a library where Python would.
+    fn has_library(&self, unit: &WorkUnit, name: &str) -> bool {
+        let place = format!("{FOLDER}{}/{name}-", self.python);
+        unit.files.iter().any(|file| file.path.starts_with(&place))
+    }
+
     fn train(&self, unit: &WorkUnit, steps: u32) -> Result<Vec<u8>> {
         let start =
             read_state(&self.store, &unit.files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);

@@ -91,7 +91,7 @@ impl Scheduler {
         progress: Progress,
     ) -> Scheduler {
         Scheduler {
-            team: Team::new(node.clone(), &manifest, progress.clone()),
+            team: Team::new(node.clone(), progress.clone()),
             node,
             manifest,
             results,
@@ -111,7 +111,8 @@ impl Scheduler {
         units: Vec<WorkUnit>,
         done_by: &BTreeMap<u32, NodeId>,
     ) -> Result<Vec<Opinion>> {
-        let number = units[0].round;
+        // The units of a round differ only in their number.
+        let (number, needs) = (units[0].round, units[0].needs.clone());
         let mut current = CurrentRound {
             round: Round::new(units, done_by),
             audit: Audit::new(self.node.id, self.manifest.verify.tolerance.is_some()),
@@ -121,7 +122,8 @@ impl Scheduler {
             last_end: Instant::now(),
         };
         while !self.is_finished(&current) {
-            self.team.ask_for_turns(|worker, machine| current.has_work_for(worker, machine));
+            let can_help = |worker, machine: Option<&_>| current.has_work_for(worker, machine);
+            self.team.ask_for_turns(&needs, can_help);
             self.explain_the_wait(&current);
             self.wait_for_something(&mut current).await?;
             self.hand_out_units(&mut current);

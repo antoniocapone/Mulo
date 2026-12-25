@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::job::{Limits, Manifest};
+use crate::job::Needs;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::Progress;
@@ -25,8 +25,6 @@ const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
 
 pub struct Team {
     node: Arc<Node>,
-    image: String,
-    limits: Limits,
     progress: Progress,
     members: BTreeMap<NodeId, Member>,
     /// Those that gave a wrong result. They get nothing more from this job.
@@ -56,10 +54,8 @@ struct Problem {
 }
 
 impl Team {
-    pub fn new(node: Arc<Node>, manifest: &Manifest, progress: Progress) -> Team {
+    pub fn new(node: Arc<Node>, progress: Progress) -> Team {
         Team {
-            image: manifest.job.image.clone(),
-            limits: manifest.limits.clone(),
             progress,
             members: BTreeMap::new(),
             liars: BTreeSet::new(),
@@ -71,7 +67,11 @@ impl Team {
 
     /// Asks for a turn every worker that `can_help`, unless it has not answered
     /// yet. We know nothing about its machine until it gives us the first turn.
-    pub fn ask_for_turns(&mut self, can_help: impl Fn(NodeId, Option<&MachineInfo>) -> bool) {
+    pub fn ask_for_turns(
+        &mut self,
+        needs: &Needs,
+        can_help: impl Fn(NodeId, Option<&MachineInfo>) -> bool,
+    ) {
         let present = self.node.workers();
         // Whoever leaves and comes back later starts afresh.
         self.members.retain(|worker, member| member.asked || present.contains(worker));
@@ -82,11 +82,10 @@ impl Team {
                 continue;
             }
             member.asked = true;
-            let node = self.node.clone();
-            let (image, limits) = (self.image.clone(), self.limits.clone());
+            let (node, needs) = (self.node.clone(), needs.clone());
             self.answers.spawn(async move {
                 let answer = match node.talk_to(worker).await {
-                    Ok(talk) => requester::ask_for_turn(worker, talk, &image, &limits).await,
+                    Ok(talk) => requester::ask_for_turn(worker, talk, &needs).await,
                     Err(error) => Err(error),
                 };
                 (worker, answer)

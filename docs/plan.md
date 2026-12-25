@@ -32,6 +32,8 @@ spreading work that is independent.
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
 | Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
+| A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
+| Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
@@ -44,6 +46,7 @@ A work unit is a container that reads files and writes files.
 |---|---|
 | `/job` (read only) | The job's scripts |
 | `/in` (read only) | Its inputs, and the state left by the previous round |
+| `/libraries` (read only) | The libraries that the job brings |
 | `/out` | Where results go |
 | `MULO_UNIT`, `MULO_UNITS`, `MULO_ROUND`, `MULO_SEED`, `MULO_DEVICE` | Which piece to do, and whether on `cpu` or `cuda` |
 
@@ -64,6 +67,10 @@ Nodes run other people's code, so:
 - **A closed container.** No network, read-only files, no root, no
   capabilities, and limits on processors, memory, processes, time and disk.
 - **Only images the owner has approved.** A job cannot bring its own.
+- **Only libraries the owner has allowed.** The container that gets them is the
+  only one with a network, and it runs nothing but pip. Allowing is an
+  agreement and not a barrier: a job could copy a library among its scripts.
+  Either way its code runs in the closed container.
 - **Results are data, never code.** Only `safetensors`, `json`, `csv`, `npy`
   and `png` files are accepted, and never pickle.
 - **No GPU with an old NVIDIA toolkit.** Before 1.17.8 a container could take
@@ -195,6 +202,22 @@ second. When we killed the node in the third round of a U-Net training and
 started it again, the network came out the same, bit by bit, as without the
 crash.
 
+**Bringing libraries costs seconds, once.** All units, rounds and machines use
+the same files:
+
+| Libraries | With all that they need | Time to get them |
+|---|---|---|
+| `timm` and `einops` | 14 packages, 1592 files, 47 MB | 7 seconds |
+| `transformers` | 28 packages, 8490 files, 202 MB | 15 seconds |
+
+A second job with the same libraries has them at once. pip also compiles them
+for Python, which would otherwise happen again in every unit: importing `sympy`
+takes 0.2 seconds instead of 1.
+
+At first, when three units with `transformers` started together on another
+machine, each of them asked for all the files, and 608 MB travelled. Now the
+first one gets them for all: 207 MB.
+
 ## Still to try on a GPU
 
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
@@ -213,4 +236,5 @@ these are the first things to look at:
 
 The Internet, unknown nodes (they need stronger isolation, such as gVisor),
 credit shared between more than two nodes, Windows and macOS, images brought by
-jobs, networks split across machines, and using the page from another device.
+jobs, networks split across machines, sending each machine only the part of the
+data that it needs, and using the page from another device.

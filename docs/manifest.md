@@ -159,6 +159,12 @@ A round lasts as long as its slowest unit, so ask for as many units as you have
 machines of similar speed. A machine that would only keep the others waiting,
 such as a laptop next to a GPU, gets nothing to do.
 
+More machines do not mean more steps: the average only makes each step more
+reliable, because more data went into it. That pays when one machine cannot see
+all the data in the time you have. With little data, begin with one unit: when
+we trained YOLO on 480 pictures, two machines arrived hardly further than one of
+them alone in the same time.
+
 To start from a state that you already have, give it as an input called
 `state`, for example with `state = "results/unet-train/state"` under `[inputs]`.
 The first round finds it in `/in/state`, as if another round had left it there.

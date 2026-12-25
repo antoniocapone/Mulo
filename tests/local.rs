@@ -22,9 +22,23 @@ use mulo::store::Store;
 use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
+use tokio::process::Child;
 use tokio::sync::mpsc;
 
 const ENDLESS: &str = "while True: pass";
+/// Each round depends on the one before, and takes a second.
+const TRAINING: &str = r#"
+import json, os, pathlib, time
+import numpy as np
+from safetensors.numpy import load_file, save_file
+
+before = pathlib.Path("/in/state/state.safetensors")
+weights = load_file(before)["weights"] if before.exists() else np.zeros(1000)
+step = np.random.default_rng(int(os.environ["MULO_ROUND"])).normal(size=1000)
+time.sleep(1)
+save_file({"weights": np.tanh(weights + step)}, "/out/state.safetensors")
+json.dump(time.time(), open("/out/time.json", "w"))
+"#;
 
 struct TestNode {
     folder: TempDir,
@@ -68,6 +82,44 @@ impl TestNode {
             End::Failed(reason) => Err(reason),
             end => panic!("nobody should have stopped this job: {end:?}"),
         }
+    }
+}
+
+/// A node that runs as a program of its own, as it does for its owner.
+struct RealNode {
+    folder: TempDir,
+}
+
+impl RealNode {
+    fn new() -> RealNode {
+        RealNode { folder: tempfile::tempdir().unwrap() }
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mulo"));
+        command.arg("--home").arg(self.folder.path().join("node")).args(arguments);
+        command
+    }
+
+    /// Runs a command that takes time. It does not outlive the test.
+    fn spawn(&self, arguments: &[&str]) -> Child {
+        tokio::process::Command::from(self.command(arguments)).kill_on_drop(true).spawn().unwrap()
+    }
+
+    async fn start(&self) -> Child {
+        let node = self.spawn(&["start", "--port", "0"]);
+        wait_until("the node is ready", || self.jobs().is_some()).await;
+        node
+    }
+
+    fn submit(&self, manifest: &Path, results: &Path) -> Child {
+        self.spawn(&["submit", manifest.to_str().unwrap(), "--results", results.to_str().unwrap()])
+    }
+
+    /// What "mulo jobs" says, if the node is running.
+    fn jobs(&self) -> Option<String> {
+        let output = self.command(&["jobs"]).output().unwrap();
+        output.status.success().then(|| String::from_utf8(output.stdout).unwrap())
     }
 }
 
@@ -124,7 +176,7 @@ async fn wait_until_no_container_is_left(folder: &Path) {
 }
 
 async fn wait_until(what: &str, is_true: impl Fn() -> bool) {
-    for _ in 0..100 {
+    for _ in 0..300 {
         if is_true() {
             return;
         }
@@ -336,24 +388,44 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker and the torch image"]
 async fn stopping_the_node_stops_its_units() {
-    let folder = tempfile::tempdir().unwrap();
-    let home = folder.path().join("node");
-    let mulo = || {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_mulo"));
-        command.arg("--home").arg(&home).kill_on_drop(true);
-        command
-    };
-    let mut node = mulo().args(["start", "--port", "0"]).spawn().unwrap();
-    while !home.join("control.sock").exists() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let manifest = write_job(folder.path(), "endless", ENDLESS, "");
-    let results = folder.path().join("results");
-    let mut job = mulo().arg("submit").arg(manifest).arg("--results").arg(results).spawn().unwrap();
-    wait_for_a_running_unit(folder.path()).await;
+    let mulo = RealNode::new();
+    let folder = mulo.folder.path();
+    let mut node = mulo.start().await;
+    let mut job = mulo.submit(&write_job(folder, "endless", ENDLESS, ""), &folder.join("results"));
+    wait_for_a_running_unit(folder).await;
 
     Command::new("kill").arg(node.id().unwrap().to_string()).status().unwrap();
     assert!(node.wait().await.unwrap().success());
     assert!(!job.wait().await.unwrap().success(), "the job cannot have ended well");
-    assert_eq!(containers_of(folder.path()), 0);
+    assert_eq!(containers_of(folder), 0);
+}
+
+/// Here the node has no time to do anything before it dies.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_training_goes_on_after_a_crash_as_if_nothing_had_happened() {
+    let mulo = RealNode::new();
+    let folder = mulo.folder.path();
+    let manifest = write_job(folder, "training", TRAINING, "");
+    let rounds = "kind = \"rounds\"\nrounds = 3\nstate = \"state.safetensors\"";
+    let text = fs::read_to_string(&manifest).unwrap().replace("kind = \"map\"", rounds);
+    fs::write(&manifest, text).unwrap();
+    let [whole, crashed] = ["whole", "crashed"].map(|name| folder.join(name));
+
+    let mut node = mulo.start().await;
+    assert!(mulo.submit(&manifest, &whole).wait().await.unwrap().success());
+    let mut job = mulo.submit(&manifest, &crashed);
+    wait_until("the first round is saved", || crashed.join("state").exists()).await;
+    wait_for_a_running_unit(folder).await;
+    node.kill().await.unwrap();
+    assert!(!job.wait().await.unwrap().success(), "the job cannot have ended well");
+
+    let first_round = || fs::read(crashed.join("round-0/unit-0/time.json")).unwrap();
+    let time_of_the_first_round = first_round();
+    let _node = mulo.start().await;
+    wait_until("the job has ended", || !mulo.jobs().unwrap().contains("rounds done")).await;
+    let state = |results: &Path| fs::read(results.join("state/state.safetensors")).unwrap();
+    assert_eq!(state(&crashed), state(&whole));
+    assert_eq!(first_round(), time_of_the_first_round, "it was not to be done again");
+    wait_until_no_container_is_left(folder).await;
 }

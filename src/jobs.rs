@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use tokio::sync::SetOnce;
-use tokio::task::JoinSet;
+use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
 use crate::diary::Diary;
@@ -159,10 +159,7 @@ async fn carry_through(
     let mut tasks = JoinSet::new();
     tasks.spawn(work);
     let end = tokio::select! {
-        Some(result) = tasks.join_next() => match result.map_err(anyhow::Error::from).flatten() {
-            Ok(()) => End::Done,
-            Err(error) => End::Failed(format!("{error:#}")),
-        },
+        Some(result) = tasks.join_next() => end_after(result),
         end = job.stop.wait() => end.clone(),
     };
     tasks.shutdown().await;
@@ -176,6 +173,17 @@ async fn carry_through(
         }
     }
     job.progress.end(end);
+}
+
+/// How a job ends, after what happened to the task that did its work.
+fn end_after(work: Result<Result<()>, JoinError>) -> End {
+    match work.map_err(anyhow::Error::from).flatten() {
+        Ok(()) => End::Done,
+        // Nobody else cancels these tasks: the whole program is stopping, and
+        // the job must go on when it starts again.
+        Err(error) if error.downcast_ref().is_some_and(JoinError::is_cancelled) => End::Interrupted,
+        Err(error) => End::Failed(format!("{error:#}")),
+    }
 }
 
 impl Jobs {
@@ -405,6 +413,16 @@ pub mod tests {
             let error = resume(before, now).err().unwrap();
             assert!(format!("{error:#}").contains(reason), "{error:#}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_job_has_not_failed_only_because_the_program_is_stopping() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let cancelled = task.await.unwrap_err();
+        assert_eq!(end_after(Ok(Err(cancelled.into()))), End::Interrupted);
+        assert_eq!(end_after(Ok(Err(anyhow!("no luck")))), End::Failed("no luck".into()));
+        assert_eq!(end_after(Ok(Ok(()))), End::Done);
     }
 
     #[test]

@@ -54,6 +54,14 @@ enum Command {
         /// Its number, as shown by "mulo jobs"
         job: u32,
     },
+    /// Go on with a job that failed, was cancelled, or can do more rounds
+    ///
+    /// What is done stays. The manifest and the scripts are read again, so you
+    /// can correct them first, or write a larger number of rounds.
+    Resume {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
+    },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
     /// Let a node use this machine, and use it in return
@@ -80,7 +88,8 @@ enum Command {
         #[arg(long, default_value_t = net::DEFAULT_PORT)]
         port: u16,
     },
-    /// Undo "mulo install". The node keeps its identity, settings and credits
+    /// Undo "mulo install". The node keeps its identity, settings, credits and
+    /// jobs
     Uninstall,
 }
 
@@ -107,13 +116,14 @@ async fn main() -> Result<()> {
         },
         Command::Jobs => Request::ShowJobs,
         Command::Cancel { job } => Request::Cancel { job },
+        Command::Resume { job } => Request::Resume { job, follow: true },
         Command::Peers => Request::ShowPeers,
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
     };
-    let is_job = matches!(request, Request::Submit { .. });
+    let is_job = matches!(request, Request::Submit { .. } | Request::Resume { .. });
     tokio::select! {
         result = control::ask(&home, request, |line| println!("{line}")) => result,
         _ = tokio::signal::ctrl_c(), if is_job => {
@@ -190,7 +200,7 @@ async fn install(home: &Path, port: u16) -> Result<()> {
 fn uninstall(home: &Path) -> Result<()> {
     install::uninstall(home)?;
     println!("The node has stopped, and Mulo is no longer in the menu of programs.");
-    println!("Its identity, settings and credits are still in {}.", home.display());
+    println!("Its identity, settings, credits and jobs are still in {}.", home.display());
     Ok(())
 }
 

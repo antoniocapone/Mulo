@@ -33,6 +33,12 @@ pub enum Request {
     Cancel {
         job: u32,
     },
+    /// Go on with a job that has ended.
+    Resume {
+        job: u32,
+        /// The same as when a job is submitted.
+        follow: bool,
+    },
     /// Show the folder with the results of a job on the screen.
     OpenResults {
         job: u32,
@@ -68,6 +74,13 @@ pub async fn carry_out(
         }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
+        Request::Resume { job, follow } => {
+            let job = jobs::resume(node, job)?;
+            if follow {
+                return show_until_the_end(&job, listener).await;
+            }
+            vec![format!("job {} goes on", job.number)]
+        }
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowPeers => show_peers(node)?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
@@ -102,10 +115,11 @@ async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) ->
              stops it"
         ))
         .await?;
+    let resume = format!("\"mulo resume {number}\" goes on from where it stopped");
     match job.progress.follow(listener).await {
         End::Done => Ok(()),
-        End::Failed(reason) => bail!(reason),
-        End::Cancelled => bail!("the job was cancelled"),
+        End::Failed(reason) => bail!("{reason}\n\nOnce this is solved, {resume}."),
+        End::Cancelled => bail!("the job was cancelled: {resume}"),
         End::Interrupted => bail!("the node is closing: the job goes on when it starts again"),
     }
 }
@@ -121,7 +135,14 @@ fn show_jobs(node: &Node) -> Vec<String> {
         let results = job.results.exists().then(|| format!("{:26}{}", "", job.results.display()));
         [Some(title), results].into_iter().flatten()
     };
-    jobs.iter().flat_map(show).collect()
+    let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
+    if jobs.iter().any(|job| job.has_ended() && !job.is_done()) {
+        lines.push(
+            "\nTo go on with a job that failed or was cancelled, run \"mulo resume NUMBER\"."
+                .into(),
+        );
+    }
+    lines
 }
 
 async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
@@ -134,7 +155,10 @@ async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
         true => format!(" The results that were ready are in {}", job.results.display()),
         false => String::new(),
     };
-    Ok(vec![format!("Job {number}, {name}, is cancelled.{results}")])
+    Ok(vec![
+        format!("Job {number}, {name}, is cancelled.{results}"),
+        format!("If you change your mind, run \"mulo resume {number}\"."),
+    ])
 }
 
 async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {

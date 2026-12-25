@@ -86,15 +86,16 @@ impl Diary {
         Ok(number)
     }
 
-    /// The job goes on, with this manifest instead of the one it had.
+    /// A job that had ended goes on, with this manifest from now on.
     pub fn start_again(&self, job: u32, manifest: &Manifest) -> Result<()> {
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, files = NULL, ended = NULL WHERE number = ?",
+            "UPDATE jobs SET manifest = ?, ended = NULL WHERE number = ?",
             params![serde_json::to_string(manifest)?, job],
         )?;
         Ok(())
     }
 
+    /// Without its files too: if the job goes on one day, it reads them again.
     pub fn job_has_ended(&self, job: u32, end: &End) -> Result<()> {
         self.database().execute(
             "UPDATE jobs SET files = NULL, ended = ? WHERE number = ?",
@@ -234,8 +235,8 @@ mod tests {
             assert_eq!(diary.files_of(job).unwrap(), None);
             assert_eq!(diary.state_of(job).unwrap(), None);
             diary.remember_files(job, &[file("job/train.py")]).unwrap();
-            diary.round_is_over(job, 0, &[one, other], &file("in/state/a")).unwrap();
-            diary.round_is_over(job, 1, &[other, one], &file("in/state/b")).unwrap();
+            diary.round_is_over(job, 0, &[one, other], &file("state-a")).unwrap();
+            diary.round_is_over(job, 1, &[other, one], &file("state-b")).unwrap();
         }
 
         let diary = Diary::open(&path).unwrap();
@@ -246,7 +247,23 @@ mod tests {
         assert_eq!(job.progress.report().rounds, done);
         assert_eq!(job.progress.report().end, None);
         assert_eq!(diary.files_of(job.number).unwrap(), Some(vec![file("job/train.py")]));
-        assert_eq!(diary.state_of(job.number).unwrap(), Some(file("in/state/b")));
+        assert_eq!(diary.state_of(job.number).unwrap(), Some(file("state-b")));
+    }
+
+    #[test]
+    fn a_job_that_goes_on_after_its_end_reads_its_files_again() {
+        let diary = Diary::open(Path::new(":memory:")).unwrap();
+        let job = diary.add(Path::new("/job.toml"), &manifest(TRAINING), Path::new("/results"));
+        let (job, end) = (job.unwrap(), End::Failed("no luck".into()));
+        diary.remember_files(job, &[file("job/train.py")]).unwrap();
+        diary.round_is_over(job, 0, &[someone(1); 2], &file("state")).unwrap();
+        diary.job_has_ended(job, &end).unwrap();
+        assert_eq!(diary.job(job).unwrap().progress.report().end, Some(end));
+
+        let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
+        diary.start_again(job, &manifest(&more_rounds)).unwrap();
+        assert_eq!(diary.job(job).unwrap().describe(), "1 of 5 rounds done");
+        assert_eq!(diary.files_of(job).unwrap(), None);
     }
 
     #[test]

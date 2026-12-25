@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use tokio::sync::SetOnce;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -39,7 +39,7 @@ pub struct Job {
     pub number: u32,
     /// Where its manifest is.
     pub path: PathBuf,
-    /// What the manifest said when the job was sent.
+    /// What the manifest said when the job was sent, or resumed.
     pub manifest: Manifest,
     pub results: PathBuf,
     pub progress: Progress,
@@ -66,9 +66,33 @@ pub fn start(node: &Arc<Node>, path: &Path, results: Option<&Path>) -> Result<Ar
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
     let manifest = Manifest::read(path)?;
     let results = results.map_or_else(|| usual_results(path, &manifest.job.name), Path::to_owned);
-    saving::create_folder(&results)?;
+    create_folder(node, &results)?;
     let job = node.jobs.add(path, manifest, &results);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&results))?;
+    let work = submit::run_job(node.clone(), job.clone());
+    tokio::spawn(carry_through(node.clone(), job.clone(), work));
+    Ok(job)
+}
+
+/// Creates the folder for the results of a new job. If an earlier job has left
+/// it there, that may be the one that our owner wants to go on with.
+fn create_folder(node: &Node, results: &Path) -> Result<()> {
+    let earlier = node.jobs.list().into_iter().rfind(|job| job.results == results);
+    saving::create_folder(results).map_err(|error| match earlier {
+        None => error,
+        Some(job) => anyhow!(
+            "{error:#}. To go on with job {0} instead, which has its results there, run \"mulo \
+             resume {0}\"",
+            job.number
+        ),
+    })
+}
+
+/// Goes on with a job that failed, was cancelled, or can do more rounds. Its
+/// manifest, scripts and inputs are read again, because this is the moment to
+/// correct them.
+pub fn resume(node: &Arc<Node>, number: u32) -> Result<Arc<Job>> {
+    let job = node.jobs.take_up(number)?;
     let work = submit::run_job(node.clone(), job.clone());
     tokio::spawn(carry_through(node.clone(), job.clone(), work));
     Ok(job)
@@ -147,8 +171,8 @@ impl Jobs {
     }
 
     pub fn find(&self, number: u32) -> Result<Arc<Job>> {
-        let job = self.list().into_iter().find(|job| job.number == number);
-        job.with_context(|| format!("there is no job {number}: \"mulo jobs\" lists them"))
+        let list = self.list();
+        Ok(list[place_of(number, &list)?].clone())
     }
 
     /// Interrupts all jobs, because the node is closing. Returns when nothing of
@@ -174,6 +198,34 @@ impl Jobs {
         list.push(job.clone());
         Ok(job)
     }
+
+    /// Lets a job that has ended go on, with what its manifest says now.
+    fn take_up(&self, number: u32) -> Result<Arc<Job>> {
+        let mut list = self.list.lock().unwrap();
+        let place = place_of(number, &list)?;
+        let (job, newer) = (&list[place], &list[place + 1..]);
+        ensure!(
+            job.has_ended(),
+            "job {number} is still running: \"mulo jobs\" shows how it is going"
+        );
+        if let Some(other) = newer.iter().find(|other| other.results == job.results) {
+            bail!(
+                "job {number} cannot go on, because {} now has the results of job {}",
+                job.results.display(),
+                other.number
+            );
+        }
+        let manifest = Manifest::read(&job.path)?;
+        job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
+        self.diary.start_again(number, &manifest)?;
+        list[place] = Arc::new(self.diary.job(number)?);
+        Ok(list[place].clone())
+    }
+}
+
+fn place_of(number: u32, list: &[Arc<Job>]) -> Result<usize> {
+    let place = list.iter().position(|job| job.number == number);
+    place.with_context(|| format!("there is no job {number}: \"mulo jobs\" lists them"))
 }
 
 impl Job {
@@ -192,8 +244,34 @@ impl Job {
         let _ = self.stop.set(end);
     }
 
+    /// Fails if what is done would be of no use with this manifest, or if there
+    /// is nothing left to do.
+    fn check_that_it_fits(&self, manifest: &Manifest, rounds_done: u32) -> Result<()> {
+        let path = self.path.display();
+        match (&self.manifest.work, &manifest.work) {
+            (Work::Map { units: before }, Work::Map { units: now }) => ensure!(
+                before == now,
+                "{path} now splits the job into {} instead of {before}, so what is done would be \
+                 of no use: submit it as a new job",
+                count(*now, "unit")
+            ),
+            (Work::Rounds { .. }, Work::Rounds { rounds, .. }) => ensure!(
+                rounds_done < *rounds,
+                "nothing is left to do after {}: for more, write a larger number of \"rounds\" in \
+                 {path}",
+                count(rounds_done, "round")
+            ),
+            _ => bail!("{path} now describes a job of another kind: submit it as a new job"),
+        }
+        Ok(())
+    }
+
     pub fn has_ended(&self) -> bool {
         self.progress.report().end.is_some()
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.progress.report().end == Some(End::Done)
     }
 
     /// How it is going, in a few words.
@@ -221,6 +299,7 @@ impl Job {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::job::UnitFile;
 
     pub const INDEPENDENT: &str = "kind = \"map\"\nunits = 4";
     pub const TRAINING: &str =
@@ -251,6 +330,39 @@ pub mod tests {
         assert!(jobs.find(running.number).is_ok());
         assert!(jobs.find(running.number + 1).is_err());
         assert_eq!(add_to(&jobs).number as usize, 2 * MOST_JOBS + 2);
+    }
+
+    #[test]
+    fn a_job_goes_on_only_if_what_is_done_is_still_of_use() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("job.toml");
+        let program = "name = \"job\"\nimage = \"torch\"\ncode = \"code\"\nrun = [\"python\"]";
+        let jobs = no_jobs();
+        let resume = |before: &str, now: &str| {
+            let job = jobs.add(&path, manifest(before), Path::new("/results")).unwrap();
+            let state = UnitFile { path: "state".into(), hash: "0".repeat(64).parse()?, size: 1 };
+            for round in 0..3 {
+                let workers = [crate::round::tests::someone(1); 2];
+                jobs.diary.round_is_over(job.number, round, &workers, &state)?;
+            }
+            job.progress.end(End::Failed("no luck".into()));
+            std::fs::write(&path, format!("[job]\n{program}\n[work]\n{now}"))?;
+            jobs.take_up(job.number)
+        };
+
+        let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
+        assert_eq!(resume(TRAINING, &more_rounds).unwrap().describe(), "3 of 5 rounds done");
+        let one_unit = more_rounds.replace("units = 2", "units = 1");
+        assert_eq!(resume(TRAINING, &one_unit).unwrap().describe(), "3 of 5 rounds done");
+        for (before, now, reason) in [
+            (TRAINING, TRAINING, "nothing is left to do after 3 rounds"),
+            (TRAINING, INDEPENDENT, "a job of another kind"),
+            (INDEPENDENT, "kind = \"map\"\nunits = 1", "into 1 unit instead of 4"),
+            (INDEPENDENT, "kind = \"map\"\nunits = nonsense", "there is a mistake"),
+        ] {
+            let error = resume(before, now).err().unwrap();
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+        }
     }
 
     #[test]

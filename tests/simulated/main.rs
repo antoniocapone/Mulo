@@ -9,5 +9,6 @@ mod measurements;
 mod network;
 mod page;
 mod restarts;
+mod resuming;
 mod simulation;
 mod waiting;

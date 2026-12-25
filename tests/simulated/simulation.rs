@@ -175,8 +175,24 @@ impl SimulatedNode {
 
     /// Sends a job from this node, without waiting for it.
     pub fn start_job(&self, job: Job<'_>) -> Arc<jobs::Job> {
+        self.start_from(&self.write_manifest(job)).unwrap()
+    }
+
+    /// The same, from a manifest that is already there.
+    pub fn start_from(&self, manifest: &Path) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::start(&self.node, &self.write_manifest(job), None).unwrap()
+        jobs::start(&self.node, manifest, None)
+    }
+
+    /// Goes on with a job that has ended, and waits for its results.
+    pub async fn resume(&self, job: u32) -> Result<FinishedJob, String> {
+        self.start_again(job).map_err(|error| format!("{error:#}"))?;
+        self.wait_for(job).await
+    }
+
+    fn start_again(&self, job: u32) -> anyhow::Result<Arc<jobs::Job>> {
+        let _runtime = self.handle.enter();
+        jobs::resume(&self.node, job)
     }
 
     pub fn write_manifest(&self, job: Job<'_>) -> PathBuf {

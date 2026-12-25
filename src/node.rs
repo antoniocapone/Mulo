@@ -1,13 +1,13 @@
 //! A running node: its parts, and how they are put together.
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 use tracing::info;
 
@@ -28,6 +28,8 @@ pub struct Node {
     pub id: NodeId,
     pub name: String,
     pub folder: PathBuf,
+    /// Keeps other nodes out of the folder.
+    pub lock: File,
     pub machine: Machine,
     pub store: Arc<Store>,
     pub ledger: Arc<Ledger>,
@@ -45,6 +47,7 @@ impl Node {
     /// once `net::run` is called.
     pub async fn start(folder: &Path, network: &NetworkOptions) -> Result<Arc<Node>> {
         create_private_folder(folder)?;
+        let lock = lock(folder)?;
         let key = read_or_create_key(folder)?;
         let id = key.public();
         let machine = Machine::inspect();
@@ -61,6 +64,7 @@ impl Node {
             id,
             name: settings.name.clone(),
             folder: folder.to_owned(),
+            lock,
             network: Network::start(key, &settings.name, network).await?,
             queue: Queue::new(id, ledger.clone(), settings),
             machine,
@@ -132,6 +136,21 @@ fn create_private_folder(folder: &Path) -> Result<()> {
         .with_context(|| format!("cannot create the folder {}", folder.display()))
 }
 
+/// Takes a folder for one node, until it ends or crashes. A second node there
+/// would remove the containers of the first one, as if a crash had left them.
+pub fn lock(folder: &Path) -> Result<File> {
+    let lock = File::open(folder)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => {
+            bail!("a node is already running in {}", folder.display())
+        }
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("cannot lock the folder {}", folder.display()))
+        }
+    }
+}
+
 /// Reads the secret key that is this node's identity, or creates one the first
 /// time.
 pub fn read_or_create_key(folder: &Path) -> Result<SecretKey> {
@@ -148,4 +167,19 @@ pub fn read_or_create_key(folder: &Path) -> Result<SecretKey> {
     let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
     file.write_all(&key.to_bytes())?;
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_folder_has_room_for_only_one_node() {
+        let folder = tempfile::tempdir().unwrap();
+        let _first = lock(folder.path()).unwrap();
+        let second = Node::start(folder.path(), &NetworkOptions::default()).await;
+        let reason = second.err().unwrap().to_string();
+        assert!(reason.contains("already running"), "{reason}");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
 }

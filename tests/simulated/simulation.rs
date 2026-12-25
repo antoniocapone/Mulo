@@ -12,7 +12,7 @@ use mulo::jobs::{self, Jobs};
 use mulo::ledger::{History, Ledger, TrustedNode};
 use mulo::machine;
 use mulo::net::{self, Network, NetworkOptions};
-use mulo::node::Node;
+use mulo::node::{self, Node};
 use mulo::page::{
     self,
     access::{Access, OwnerOnly},
@@ -120,6 +120,7 @@ impl Machine {
         Arc::new(Node {
             id,
             name: settings.name.clone(),
+            lock: node::lock(&folder).unwrap(),
             folder,
             machine,
             store,

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -30,12 +30,8 @@ enum Reply {
 /// Answers the commands of this machine's owner.
 pub async fn listen(node: Arc<Node>, folder: &Path) -> Result<()> {
     let path = socket_path(folder);
-    ensure!(
-        UnixStream::connect(&path).await.is_err(),
-        "a node is already running in {}",
-        folder.display()
-    );
-    // Nobody answers there, so this is what a crash left behind.
+    // No other node can be running in this folder, so this is what a crash left
+    // behind.
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path)
         .with_context(|| format!("cannot create the socket {}", path.display()))?;

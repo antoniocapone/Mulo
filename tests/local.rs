@@ -27,6 +27,8 @@ use tokio::process::Child;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
+/// Far more than any of these jobs takes, even on a slow machine.
+const LONGEST_JOB: Duration = Duration::from_secs(20 * 60);
 const ENDLESS: &str = "while True: pass";
 /// Each round depends on the one before, and takes a second.
 const TRAINING: &str = r#"
@@ -79,7 +81,8 @@ impl TestNode {
     /// Runs a job. Returns the folder with its results, or why it failed.
     async fn run(&self, manifest: &Path) -> Result<PathBuf, String> {
         let job = jobs::start(&self.node, manifest, None).unwrap();
-        match job.progress.wait_for_the_end().await {
+        let end = tokio::time::timeout(LONGEST_JOB, job.progress.wait_for_the_end()).await;
+        match end.expect("the job waits for something that never happens") {
             End::Done => Ok(job.results.clone()),
             End::Failed(reason) => Err(reason),
             end => panic!("nobody should have stopped this job: {end:?}"),

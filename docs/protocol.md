@@ -6,7 +6,7 @@ Nodes connect with QUIC, through the `iroh` library. A node is known by its
 public key, and the connection proves that whoever answers has the secret key
 that goes with it. All traffic is encrypted.
 
-Both must speak the same version of the protocol, which is now `mulo/1`. If they
+Both must speak the same version of the protocol, which is now `mulo/2`. If they
 do not, they cannot connect, and `mulo peers` says to update them.
 
 1. Both nodes call each other, from the same UDP port where they listen (47600
@@ -15,11 +15,21 @@ do not, they cannot connect, and `mulo peers` says to update them.
 2. Whoever is called looks up the caller among the nodes it trusts. If it is
    there, the node opens a stream that says `welcome`. If not, it closes the
    connection with error 1, and tells its owner that someone wants to share.
-3. Each node opens a stream that only says its name, and does so again whenever
-   its owner changes it. The code is in [names.rs](../src/net/names.rs).
+3. Each node opens a stream where it introduces itself, and does so again
+   whenever something changes.
 
 The connection then stays open, and either node can start conversations on it.
 Each conversation has a stream of its own, so many go on at the same time.
+
+## An introduction
+
+It says what the node is called, and for how long its machine is still lent:
+
+    {"name": "office pc", "lent_for": "10m"}
+
+`lent_for` is `null` if no end is in sight, and `"0s"` if the machine is not
+lent now. It is not a time of the day, because the clocks of two machines may
+disagree. The code is in [introductions.rs](../src/net/introductions.rs).
 
 ## A whole conversation
 
@@ -33,6 +43,7 @@ either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
     Run {the unit and its files}  ─────────>
                                 <───────────  SendFiles [the ones it is missing]
     the files, one after the other  ───────>
+                                <───────────  Started
                                               starts the container
                                 <───────────  Output "a line it printed"
                                 <───────────  Output "another line"
@@ -57,13 +68,18 @@ Other endings are possible:
 - the worker cannot help: it answers `Refuse {reason}`, and the requester asks
   again after a minute;
 - the requester no longer needs the turn: it closes without `Run`;
+- the owner of the worker takes the machine back: the worker stops the unit and
+  says `TakenBack`. There is nothing to send or to pay, and nobody has done
+  anything wrong;
 - the unit fails: the worker says `Ended {reason}`, and there is nothing to send
   or to pay;
 - the results are wrong: the requester says `Refuse {reason}` instead of sending
   a receipt.
 
 Either side can also leave at any moment. The other one notices and cleans up:
-a worker stops the container, a requester gives the unit to someone else.
+a worker stops the container, a requester gives the unit to someone else. A node
+that is stopped says goodbye by closing its connections, so nobody takes it for
+one that has failed.
 
 ## How it is written
 
@@ -102,8 +118,11 @@ Nobody has to believe the other side:
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine;
 - a receipt must be signed by the requester, and be about the unit just done;
-- a node can only say its own name, because the connection proves who it is. A
-  name has 40 characters at most;
+- a node can only introduce itself, because the connection proves who it is. A
+  name has 40 characters at most, and an introduction that makes no sense is
+  ignored;
+- a worker that stops a unit gets no other for a minute, whatever it says about
+  itself, so one that stops them all cannot keep a job busy;
 - whatever is shown to a person has its control characters removed.
 
 Nobody can keep the other side waiting forever either:

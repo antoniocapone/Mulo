@@ -37,6 +37,9 @@ spreading work that is independent.
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
+| Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
+| A node says for how long it is still lent, not until what time | Two clocks may disagree |
+| The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 
@@ -97,6 +100,8 @@ why this version works only between nodes that trust each other.
   owner still owes each requester, with a small share for newcomers.
 - **A lie costs credit.** A node that gives a wrong result loses all the credit
   it has not spent yet, and `mulo peers` shows how many times it happened.
+- **What an owner interrupts counts for nobody.** The worker earns nothing with
+  it, and the requester does not owe anything for it.
 
 eMule's own formula stops growing at ten times the normal priority, so it is
 not proportional. We simulated a machine wanted by three requesters who had
@@ -240,6 +245,36 @@ one of them by itself.
 In an honest training, mAP50 can also fall for a while: here by up to 0.22 in one
 epoch. So the check of this example accepts 0.3.
 
+**A machine is free again when its owner said.** Two real nodes work on the same
+job, and the owner of one of them wants the machine back:
+
+| What the owner does | Before | Now |
+|---|---|---|
+| Asks for it in 2 seconds | The unit went on to its end, which could take an hour | The unit stops after 2 seconds, and its container is gone 0.2 seconds later |
+| Stops the node, while the other one was already repeating its unit | The node seemed to have failed twice, and the unit began again: 33 seconds for the job | Nobody is blamed, and the other one goes on: 25 seconds |
+
+The notice has to come from the owner. A program that is told that the computer
+is about to be switched off can delay it by 5 seconds at most on this laptop.
+
+**The speed that Mulo shows is close to the real one.** Two nodes on the same
+computer send files over a line that we slowed down on purpose. The last column
+counts every byte that crossed the line, including what the protocols add:
+
+| Line | Files | The sender shows | The receiver shows | On the line |
+|---|---|---|---|---|
+| 8 Mbit/s | 16 MB | 0.9 MB/s | 0.9 MB/s | 0.9 MB/s |
+| 100 Mbit/s | 100 MB | 11 MB/s | 11 MB/s | 12 MB/s |
+| 1000 Mbit/s | 100 MB | 114 MB/s | 113 MB/s | 116 MB/s |
+| 1000 Mbit/s | 8 MB | 130 MB/s | 113 MB/s | 113 MB/s |
+| No limit | 32 MB | 237 MB/s | 237 MB/s | 247 MB/s |
+
+The fourth row is the worst case: when little is sent, the bytes that only fill
+the buffers of the sender still count too much. Less than 4 MB say nothing about
+the line, so then no speed is shown.
+
+A job used to say that a unit had started when its files had only begun to
+travel. In the first two rows, that was 17 and 8 seconds too early.
+
 ## Still to try on a GPU
 
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
@@ -259,7 +294,17 @@ these are the first things to look at:
 
 ## Not in this version
 
-The Internet, unknown nodes (they need stronger isolation, such as gVisor),
-credit shared between more than two nodes, Windows and macOS, images brought by
-jobs, networks split across machines, sending each machine only the part of the
-data that it needs, and using the page from another device.
+- **The Internet and unknown nodes.** They need stronger isolation, such as
+  gVisor, and more patience with slow lines: files that travel at less than 500
+  KB per second are given up.
+- **Credit shared between more than two nodes.**
+- **Windows and macOS.**
+- **Using the page from another device.**
+- **Images brought by jobs, and networks split across machines.**
+- **Sending each machine only the part of the data that it needs.**
+- **Saving an interrupted unit halfway.** It starts again from its beginning, so
+  with short units there is less to lose.
+- **Moving a unit in time.** If it turns out that it will not end before its
+  machine is taken back, it goes on until then, and only then starts elsewhere.
+- **Choosing machines by the speed of their line.** First we need numbers from
+  some real networks.

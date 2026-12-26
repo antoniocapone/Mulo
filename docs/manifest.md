@@ -106,7 +106,8 @@ What to do in some cases:
 ## How to split it
 
 Starting a container takes a second or two, so a unit should last at least half
-a minute.
+a minute. It should not last for hours either: if its machine is switched off,
+or its owner takes it back, it starts again elsewhere from its beginning.
 
 **Independent units**, for inference or to try several settings, use
 `kind = "map"` as above.

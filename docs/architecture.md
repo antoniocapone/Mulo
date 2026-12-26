@@ -65,7 +65,9 @@ memory instead of the network.
 **5. The worker's queue gives turns.** [queue.rs](../src/queue.rs) knows how
 much of the machine its owner lends ([settings.rs](../src/settings.rs)) and how
 much is in use. A requester waits there until it is its turn. If several are
-waiting, their credit decides who is next, as explained below.
+waiting, their credit decides who is next, as explained below. Others get turns
+only while the machine is lent, and stop when its owner
+[takes it back](#taking-a-machine-back).
 
 **6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
 means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container
@@ -198,16 +200,46 @@ our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection
 proves who is on the other side. `serve` then waits for the other node to start
 conversations, and hands each one to `worker.rs`.
 
-The two nodes also tell each other their names, and again whenever an owner
-changes one. This is in [names.rs](../src/net/names.rs). The ledger remembers
-the names, so a machine has one even while it is away. The names that discovery
-hears are only used for nodes that we do not trust, because there anyone could
-give another name to a machine of ours.
+The two nodes also introduce themselves to each other, and again whenever
+something changes: what they are called, and for how long their machine is still
+lent. This is in [introductions.rs](../src/net/introductions.rs). The ledger
+remembers the names, so a machine has one even while it is away. The names that
+discovery hears are only used for nodes that we do not trust, because there
+anyone could give another name to a machine of ours.
+
+[speed.rs](../src/net/speed.rs) measures how fast files travel between the two.
+It never sends anything to find out, because that would only keep the line busy.
+It counts the bytes of the files that jobs need anyway, except the first ones:
+they seem to leave at once, but only fill the buffers along the way.
 
 A node that we do not trust is turned away, but
 [asking.rs](../src/asking.rs) remembers it for a while. If it called, its
 owner trusts us already, so all that is missing is a decision of ours. The page
 asks for it.
+
+## Taking a machine back
+
+An owner lends a machine at certain hours or always, and can take it back
+earlier, for example with `mulo share --stop-in 10m`. From these two settings,
+[availability.rs](../src/availability.rs) works out whether the machine is lent
+now, and until when.
+
+**The others know it in advance**, because a node says it when it introduces
+itself. `team.rs` then gives a worker only what should end in time. It knows how
+long such a unit takes there, either from the last one or from the speed of the
+machine, and adds a quarter to be safe. As long as nobody knows how long a unit
+takes, it is worth trying.
+
+**When the time comes**, `wait_until_taken_back_from` in `queue.rs` wakes up
+whoever is serving others. `worker.rs` drops their units, which also removes the
+containers, and answers `TakenBack`. The units of our owner go on. A node that
+is stopped does the same: `close` in `node.rs` first takes the machine back, and
+says goodbye at the end.
+
+**The requester sees no failure.** The unit goes back to the ones still to do,
+and neither side writes anything in its ledger. The worker gets nothing more for
+a minute, because one that stops every unit would otherwise keep the job busy
+forever.
 
 ## The page
 
@@ -291,6 +323,8 @@ them. Our owner may also choose other machines.
 | A worker fails twice in a row | It gets no more units of this job |
 | A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
+| Its owner takes a worker back, or stops its node | The unit goes back to the ones still to do, and nobody is blamed |
+| A worker is lent for a shorter time than a unit takes | It is left out, and the reason is shown, until it is lent for longer |
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |

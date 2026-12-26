@@ -108,6 +108,15 @@ shows a request to answer, with the fingerprint to compare.
 That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.
 
+`mulo peers` also shows until when a machine is lent, and how fast files travel
+to it and from it:
+
+    pc                   17f2-81f4-11e8-6651  trusted, connected, lent until 23:30, 11 MB/s to it
+
+A job with large files to send says how it is going:
+
+    unit 0 on pc: sending files, 330 MB left, at 11 MB/s
+
 A machine is called like the computer, unless you choose another name. Click on
 the one that its page shows, or run this on it:
 
@@ -159,6 +168,21 @@ A node lends half of the machine, unless its owner decides otherwise:
 Changes take effect at once, and `mulo share` alone shows what is lent. Your own
 jobs on this machine have the same limits, but they run at any hour. With
 `--hours never`, only they do.
+
+When you need the machine for yourself, take it back. Some notice helps the
+others:
+
+    mulo share --stop-in 10m
+
+They see at once until when it is lent, and only give it work that should be
+done by then. When the time comes, whatever they still run there stops, and
+starts again on another machine. Nobody gains or loses credit for it. The
+machine is then yours, even after a restart, until you lend it again:
+
+    mulo share --hours always
+
+The page has buttons for both. The work of others stops in the same way when the
+hours that you have chosen end, and when you stop the node.
 
 A work unit, such as one round of a training, may take an hour at most. If a job
 needs more, raise this limit on the machines that should run it, your own

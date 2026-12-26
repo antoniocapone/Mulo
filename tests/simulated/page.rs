@@ -21,7 +21,8 @@ const JOB: Job = Job {
 /// Its units say how good their results are.
 const TRAINING: Job = Job {
     run: r#"["measure", "50"]"#,
-    work: "kind = \"rounds\"\nrounds = 2\nunits = 2\nstate = \"state.safetensors\"",
+    work: "kind = \"rounds\"\nrounds = 2\nunits = 2\nstate = \"state.safetensors\"\n\
+           best = \"lowest loss\"",
     ..JOB
 };
 
@@ -139,6 +140,7 @@ async fn a_new_job_is_made_from_the_page() {
 
     let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
     assert_eq!((&plan["name"], &plan["folder"]), (&json!("cats"), &json!(folder)));
+    assert_eq!(plan["work"]["best"], "lowest loss");
     assert_eq!(plan["problem_here"], json!(null));
 }
 
@@ -151,6 +153,9 @@ async fn our_owner_sees_how_well_a_training_is_going() {
     let jobs = &page.status().await["jobs"];
     assert_eq!((&jobs[0]["number"], &jobs[0]["has_metrics"]), (&json!(2), &json!(true)));
     assert_eq!((&jobs[1]["number"], &jobs[1]["has_metrics"]), (&json!(1), &json!(false)));
+    let best = jobs[0]["best"].as_str().unwrap();
+    assert!(best.starts_with("round 1, whose loss is 0."), "{best}");
+    assert_eq!(jobs[1]["best"], json!(null));
 
     let metrics = page.ask("/metrics?job=2").await;
     assert_eq!(metrics["names"], json!(["loss"]));

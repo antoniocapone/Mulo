@@ -12,13 +12,14 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
+use crate::best;
 use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::libraries;
 use crate::node::Node;
 use crate::quantity::count;
 use crate::reduce;
-use crate::saving::ResultsFolder;
+use crate::saving::{BEST, ResultsFolder};
 use crate::scheduler::Scheduler;
 use crate::store::{Reservation, Store};
 use crate::units::{Division, Units};
@@ -46,6 +47,12 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
         }
     }
     scheduler.tell_who_helped();
+    // The job cannot tell anything while someone looks at its report.
+    let best = job.progress.report().best.clone();
+    if let Some(best) = best {
+        let place = job.results.join(BEST);
+        job.progress.tell(format!("the best is {best}: its state is in {}", place.display()));
+    }
     job.progress.tell(format!(
         "{} in {}: the results are in {}",
         if is_new { "done" } else { "the rest was done" },
@@ -133,13 +140,19 @@ async fn run_rounds(
         files.into_iter().partition(|file| file.path.starts_with(STATE_FOLDER));
     let as_input = |state| UnitFile { path: format!("{STATE_FOLDER}{state_name}"), ..state };
     let mut _state_kept: Reservation;
+    let (done, all) = (scheduler.results.rounds_done()?, job.manifest.rounds());
+    tell_what_is_done(job, done, all, "round");
     if let Some((last_state, kept)) = scheduler.results.last_state()? {
+        // The node may have stopped before it could compare this round with the others.
+        let last = done - 1;
+        let news = best::compare(job, &scheduler.results, last, &last_state)?;
+        if !news.is_empty() {
+            job.progress.tell(format!("round {last} was done{news}"));
+        }
         state = vec![as_input(last_state)];
         _state_kept = kept;
     }
 
-    let (done, all) = (scheduler.results.rounds_done()?, job.manifest.rounds());
-    tell_what_is_done(job, done, all, "round");
     let name = new_name(job);
     for round in done..all {
         scheduler.results.discard_round(round)?;
@@ -149,8 +162,9 @@ async fn run_rounds(
         let average = average_states(&opinions, state_name, store)?;
         scheduler.results.save_round(round, &opinions, &average)?;
         _state_kept = store.reserve(slice::from_ref(&average))?;
+        let news = best::compare(job, &scheduler.results, round, &average)?;
         state = vec![as_input(average)];
-        job.progress.tell(format!("round {round} is done, {} to go", all - round - 1));
+        job.progress.tell(format!("round {round} is done, {} to go{news}", all - round - 1));
     }
     Ok(())
 }

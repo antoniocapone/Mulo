@@ -24,6 +24,7 @@ pub mod settings;
 pub mod worker;
 
 // Using other machines.
+pub mod best;
 pub mod diary;
 pub mod jobs;
 pub mod log;

@@ -92,13 +92,14 @@ are right, and what the worker gets for them.
 any more, `settle` in `scheduler.rs` saves it in the job's folder, with the help
 of [saving.rs](../src/saving.rs). So a job that is cancelled, or that fails,
 keeps what was ready. If the units say how good their results are,
-[metrics.rs](../src/metrics.rs) puts it all in one table for our owner. Nothing
-else depends on it.
+[metrics.rs](../src/metrics.rs) puts it all in one table for our owner.
 
 **9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
 It is saved too, and the [diary](../src/diary.rs) writes down that the round is
-over.
+over. If the manifest says what makes a round good, [best.rs](../src/best.rs)
+compares it with the best one so far, and keeps a copy of its state if it is
+better.
 
 **10. The owner hears how it ended.** `carry_through` in `jobs.rs` passes on
 every job that ends to whoever wants to know.
@@ -388,6 +389,8 @@ so the training ends as if nothing had happened.
 **In which order.** `saving.rs` puts the results on the disk first, and only
 then tells the diary that they are done. When it has to delete some, it tells
 the diary first. So whenever the node stops, at worst something is done twice.
+A training that goes on also looks again at whether its last round was the best,
+because the node may have stopped before it could say so.
 
 **By itself.** When the node starts, `go_on` in `jobs.rs` takes up the jobs that
 have not ended. They use the manifest, the scripts, the inputs and the libraries

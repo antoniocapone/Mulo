@@ -20,6 +20,9 @@ kind = "rounds"
 rounds = 5
 units = 1
 state = "checkpoint.safetensors"
+# The last network is not always the best, so the best one is kept too. This is
+# the one that infer.toml uses.
+best = "highest overlap"
 # With more units, each gets only a part of the pictures to learn from. All get
 # those of the test, which say how good the network is.
 divide = ["train/*"]

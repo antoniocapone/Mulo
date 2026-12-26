@@ -155,6 +155,8 @@ pub struct JobStatus {
     pub only_on: Vec<ChosenMachine>,
     /// Who got each unit of the rounds that have started.
     pub units: Vec<Vec<Option<Assignment>>>,
+    /// The best round so far, in words, if the job looks for it.
+    pub best: Option<String>,
     pub last_line: Option<String>,
     /// The last things it said, if they were asked for.
     pub lines: Vec<String>,
@@ -335,10 +337,11 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         |id: &NodeId| ChosenMachine { name: node.name_of(*id), fingerprint: fingerprint(*id) };
     let wants_lines = lines_of == Some(job.number);
     // The job waits while we look at its report, so take what we need and go.
-    let (units, end, last_line, lines) = {
+    let (units, best, end, last_line, lines) = {
         let report = job.progress.report();
         let lines = report.lines.iter().filter(|_| wants_lines).cloned().collect();
-        (report.rounds.clone(), report.end.clone(), report.lines.back().cloned(), lines)
+        let (units, last_line) = (report.rounds.clone(), report.lines.back().cloned());
+        (units, report.best.clone(), report.end.clone(), last_line, lines)
     };
     JobStatus {
         number: job.number,
@@ -351,6 +354,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         units_per_round: job.manifest.units_per_round(),
         only_on: job.only_on.iter().map(chosen).collect(),
         units: assignments(node, &units),
+        best: best.map(|best| best.to_string()),
         last_line,
         lines,
         log: Some(log::place(&job.results)).filter(|file| file.exists()),

@@ -1,5 +1,5 @@
 # Finds shapes in pictures that the network has not learnt from. Two units share
-# the pictures. It uses the network trained by train.toml.
+# the pictures. It uses the best network that train.toml has found.
 
 [job]
 name = "yolo-find"
@@ -9,7 +9,7 @@ run = ["python", "/job/find.py"]
 libraries = ["ultralytics-opencv-headless==8.4.258"]
 
 [inputs]
-state = "results/yolo-train/state"
+state = "results/yolo-train/best"
 # Without this, the job draws the pictures that it looks at. To use your own,
 # take away this "#" and the one before "divide".
 # pictures = "my-new-pictures"

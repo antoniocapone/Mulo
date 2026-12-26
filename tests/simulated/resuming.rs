@@ -6,7 +6,7 @@ use std::path::Path;
 use mulo::commands::{Request, answer};
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, wait_until};
+use crate::simulation::{Job, Machine, edit, wait_until};
 
 /// The units run one at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -15,13 +15,6 @@ const UNITS: Job = Job {
     limits: "cpus = 4",
     verify: "",
 };
-
-/// Changes a file, as an owner does with an editor.
-fn edit(file: &Path, before: &str, after: &str) {
-    let text = fs::read_to_string(file).unwrap();
-    assert!(text.contains(before), "{text}");
-    fs::write(file, text.replace(before, after)).unwrap();
-}
 
 #[tokio::test]
 async fn a_job_that_failed_goes_on_once_its_mistake_is_corrected() {

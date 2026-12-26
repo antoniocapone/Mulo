@@ -2,13 +2,13 @@
 //!
 //! A unit may leave a file `metrics.json` among its results, such as
 //! `{"loss": 0.12}`. This module puts those of all units in one table, for the
-//! terminal and for the page. Nothing else depends on them: a job without
-//! metrics is as good as any other.
+//! terminal and for the page. A job without metrics is as good as any other.
 
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value as Json;
@@ -88,6 +88,29 @@ pub fn read(job: &Job) -> Table {
     Table { names, rows }
 }
 
+/// The average of one of the metrics over the units of a round. Fails if some of
+/// them have no such number, or if there is no average.
+pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
+    let units = job.progress.report().rounds.get(round as usize).map_or(0, Vec::len) as u32;
+    let mut sum = 0.0;
+    for unit in 0..units {
+        let file = saving::folder_of(&job.results, Some(round), unit).join(FILE);
+        let metrics = read_file(&file).unwrap_or_default();
+        let Some(Value::Number(number)) = metrics.get(name) else {
+            let all = metrics.iter().map(|(name, value)| format!("{name} {value}"));
+            let all = match all.collect::<Vec<_>>().join(", ") {
+                none if none.is_empty() => "it has no metrics".to_owned(),
+                all => format!("its metrics are {all}"),
+            };
+            bail!("unit {unit} has left no number called \"{name}\": {all}");
+        };
+        sum += number;
+    }
+    let average = sum / f64::from(units);
+    ensure!(average.is_finite(), "the average of \"{name}\" is not a number");
+    Ok(average)
+}
+
 /// The round and the number of each of these units. The round is missing if the
 /// units are independent.
 fn units_done(job: &Job, report: &Report) -> impl Iterator<Item = (Option<u32>, u32)> {
@@ -165,27 +188,28 @@ fn align(lines: &[Vec<String>]) -> Vec<String> {
 impl Row {
     fn cells(&self) -> Vec<String> {
         let numbers = self.round.into_iter().chain([self.unit]).map(|number| number.to_string());
-        let write = |value: &Option<Value>| value.as_ref().map_or_else(String::new, Value::write);
+        let write =
+            |value: &Option<Value>| value.as_ref().map_or_else(String::new, Value::to_string);
         numbers.chain(self.values.iter().map(write)).collect()
     }
 }
 
-impl Value {
-    /// Four digits are enough to compare. The page does the same, in page/draw.js.
-    fn write(&self) -> String {
+/// Four digits are enough to compare. The page does the same, in page/draw.js.
+impl fmt::Display for Value {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
         let number = match self {
-            Value::Text(text) => return text.clone(),
+            Value::Text(words) => return write!(text, "{words}"),
             Value::Number(number) => *number,
         };
         let short: f64 = format!("{number:.3e}").parse().expect("this is how numbers are written");
         let size = short.abs();
         if size != 0.0 && !(0.0001..1e9).contains(&size) {
-            format!("{short:e}")
+            write!(text, "{short:e}")
         } else if size >= 1000.0 {
             // This may count something, so all of it matters.
-            format!("{number:.0}")
+            write!(text, "{number:.0}")
         } else {
-            short.to_string()
+            write!(text, "{short}")
         }
     }
 }
@@ -274,6 +298,40 @@ mod tests {
     }
 
     #[test]
+    fn a_round_is_as_good_as_its_units_on_average() {
+        let Setting { job, .. } = &setting(TRAINING);
+        let done = UnitState::DoneBy(someone(1));
+        job.progress.show_units(0, vec![done, done]);
+        let [one, other] = ["unit-0", "unit-1"].map(|unit| job.results.join("round-0").join(unit));
+        leave(&one, r#"{"loss": 0.5, "note": "fine"}"#);
+        leave(&other, r#"{"loss": 0.25, "note": "fine"}"#);
+        assert_eq!(average(job, 0, "loss").unwrap(), 0.375);
+
+        let reason_for = |name| average(job, 0, name).unwrap_err().to_string();
+        let expected =
+            "unit 0 has left no number called \"los\": its metrics are loss 0.5, note fine";
+        assert_eq!(reason_for("los"), expected);
+        assert!(reason_for("note").contains("no number called \"note\""));
+        leave(&other, r#"{"loss": NaN}"#);
+        assert!(reason_for("loss").contains("unit 1 has left no number called \"loss\""));
+        fs::remove_dir_all(&other).unwrap();
+        assert!(reason_for("loss").ends_with("it has no metrics"));
+    }
+
+    /// The diary could not write them down, and no other round would be better.
+    #[test]
+    fn numbers_too_large_to_be_added_have_no_average() {
+        let Setting { job, .. } = &setting(TRAINING);
+        job.progress.show_units(0, vec![UnitState::DoneBy(someone(1)); 2]);
+        for unit in ["unit-0", "unit-1"] {
+            leave(&job.results.join("round-0").join(unit), r#"{"score": 1.7e308}"#);
+        }
+        let error = average(job, 0, "score").unwrap_err().to_string();
+        assert_eq!(error, "the average of \"score\" is not a number");
+        assert!(average(job, 1, "score").is_err(), "this round has no units");
+    }
+
+    #[test]
     fn numbers_that_python_writes_but_json_lacks_become_texts() {
         let metrics = read_text(r#"{"loss": NaN, "best": -Infinity, "worst":Infinity}"#).unwrap();
         let expected = [("loss", "nan"), ("best", "-inf"), ("worst", "inf")];
@@ -323,9 +381,9 @@ mod tests {
             (1_234_567.0, "1234567"),
             (1.234_56e12, "1.235e12"),
         ] {
-            assert_eq!(number(value).write(), written);
+            assert_eq!(number(value).to_string(), written);
         }
-        assert_eq!(text("nan").write(), "nan");
+        assert_eq!(text("nan").to_string(), "nan");
     }
 
     #[test]

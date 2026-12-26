@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
 
+use crate::best::BestRound;
 use crate::job::{Manifest, UnitFile};
 use crate::jobs::Job;
 use crate::net::NodeId;
@@ -27,6 +28,7 @@ const TABLES: &str = "
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
+        best     TEXT,           -- the best round so far, if the job looks for it
         ended    TEXT,           -- how, or nothing if the job has to go on
         lines    TEXT            -- the last that it said before it ended
     ) STRICT;
@@ -49,7 +51,7 @@ impl Diary {
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         database.execute_batch(TABLES)?;
         // The first diaries did not have these columns.
-        for column in ["only_on", "divided", "lines"] {
+        for column in ["only_on", "divided", "best", "lines"] {
             if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {
                 database.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"))?;
             }
@@ -80,6 +82,12 @@ impl Diary {
         let job = Job::new(number, path.into(), manifest, results.into(), only_on);
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
+        }
+        let best: Option<BestRound> =
+            self.read("SELECT best FROM jobs WHERE number = ?", number)?;
+        // If our owner has changed the goal, it means nothing any more.
+        if let Some(best) = best.filter(|best| job.manifest.best() == Some(&best.goal)) {
+            job.progress.show_best(best);
         }
         let lines: Option<Vec<String>> =
             self.read("SELECT lines FROM jobs WHERE number = ?", number)?;
@@ -171,6 +179,13 @@ impl Diary {
         self.read("SELECT state FROM jobs WHERE number = ?", job)
     }
 
+    /// The state of this round has replaced that of an earlier one.
+    pub fn remember_best(&self, job: u32, best: &BestRound) -> Result<()> {
+        let query = "UPDATE jobs SET best = ? WHERE number = ?";
+        self.database().execute(query, params![serde_json::to_string(best)?, job])?;
+        Ok(())
+    }
+
     fn read<T: DeserializeOwned>(&self, query: &str, job: u32) -> Result<Option<T>> {
         let text: Option<String> = self.database().query_row(query, [job], |row| row.get(0))?;
         Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
@@ -256,6 +271,7 @@ fn as_text(path: &Path) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::best::tests::goal;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::round::tests::someone;
     use crate::store::FileHash;
@@ -318,6 +334,23 @@ mod tests {
     }
 
     #[test]
+    fn the_best_round_is_remembered_until_the_job_looks_for_something_else() {
+        let diary = Diary::open(Path::new(":memory:")).unwrap();
+        let looking_for = |goal: &str| manifest(&format!("{TRAINING}\nbest = \"{goal}\""));
+        let job = add(&diary, &format!("{TRAINING}\nbest = \"lowest loss\""));
+        let best_now = || diary.job(job).unwrap().progress.report().best.clone();
+        assert_eq!(best_now(), None);
+
+        let best = BestRound { round: 7, goal: goal("lowest loss"), value: 0.125 };
+        diary.remember_best(job, &best).unwrap();
+        assert_eq!(best_now(), Some(best));
+        diary.start_again(job, &looking_for("highest accuracy"), &BTreeSet::new()).unwrap();
+        assert_eq!(best_now(), None);
+        diary.start_again(job, &manifest(TRAINING), &BTreeSet::new()).unwrap();
+        assert_eq!(best_now(), None);
+    }
+
+    #[test]
     fn a_job_keeps_its_machines_until_others_are_chosen() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
@@ -336,7 +369,7 @@ mod tests {
         let path = folder.path().join("jobs.sqlite");
         let job = add(&Diary::open(&path).unwrap(), TRAINING);
         let earlier = Connection::open(&path).unwrap();
-        for column in ["only_on", "divided", "lines"] {
+        for column in ["only_on", "divided", "best", "lines"] {
             earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
         }
         for _ in 0..2 {

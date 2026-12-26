@@ -402,6 +402,13 @@ fn names(machines: &[&str]) -> Vec<String> {
     machines.iter().map(ToString::to_string).collect()
 }
 
+/// Changes a file, as an owner does with an editor.
+pub fn edit(file: &Path, before: &str, after: &str) {
+    let text = fs::read_to_string(file).unwrap();
+    assert!(text.contains(before), "{text}");
+    fs::write(file, text.replace(before, after)).unwrap();
+}
+
 /// Makes two nodes trust each other, and waits until they are connected.
 pub async fn introduce(one: &SimulatedNode, other: &SimulatedNode) {
     one.trust(other);

@@ -17,11 +17,14 @@ seed = 1
 
 # Every round goes on from what the one before has saved in this file. So after
 # each of them you see how good the network is, and a stop costs one at most.
+# The results have the network of the last round, in the folder "state", and that
+# of the best round, in the folder "best".
 [work]
 kind = "rounds"
 rounds = 10
 units = 1
 state = "checkpoint.safetensors"
+best = "lowest loss"
 
 # What a unit may use.
 [limits]

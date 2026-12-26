@@ -4,6 +4,7 @@
 
 mod backups;
 mod batteries;
+mod best;
 mod cheaters;
 mod choosing;
 mod credits;

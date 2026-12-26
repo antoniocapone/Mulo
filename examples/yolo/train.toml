@@ -21,6 +21,9 @@ kind = "rounds"
 rounds = 6
 units = 1
 state = "state.safetensors"
+# The last network is not always the best, so the best one is kept too. This is
+# the one that find.toml uses.
+best = "highest mAP50-95"
 
 [limits]
 gpu = "preferred"

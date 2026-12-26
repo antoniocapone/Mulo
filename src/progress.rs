@@ -9,6 +9,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
+use crate::best::BestRound;
 use crate::log::Log;
 use crate::net::NodeId;
 
@@ -24,6 +25,8 @@ pub struct Progress(watch::Sender<Report>);
 pub struct Report {
     /// The units of every round that has started.
     pub rounds: Vec<Vec<UnitState>>,
+    /// Missing if the job does not look for it, or has not found it yet.
+    pub best: Option<BestRound>,
     /// The last things that the job said.
     pub lines: VecDeque<String>,
     /// How many lines came before these.
@@ -71,6 +74,10 @@ impl Progress {
             report.rounds[round] = units;
             true
         });
+    }
+
+    pub fn show_best(&self, best: BestRound) {
+        self.0.send_modify(|report| report.best = Some(best));
     }
 
     /// To be called once, when nothing of the job is running any more.

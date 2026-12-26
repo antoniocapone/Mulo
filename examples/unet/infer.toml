@@ -1,5 +1,5 @@
 # Finds the ellipses in pictures that the network has never seen. Four units
-# share the pictures. It uses the checkpoint saved by train.toml.
+# share the pictures. It uses the best network that train.toml has found.
 
 [job]
 name = "unet-infer"
@@ -9,7 +9,7 @@ run = ["python", "/job/infer.py"]
 
 [inputs]
 test = "results/unet-draw/unit-0/test"
-weights = "results/unet-train/state"
+weights = "results/unet-train/best"
 
 [work]
 kind = "map"

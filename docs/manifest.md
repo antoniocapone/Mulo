@@ -81,7 +81,7 @@ pictures:
 
     [inputs]
     test = "results/unet-draw/unit-0/test"
-    weights = "results/unet-train/state"
+    weights = "results/unet-train/best"
 
     [work]
     kind = "map"
@@ -164,7 +164,8 @@ sort. If the job has rounds, there is also a chart for each number that changes.
 - **Do not write how long it took**, because the same unit must always [give the
   same result](#how-to-know-that-results-are-right).
 
-Mulo decides nothing from these numbers, and a job can do without them.
+A job can do without metrics. Mulo only shows them to you, unless you ask it to
+keep [the best round](#its-best-round) of a training.
 
 ## How to split it
 
@@ -190,6 +191,7 @@ kind = "rounds"
 rounds = 5
 units = 1
 state = "checkpoint.safetensors"
+best = "highest overlap"
 
 [limits]
 gpu = "preferred"
@@ -233,6 +235,27 @@ them alone in the same time.
 To start from a state that you already have, give it as an input called
 `state`, for example with `state = "results/unet-train/state"` under `[inputs]`.
 The first round finds it in `/in/state`, as if another round had left it there.
+
+## Its best round
+
+A training leaves the state of its last round, in `results/NAME/state`. But the
+last network is not always the best: one that learns for too long can get worse
+on what it has never seen. So let your script measure it on such data, and write
+the result to its [metrics](#its-metrics). Then say in the manifest, under
+`[work]`, which of those numbers matters:
+
+    best = "lowest loss"
+
+Write `highest` for a number that should grow, as in `"highest accuracy"`. The
+state of the best round so far is then kept too, in `results/NAME/best`.
+`mulo jobs` and the page say which round it is.
+
+- **The training goes on from its last round**, and never goes back to the best.
+  To do that, give the best state to a new job, as an input called `state`.
+- **With more units**, the average of their numbers counts. Each of them measures
+  its own network, because Mulo averages the networks only later.
+- **If you add `best` to a training that has already done some rounds**, only the
+  last of those can still be the best. The states of the others are gone.
 
 ## Where it runs
 

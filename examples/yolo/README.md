@@ -11,6 +11,7 @@ The first time, your node gets about 70 MB of libraries. The training then takes
 some minutes, even without a GPU. After every round it tells how good the network
 is on pictures that it does not learn from: `mAP50` goes from 0 to 1, and should
 end above 0.9. `mulo metrics` shows it for all the rounds, and the page draws it.
+Then `find.toml` uses the network of the best round.
 
 The results are in `examples/yolo/results/`. Each folder in `yolo-find` has some
 pictures with what the network found in them, and a table with everything it
@@ -77,7 +78,7 @@ use `mulo resume`.
 To use the network outside of Mulo, turn it into a `.pt` file like those of
 ultralytics. On a computer with that library, run this in `examples/yolo/code`:
 
-    python -c "from state import load_yolo; load_yolo('../results/yolo-train/state/state.safetensors').save('../trained.pt')"
+    python -c "from state import load_yolo; load_yolo('../results/yolo-train/best/state.safetensors').save('../trained.pt')"
 
 These scripts come [without conditions](../LICENSE), but the library does not. If
 you build something with ultralytics, look at

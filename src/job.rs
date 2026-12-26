@@ -11,6 +11,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::best::Goal;
 use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
@@ -72,6 +73,9 @@ pub enum Work {
         state: String,
         #[serde(default)]
         divide: Vec<String>,
+        /// Which state to keep besides the last, if any, such as `lowest loss`.
+        #[serde(default)]
+        best: Option<Goal>,
     },
 }
 
@@ -238,6 +242,14 @@ impl Manifest {
     pub fn divide(&self) -> &[String] {
         match &self.work {
             Work::Map { divide, .. } | Work::Rounds { divide, .. } => divide,
+        }
+    }
+
+    /// What makes a round the best, if the job looks for it.
+    pub fn best(&self) -> Option<&Goal> {
+        match &self.work {
+            Work::Map { .. } => None,
+            Work::Rounds { best, .. } => best.as_ref(),
         }
     }
 
@@ -411,6 +423,21 @@ mod tests {
             let error = with(wrong).unwrap_err().to_string();
             assert!(error.contains(reason), "{error}");
         }
+    }
+
+    #[test]
+    fn only_a_training_can_say_which_of_its_rounds_is_the_best() {
+        let looking_for = |goal: &str| Manifest::parse(&format!("{TRAINING}\nbest = \"{goal}\""));
+        let best = looking_for("lowest loss").unwrap().best().cloned().unwrap();
+        assert_eq!(String::from(best), "lowest loss");
+        assert!(Manifest::parse(TRAINING).unwrap().best().is_none());
+        let error = format!("{:#}", looking_for("loss").unwrap_err());
+        assert!(error.contains("write it like \"lowest loss\""), "{error}");
+
+        let independent = TRAINING.replace("\"rounds\"", "\"map\"").replace("rounds = 10", "");
+        let independent = independent.replace("state = \"checkpoint.safetensors\"", "");
+        assert!(Manifest::parse(&independent).is_ok(), "{independent}");
+        assert!(Manifest::parse(&format!("{independent}\nbest = \"lowest loss\"")).is_err());
     }
 
     #[test]

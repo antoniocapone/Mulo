@@ -65,6 +65,9 @@ number, which `mulo jobs` shows:
        2           0.01  0.07595   0.8862
        3           0.03  0.07143   0.8513
 
+A training that works in rounds, such as `train.toml`, also keeps the network of
+[its best round](docs/manifest.md#its-best-round), which is not always the last.
+
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
 from its last round. `mulo jobs` shows how they are going, and `mulo cancel`

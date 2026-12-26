@@ -53,6 +53,7 @@ export function showSending(status) {
   const rows = [
     ["Split into", describeWork(chosen.work)],
     ["Each gets a part of", chosen.work.units > 1 && chosen.work.divide.join(" and ")],
+    ["Also keeps", chosen.work.best && `the round with the ${chosen.work.best}`],
     ["Each needs", describeLimits(chosen.limits)],
     ["Brings", chosen.libraries.join(", ")],
     ["Goes to", machineButtons(status, machines, pickMachines)],

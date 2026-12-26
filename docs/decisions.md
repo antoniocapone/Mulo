@@ -29,7 +29,7 @@ these choices.
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 | `mulo new` copies a small training that works, which is inside the program | Whoever begins can try it before changing anything, and the tests run it too |
 | A script writes how good its result is in a file, `metrics.json` | Every script prints in its own way, so a node would have to guess what the numbers mean |
-| Nothing but the page and `mulo metrics` depends on these numbers | They may come from the machine of someone else, and a node does not know what a job computes |
+| A training can also keep the state of its best round, if its manifest says which number matters. But it always goes on from the last one | A node does not know what a job computes, so only its author can say what makes a network good. The numbers may come from the machine of someone else, so they do not decide where a training goes |
 | A notification says that a job has failed, but not why | The reason may contain words of another machine, and some desktops read notifications as HTML |
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 | Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |

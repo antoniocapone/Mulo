@@ -211,11 +211,13 @@ fn show_jobs(node: &Node) -> Vec<String> {
         let title = format!("{number:>3}  {name:<20} {}", job.describe());
         let chosen = (!job.only_on.is_empty())
             .then(|| below(format!("only on {}", node.names_of(&job.only_on).join(" and "))));
+        let best = job.progress.report().best.clone();
+        let best = best.map(|best| below(format!("best: {best}")));
         // A job that has left no results may still have said something.
         let mut places = [job.results.clone(), log::place(&job.results)].into_iter();
         let place = places.find(|place| place.exists());
         let place = place.map(|place| below(place.display().to_string()));
-        [Some(title), chosen, place].into_iter().flatten()
+        [Some(title), chosen, best, place].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
     if jobs.iter().any(|job| job.has_ended() && !job.is_done()) {

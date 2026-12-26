@@ -14,12 +14,18 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::audit::Opinion;
+use crate::best::BestRound;
 use crate::diary::Diary;
 use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::store::{Reservation, Store};
 use crate::units::Division;
+
+/// The folder with the state that the last round has left.
+const LAST: &str = "state";
+/// The folder with the state of the best round, if the job looks for it.
+pub const BEST: &str = "best";
 
 /// The folder of one job. Nobody else uses it, so nothing is ever overwritten.
 pub struct ResultsFolder {
@@ -125,7 +131,7 @@ impl ResultsFolder {
     /// Saves the state at the end of a round, in place of the previous one. The
     /// job will never do this round again.
     pub fn save_round(&self, round: u32, opinions: &[Opinion], state: &UnitFile) -> Result<()> {
-        self.store.copy_out(state, &self.place_of_state(state)?)?;
+        self.store.copy_out(state, &self.place_of_state(LAST, state)?)?;
         let workers: Vec<NodeId> = opinions.iter().map(|opinion| opinion.worker).collect();
         self.diary.round_is_over(self.job, round, &workers, state)
     }
@@ -136,7 +142,7 @@ impl ResultsFolder {
         let Some(state) = self.diary.state_of(self.job)? else { return Ok(None) };
         let kept = self.store.reserve(slice::from_ref(&state))?;
         if !self.store.has(&state) {
-            let copy = self.place_of_state(&state)?;
+            let copy = self.place_of_state(LAST, &state)?;
             let is_right = self.store.add_file(&copy).is_ok_and(|(hash, _)| hash == state.hash);
             ensure!(
                 is_right,
@@ -148,12 +154,24 @@ impl ResultsFolder {
         Ok(Some((state, kept)))
     }
 
+    /// Saves the state of the best round so far, in place of the previous one.
+    pub fn save_best(&self, best: &BestRound, state: &UnitFile) -> Result<()> {
+        self.store.copy_out(state, &self.place_of_state(BEST, state)?)?;
+        self.diary.remember_best(self.job, best)
+    }
+
+    /// Whether there still is a best state. Any other state of the same job has
+    /// the same name.
+    pub fn has_best(&self, any_state: &UnitFile) -> bool {
+        self.place_of_state(BEST, any_state).is_ok_and(|place| place.exists())
+    }
+
     fn folder_of(&self, round: u32, unit: u32) -> PathBuf {
         folder_of(&self.path, self.state.is_some().then_some(round), unit)
     }
 
-    fn place_of_state(&self, state: &UnitFile) -> Result<PathBuf> {
-        Ok(self.path.join("state").join(state.safe_path()?))
+    fn place_of_state(&self, folder: &str, state: &UnitFile) -> Result<PathBuf> {
+        Ok(self.path.join(folder).join(state.safe_path()?))
     }
 }
 
@@ -181,6 +199,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::best::tests::goal;
     use crate::job::Manifest;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::quantity::Size;
@@ -292,6 +311,30 @@ mod tests {
         fs::write(job.results.path.join("state").join(STATE), "of something else").unwrap();
         let error = job.results.last_state().err().unwrap().to_string();
         assert!(error.contains("is missing or has changed"), "{error}");
+    }
+
+    #[test]
+    fn the_best_state_stays_when_later_rounds_replace_the_last_one() {
+        let job = setting(manifest(TRAINING));
+        let content = |folder: &str| fs::read(job.results.path.join(folder).join(STATE)).unwrap();
+        let state = |content: &str| {
+            let (hash, size) = job.results.store.add(content.as_bytes()).unwrap();
+            UnitFile { path: STATE.into(), hash, size }
+        };
+        let best = |round, value| BestRound { round, goal: goal("lowest loss"), value };
+        let (first, second, third) = (state("first"), state("second"), state("third"));
+        let opinions = slice::from_ref(&job.opinion);
+        assert!(!job.results.has_best(&first));
+
+        job.results.save_round(0, opinions, &first).unwrap();
+        job.results.save_best(&best(0, 0.2), &first).unwrap();
+        job.results.save_round(1, opinions, &second).unwrap();
+        assert_eq!((content("state"), content("best")), (b"second".into(), b"first".into()));
+
+        job.results.save_round(2, opinions, &third).unwrap();
+        job.results.save_best(&best(2, 0.1), &third).unwrap();
+        assert_eq!((content("state"), content("best")), (b"third".into(), b"third".into()));
+        assert!(job.results.has_best(&first));
     }
 
     #[test]

@@ -363,6 +363,8 @@ them. Our owner may also choose other machines.
 | Its owner takes a worker back, or stops its node | The unit goes back to the ones still to do, and nobody is blamed |
 | A worker is lent for a shorter time than a unit takes | It is left out, and the reason is shown, until it is lent for longer |
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
+| A unit fails twice, and only on one machine of someone else | That machine gets no more units of this job, and the unit is tried elsewhere |
+| The disk of a worker is almost full | Its units stop, because the last 2 GB are for its owner. They start again elsewhere |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |
 | Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |

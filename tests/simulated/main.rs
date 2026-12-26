@@ -15,6 +15,7 @@ mod page;
 mod receipts;
 mod restarts;
 mod resuming;
+mod saboteurs;
 mod simulation;
 mod speed;
 mod steady;

@@ -29,6 +29,9 @@ use crate::verify;
 /// Machines that are free answer in this time. At the start of a round we wait
 /// for all of them, so that the fastest go first.
 const TIME_TO_ANSWER: Duration = Duration::from_millis(300);
+/// A unit that fails this many times stops the job, unless the fault seems to be
+/// of a machine.
+const MOST_FAILURES: usize = 2;
 /// If nothing happens for this long, we say what we are waiting for.
 const TIME_TO_EXPLAIN: Duration = Duration::from_secs(5);
 
@@ -278,9 +281,21 @@ impl Scheduler {
         let (label, name) = (self.describe(unit), self.node.name_of(worker));
         match failure {
             Failure::Unit(reason) => {
-                let try_again = current.round.deserves_another_attempt(unit.unit, worker);
-                ensure!(try_again, "{label} failed again, on {name}: {reason}");
+                let failed_on = current.round.failed(unit.unit, worker);
+                let has_failed_again = failed_on.len() >= MOST_FAILURES;
+                // One machine cannot make the job of another fail, by mistake or
+                // on purpose, as long as somebody else can try.
+                let may_be_the_machine = worker != self.node.id
+                    && failed_on.iter().all(|other| *other == worker)
+                    && self.team.has_someone_besides(worker);
+                ensure!(
+                    !has_failed_again || may_be_the_machine,
+                    "{label} failed again, on {name}: {reason}"
+                );
                 self.tell(format!("{label} failed on {name}, trying again: {reason}"));
+                if has_failed_again {
+                    self.team.leave_out(worker, format!("{label} always fails there"), None);
+                }
             }
             Failure::Worker(error) => {
                 self.tell(format!("{name} failed to do {label}: {error:#}"));

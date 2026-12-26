@@ -169,7 +169,8 @@ impl Team {
         None
     }
 
-    fn leave_out(&mut self, worker: NodeId, reason: String, ask_again: Option<Instant>) {
+    /// Gives no more units to a worker, at least until it is time to ask again.
+    pub fn leave_out(&mut self, worker: NodeId, reason: String, ask_again: Option<Instant>) {
         let member = self.members.entry(worker).or_default();
         let known = member.problem.replace(Problem { reason: reason.clone(), ask_again });
         if known.is_none_or(|known| known.reason != reason) {
@@ -212,6 +213,14 @@ impl Team {
     /// Whether we would give a unit to this worker.
     pub fn is_welcome(&self, worker: NodeId) -> bool {
         !self.is_liar(worker) && self.members.get(&worker).is_none_or(Member::is_welcome)
+    }
+
+    /// Whether some other machine has shown that it can work on this job.
+    pub fn has_someone_besides(&self, worker: NodeId) -> bool {
+        let mut members = self.members.iter();
+        members.any(|(other, member)| {
+            *other != worker && member.machine.is_some() && self.is_welcome(*other)
+        })
     }
 
     /// The names of the workers that have not answered yet.

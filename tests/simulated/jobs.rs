@@ -86,8 +86,8 @@ async fn a_cancelled_job_keeps_the_results_that_were_ready() {
 async fn a_job_that_fails_keeps_the_results_that_were_ready() {
     let machine = Machine::named("laptop").start().await;
     let job = machine.start_job(Job { run: r#"["stumble", "3"]"#, ..ONE_BY_ONE });
-    let end = job.progress.wait_for_the_end().await;
-    assert!(matches!(end, End::Failed(reason) if reason.contains("unit 3 failed again")));
+    let error = machine.wait_for(job.number).await.err().unwrap();
+    assert!(error.contains("unit 3 failed again"), "{error}");
     assert!(job.results.join("unit-2/answers.json").exists());
 }
 

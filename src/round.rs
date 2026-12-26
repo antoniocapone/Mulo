@@ -10,9 +10,6 @@ use crate::net::NodeId;
 use crate::progress::UnitState;
 use crate::requester::Delivery;
 
-/// A unit that fails this many times stops the job.
-const MOST_FAILURES: u32 = 2;
-
 pub struct Round {
     units: Vec<Progress>,
 }
@@ -24,7 +21,8 @@ struct Progress {
     runs: Vec<Run>,
     /// Missing until one of them has finished.
     done: Option<Done>,
-    failures: u32,
+    /// Where it went wrong. A machine is here once for every time.
+    failed_on: Vec<NodeId>,
 }
 
 struct Run {
@@ -50,7 +48,7 @@ impl Round {
                 confirmed: false,
                 saved: true,
             });
-            Progress { unit, runs: Vec::new(), done, failures: 0 }
+            Progress { unit, runs: Vec::new(), done, failed_on: Vec::new() }
         };
         Round { units: units.into_iter().map(start).collect() }
     }
@@ -114,14 +112,14 @@ impl Round {
         self.units[unit as usize].runs.retain(|run| run.worker != worker);
     }
 
-    /// The unit went wrong. Returns whether it deserves another attempt. A
-    /// second opinion that fails does not count.
-    pub fn deserves_another_attempt(&mut self, unit: u32, failed_on: NodeId) -> bool {
+    /// Takes note that a unit went wrong on a machine. Returns where it did so
+    /// far. A second opinion that fails does not count.
+    pub fn failed(&mut self, unit: u32, worker: NodeId) -> &[NodeId] {
         let progress = &mut self.units[unit as usize];
-        if progress.done.is_none() && progress.first_worker() == Some(failed_on) {
-            progress.failures += 1;
+        if progress.done.is_none() && progress.first_worker() == Some(worker) {
+            progress.failed_on.push(worker);
         }
-        progress.failures < MOST_FAILURES
+        &progress.failed_on
     }
 
     /// Takes all units away from a liar, except those that we know are right.
@@ -277,12 +275,13 @@ pub mod tests {
     }
 
     #[test]
-    fn a_unit_that_keeps_failing_is_given_up() {
+    fn a_second_opinion_that_fails_does_not_count() {
         let mut round = round_of(1);
         round.hand_out(someone(1), 1.0).unwrap();
-        assert!(round.deserves_another_attempt(0, someone(1)));
-        assert!(round.deserves_another_attempt(0, someone(2)), "that was a second opinion");
-        assert!(!round.deserves_another_attempt(0, someone(1)));
+        round.is_repeated_by(0, someone(2), 1.0);
+        assert_eq!(round.failed(0, someone(1)), [someone(1)]);
+        assert_eq!(round.failed(0, someone(2)), [someone(1)]);
+        assert_eq!(round.failed(0, someone(1)), [someone(1), someone(1)]);
     }
 
     #[test]

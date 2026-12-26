@@ -1,12 +1,14 @@
 //! What a job does on a single machine.
 
 use std::fs;
+use std::io::{self, ErrorKind};
 
+use anyhow::Result;
 use mulo::commands::Request;
 use mulo::control;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, remaining_error, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, remaining_error, wait_until};
 
 const INFERENCE: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "", verify: "" };
@@ -92,18 +94,41 @@ async fn a_job_that_fails_keeps_the_results_that_were_ready() {
 #[tokio::test]
 async fn a_job_goes_on_when_the_terminal_that_sent_it_is_closed() {
     let machine = Machine::named("laptop").start().await;
-    machine.listen();
-    let folder = machine.node.folder.clone();
-    wait_until("the node to listen", || folder.join("control.sock").exists()).await;
+    let started = wait_until("the job to start", || {
+        machine.node.jobs.find(1).is_ok_and(|job| job.describe() == "1 of 10 units done")
+    });
+    // The command is dropped halfway, as when its terminal is closed.
+    tokio::select! {
+        end = submit_from_a_terminal(&machine, |_| Ok(())) => panic!("it ended at once: {end:?}"),
+        () = started => {}
+    }
+    let job = machine.node.jobs.find(1).unwrap();
+    assert_eq!(job.progress.wait_for_the_end().await, End::Done);
+}
 
+#[tokio::test]
+async fn a_job_goes_on_when_whoever_reads_its_news_has_seen_enough() {
+    let machine = Machine::named("laptop").start().await;
+    // As in "mulo submit trial.toml | head -1".
+    let mut lines = 0;
+    let read_one = |_| {
+        lines += 1;
+        if lines == 1 { Ok(()) } else { Err(ErrorKind::BrokenPipe.into()) }
+    };
+    submit_from_a_terminal(&machine, read_one).await.unwrap();
+    let job = machine.node.jobs.find(1).unwrap();
+    assert_eq!(job.progress.wait_for_the_end().await, End::Done);
+}
+
+/// Sends a job as its owner does, and waits as long as the terminal is open.
+async fn submit_from_a_terminal(
+    machine: &SimulatedNode,
+    show: impl FnMut(String) -> io::Result<()>,
+) -> Result<()> {
+    machine.listen();
+    let folder = &machine.node.folder;
+    wait_until("the node to listen", || folder.join("control.sock").exists()).await;
     let manifest = machine.write_manifest(ONE_BY_ONE);
     let request = Request::Submit { manifest, results: None, on: Vec::new(), follow: true };
-    let terminal = tokio::spawn(async move { control::ask(&folder, request, |_| {}).await });
-    let job = || machine.node.jobs.find(1);
-    wait_until("the job to start", || {
-        job().is_ok_and(|job| job.describe() == "1 of 10 units done")
-    })
-    .await;
-    terminal.abort();
-    assert_eq!(job().unwrap().progress.wait_for_the_end().await, End::Done);
+    control::ask(folder, request, show).await
 }

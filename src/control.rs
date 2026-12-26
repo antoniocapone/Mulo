@@ -4,6 +4,7 @@
 //! open. Each message is a line of JSON.
 
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -95,7 +96,11 @@ pub async fn node_is_running(folder: &Path) -> bool {
 }
 
 /// Gives a command to the node, and shows its answer line by line.
-pub async fn ask(folder: &Path, request: Request, mut show: impl FnMut(String)) -> Result<()> {
+pub async fn ask(
+    folder: &Path,
+    request: Request,
+    mut show: impl FnMut(String) -> io::Result<()>,
+) -> Result<()> {
     let stream = UnixStream::connect(socket_path(folder)).await.ok();
     let stream = stream.context("the node is not running: start it with \"mulo start\"")?;
     let (from, mut to) = stream.into_split();
@@ -106,7 +111,11 @@ pub async fn ask(folder: &Path, request: Request, mut show: impl FnMut(String)) 
     let mut replies = BufReader::new(from).lines();
     while let Some(reply) = replies.next_line().await? {
         match serde_json::from_str(&reply)? {
-            Reply::Line(line) => show(line),
+            Reply::Line(line) => match show(line) {
+                // Whoever was reading has seen enough, as in "mulo jobs | head".
+                Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
+                shown => shown.context("cannot write the answer")?,
+            },
             Reply::Done => return Ok(()),
             Reply::Failed(reason) => bail!(reason),
         }

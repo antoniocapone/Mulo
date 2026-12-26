@@ -1,6 +1,6 @@
 //! The `mulo` command.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -146,9 +146,10 @@ async fn main() -> Result<()> {
     };
     let is_job = matches!(request, Request::Submit { .. } | Request::Resume { .. });
     tokio::select! {
-        result = control::ask(&home, request, |line| println!("{line}")) => result,
+        result = control::ask(&home, request, |line| writeln!(io::stdout(), "{line}")) => result,
         _ = tokio::signal::ctrl_c(), if is_job => {
-            println!("\nthe job goes on: see \"mulo jobs\" and \"mulo cancel\"");
+            // Ctrl-C has stopped also whoever was reading, as in "mulo submit | tee".
+            eprintln!("\nthe job goes on: see \"mulo jobs\" and \"mulo cancel\"");
             Ok(())
         }
     }
@@ -204,7 +205,11 @@ async fn try_to_open_page(home: &Path) -> Result<()> {
         install::start_node()?;
     }
     let mut address = String::new();
-    control::ask(home, Request::OpenPage, |line| address = line).await?;
+    let keep = |line| {
+        address = line;
+        Ok(())
+    };
+    control::ask(home, Request::OpenPage, keep).await?;
     println!("The page is at this address, which works once and for a minute:\n{address}");
     desktop::open(&address).await
 }

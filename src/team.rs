@@ -20,11 +20,13 @@ use crate::quantity::TimeSpan;
 use crate::requester::{self, Answer, GrantedTurn};
 use crate::runner::MachineInfo;
 
-/// A worker that fails this many times in a row gets no more units of the job.
+/// A worker that fails this many times in a row gets a rest.
 const MOST_FAILURES: u32 = 2;
 /// A worker that refuses is asked again after this time. Its owner may lend
 /// more by then, or the hours in which it lends may have begun.
 const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
+/// However often a worker fails, it does not rest for longer than this.
+const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// A unit may take this many times longer than the ones before it.
 const MARGIN: f64 = 1.25;
 
@@ -34,8 +36,8 @@ pub struct Team {
     members: BTreeMap<NodeId, Member>,
     /// Those that gave a wrong result. They get nothing more from this job.
     liars: BTreeSet<NodeId>,
-    /// The answers that we are waiting for, after asking for a turn.
-    answers: JoinSet<(NodeId, Result<Answer>)>,
+    /// The answers that we are waiting for, and when we asked for a turn.
+    answers: JoinSet<(NodeId, Instant, Result<Answer>)>,
     /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
 }
@@ -51,8 +53,9 @@ struct Member {
     /// How much work its last unit took. This says more than the units of
     /// others, because no machine is as fast as its speed in everything.
     last_work: Option<f64>,
-    /// How many times in a row it has failed.
+    /// How many times in a row it has failed, and when it did last.
     failures: u32,
+    last_failure: Option<Instant>,
     /// Its owner has taken it back, or it has no room for the files of one more
     /// unit. So it gets nothing before this time.
     resting_until: Option<Instant>,
@@ -104,13 +107,13 @@ impl Team {
             }
             member.asked = true;
             member.availability = availability;
-            let (node, needs) = (self.node.clone(), needs.clone());
+            let (node, needs, asked_at) = (self.node.clone(), needs.clone(), Instant::now());
             self.answers.spawn(async move {
                 let answer = match node.talk_to(worker).await {
                     Ok(talk) => requester::ask_for_turn(worker, talk, &needs).await,
                     Err(error) => Err(error),
                 };
-                (worker, answer)
+                (worker, asked_at, answer)
             });
         }
     }
@@ -124,8 +127,8 @@ impl Team {
         let ask_again = times.filter(|time| *time > now).min();
         tokio::select! {
             Some(answer) = self.answers.join_next() => {
-                let (worker, answer) = answer?;
-                Ok(self.handle_answer(worker, answer, usual_work))
+                let (worker, asked_at, answer) = answer?;
+                Ok(self.handle_answer(worker, asked_at, answer, usual_work))
             }
             Ok(()) = self.changes.changed() => Ok(None),
             () = tokio::time::sleep_until(ask_again.unwrap_or(now)), if ask_again.is_some() => {
@@ -137,6 +140,7 @@ impl Team {
     fn handle_answer(
         &mut self,
         worker: NodeId,
+        asked_at: Instant,
         answer: Result<Answer>,
         usual_work: f64,
     ) -> Option<GrantedTurn> {
@@ -165,7 +169,7 @@ impl Team {
                 return None;
             }
             Err(error) => {
-                self.count_failure(worker, &error);
+                self.count_failure(worker, asked_at, &error);
                 return None;
             }
         };
@@ -204,13 +208,24 @@ impl Team {
         }
     }
 
-    pub fn count_failure(&mut self, worker: NodeId, error: &anyhow::Error) {
+    /// Something has failed that this worker was doing for us `since` then.
+    pub fn count_failure(&mut self, worker: NodeId, since: Instant, error: &anyhow::Error) {
         let member = self.members.entry(worker).or_default();
+        // When a machine disappears, all that it was doing fails, but this is only
+        // one failure. The machine may even be back already.
+        if member.last_failure.is_some_and(|last| since < last) {
+            return;
+        }
+        member.last_failure = Some(Instant::now());
         member.failures += 1;
-        // Only once, even if several units were running there.
-        if member.failures == MOST_FAILURES {
-            let reason = format!("it failed {MOST_FAILURES} times in a row: {error:#}");
-            self.leave_out(worker, reason, None);
+        let failures = member.failures;
+        if failures >= MOST_FAILURES {
+            let rest = time_to_rest(failures);
+            let reason = format!(
+                "it failed {failures} times in a row, and will be asked again in {}: {error:#}",
+                TimeSpan(rest.as_secs()).in_words()
+            );
+            self.leave_out(worker, reason, Some(Instant::now() + rest));
         }
     }
 
@@ -282,6 +297,13 @@ impl Member {
     }
 }
 
+/// How long a worker gets nothing after so many failures in a row. Its problem may
+/// be over in a minute, but as long as it is not, every new attempt costs time.
+fn time_to_rest(failures: u32) -> Duration {
+    let times = 2_u32.saturating_pow(failures - MOST_FAILURES);
+    (TIME_TO_ASK_AGAIN * times).min(LONGEST_REST)
+}
+
 /// Says why a unit that takes this many seconds would not end before its worker
 /// is taken back, if so. As long as nobody knows how long a unit takes, it is
 /// worth trying: then it seems to take none.
@@ -299,6 +321,13 @@ mod tests {
     use chrono::Local;
 
     use super::*;
+
+    #[test]
+    fn a_rest_doubles_with_every_failure_up_to_an_hour() {
+        let minutes = |failures| time_to_rest(failures).as_secs() / 60;
+        assert_eq!((2..9).map(minutes).collect::<Vec<_>>(), [1, 2, 4, 8, 16, 32, 60]);
+        assert_eq!(minutes(u32::MAX), 60);
+    }
 
     #[test]
     fn a_unit_needs_some_time_to_spare() {

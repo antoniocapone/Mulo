@@ -193,31 +193,26 @@ impl Store {
     /// Makes room for these files and protects them, whether they are already
     /// here or about to arrive.
     pub fn reserve(&self, files: &[UnitFile]) -> Result<Reservation> {
+        let files: Vec<_> = files.iter().map(|file| (file.hash, file.size)).collect();
+        // Others have to wait until this is over. If two units made room at the same
+        // moment, each could delete what the other has just found here.
         let mut reserved = self.reserved.lock().unwrap();
-        for file in files {
-            *reserved.entry((file.hash, file.size)).or_default() += 1;
+        // This includes what other units are still waiting for.
+        self.make_room(&reserved.keys().chain(&files).copied().collect())?;
+        for file in &files {
+            *reserved.entry(*file).or_default() += 1;
+            self.mark_as_used(file.0);
         }
-        // From here on, leaving early releases the files again.
-        let reservation = Reservation {
-            files: files.iter().map(|file| (file.hash, file.size)).collect(),
-            reserved: self.reserved.clone(),
-        };
-        // This includes what other reservations are still waiting for.
-        let in_use = reserved.keys().fold(0, |total: u64, (_, size)| total.saturating_add(*size));
-        let protected = reserved.keys().map(|(hash, _)| *hash).collect();
-        drop(reserved);
-
-        self.check_room_for(in_use)?;
-        self.make_room(in_use, &protected)?;
-        for (hash, _) in &reservation.files {
-            self.mark_as_used(*hash);
-        }
-        Ok(reservation)
+        Ok(Reservation { files, reserved: self.reserved.clone() })
     }
 
     /// Deletes the files that have not been used for longest, until there is room
     /// for those `in_use`.
-    fn make_room(&self, in_use: u64, protected: &HashSet<FileHash>) -> Result<()> {
+    fn make_room(&self, in_use: &HashSet<(FileHash, u64)>) -> Result<()> {
+        let size_in_use = in_use.iter().fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
+        self.check_room_for(size_in_use)?;
+
+        let protected: HashSet<_> = in_use.iter().map(|(hash, _)| *hash).collect();
         let mut deletable = Vec::new();
         for entry in fs::read_dir(&self.folder)? {
             let entry = entry?;
@@ -231,7 +226,7 @@ impl Store {
             }
         }
         let limit = *self.limit.lock().unwrap();
-        let mut total = in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
+        let mut total = size_in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
         deletable.sort();
         for (_, size, path) in deletable {
             if total <= limit.0 {
@@ -425,6 +420,27 @@ mod tests {
         assert!(store.reserve(std::slice::from_ref(&too_much)).is_err());
         drop(reservation);
         assert!(store.reserve(&[too_much]).is_ok());
+    }
+
+    /// All of them have to delete older files, and none may fail because another
+    /// was faster, or lose what it has just found here.
+    #[test]
+    fn units_that_start_at_the_same_moment_do_not_get_in_each_other_s_way() {
+        let (_folder, store) = store_of(70);
+        let unit = |number: usize| {
+            for turn in 0..500 {
+                let file = add(&store, &format!("file {}", (7 * number + 3 * turn) % 20));
+                let _kept = store.reserve(std::slice::from_ref(&file)).unwrap();
+                let is_here = store.has(&file);
+                std::thread::yield_now();
+                assert!(!is_here || store.has(&file), "someone has deleted it");
+            }
+        };
+        std::thread::scope(|scope| {
+            for number in 0..8 {
+                scope.spawn(move || unit(number));
+            }
+        });
     }
 
     #[test]

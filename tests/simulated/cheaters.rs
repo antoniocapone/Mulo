@@ -150,9 +150,10 @@ async fn the_job_s_own_check_stops_a_machine_that_nobody_can_repeat() {
         introduce(&laptop, &cheater).await;
 
         let job = laptop.submit(training).await.unwrap();
-        let reason =
-            "it failed 2 times in a row: the job's check refuses it: training did not help";
-        let is_left_out = |line: &String| *line == format!("not using cheater: {reason}");
+        let is_left_out = |line: &String| {
+            line.starts_with("not using cheater: it failed 2 times in a row")
+                && line.ends_with("the job's check refuses it: training did not help")
+        };
         let moment = job.lines.iter().position(is_left_out).expect("nobody stops the cheater");
         // A unit that it already had may still start before this round is over.
         let later = job.lines[moment..].iter().skip_while(|line| !line.ends_with("to go"));

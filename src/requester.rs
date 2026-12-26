@@ -4,10 +4,10 @@
 
 use std::pin::pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
@@ -33,6 +33,7 @@ const TOO_FAST: f64 = 1e6;
 pub struct GrantedTurn {
     pub worker: NodeId,
     pub machine: MachineInfo,
+    pub ready_since: Instant,
     conversation: Conversation,
 }
 
@@ -85,7 +86,8 @@ pub async fn ask_for_turn(
         Message::YourTurn(machine) => {
             let is_possible = machine.speed > 0.0 && machine.speed < TOO_FAST;
             ensure!(is_possible, "it says that its speed is {}", machine.speed);
-            Ok(Answer::Granted(GrantedTurn { worker, machine, conversation }))
+            let ready_since = Instant::now();
+            Ok(Answer::Granted(GrantedTurn { worker, machine, ready_since, conversation }))
         }
         Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
         other => Err(instead_of_an_answer(other)),

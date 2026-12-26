@@ -369,9 +369,9 @@ them. Our owner may also choose other machines.
 
 | What happens | What the scheduler does |
 |---|---|
-| A worker disappears | Its unit goes back to the ones still to do |
-| A worker fails twice in a row | It gets no more units of this job |
-| A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
+| A worker disappears | Its unit goes back to the ones still to do. Once the worker is back, it helps again |
+| A worker fails twice in a row | It gets nothing for a minute, and the reason is shown. Each time that it fails again, it rests for twice as long, up to an hour |
+| A worker gives a wrong result | It gets no more units of this job. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
 | Its owner takes a worker back, stops its node or unplugs it for longer than two minutes | The unit goes back to the ones still to do, and nobody is blamed |
 | A worker is lent for a shorter time than a unit takes | It is left out, and the reason is shown, until it is lent for longer |

@@ -308,7 +308,7 @@ impl Scheduler {
             }
             Failure::Worker(error) => {
                 self.tell(format!("{name} failed to do {label}: {error:#}"));
-                self.team.count_failure(worker, &error);
+                self.team.count_failure(worker, turn.ready_since, &error);
                 // It may be gone, and then there is nobody to tell.
                 let _ = turn.refuse_to_pay(format!("{error:#}")).await;
             }

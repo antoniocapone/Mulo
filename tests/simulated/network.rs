@@ -64,6 +64,25 @@ async fn a_job_survives_a_machine_that_loses_power() {
     }
 }
 
+/// It is back before anyone has noticed that it was gone. A moment later, both
+/// units that it had fail, together with our request for one more turn.
+#[tokio::test]
+async fn a_machine_that_is_soon_back_after_a_crash_goes_on_with_the_job() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { cpus: 16, ..Machine::doomed("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    let two_at_a_time = Job { limits: "cpus = 8", ..LONG_JOB };
+    let job = laptop.start_job(two_at_a_time);
+    let has_started = |line: &String| line.starts_with("unit 1 on pc: started");
+    let is_busy = || job.progress.report().lines.iter().any(has_started);
+    wait_until("the pc to be busy", is_busy).await;
+    let _pc = pc.crash_and_start_again().await;
+    let job = laptop.wait_for(job.number).await.unwrap();
+    assert!(job.has_shown("pc failed to do unit"), "{:?}", job.lines);
+    assert!(!job.has_shown("not using pc"), "{:?}", job.lines);
+}
+
 /// The laptop has room for another unit, so nothing but good sense keeps it from
 /// starting the same one twice.
 #[tokio::test]

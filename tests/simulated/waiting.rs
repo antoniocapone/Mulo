@@ -1,6 +1,7 @@
 //! What happens while someone waits. These tests have a clock of their own, on
 //! which hours pass at once.
 
+use std::fs;
 use std::time::Duration;
 
 use mulo::job::{Limits, UnitFile};
@@ -12,7 +13,7 @@ use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::simulation::{Job, Machine, SimulatedNode, unit_with};
+use crate::simulation::{Job, Machine, SimulatedNode, unit_with, wait_until};
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 2", limits: "", verify: "" };
@@ -31,6 +32,32 @@ async fn a_machine_that_refused_is_asked_again_in_case_its_owner_lends_more() {
     assert_eq!(job.times_shown("not using laptop: it lends itself for 1h at most"), 1);
     assert_eq!(job.times_shown("waiting for a node that can run this job"), 1);
     assert_eq!(job.units_started_on("laptop"), 2);
+}
+
+/// Without this, a problem that lasts a minute would cost a night.
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_keeps_failing_is_tried_again_after_longer_and_longer_rests() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let one_at_a_time = Job { run: r#"["infer", "2000"]"#, limits: "cpus = 4", ..JOB };
+    let job = laptop.start_job(one_at_a_time);
+    wait_until("the first result", || job.describe() == "1 of 2 units done").await;
+
+    // Its disk is away for five minutes.
+    let (files, elsewhere) = (laptop.node.folder.join("files"), laptop.node.folder.join("away"));
+    fs::rename(&files, &elsewhere).unwrap();
+    sleep(Duration::from_secs(300)).await;
+    fs::rename(&elsewhere, &files).unwrap();
+
+    let job = laptop.wait_for(job.number).await.unwrap();
+    let rests: Vec<_> = job.lines.iter().filter(|line| line.contains("in a row")).collect();
+    assert_eq!(rests.len(), 3, "{:?}", job.lines);
+    for (rest, expected) in rests.iter().zip([
+        "it failed 2 times in a row, and will be asked again in 60 seconds: ",
+        "it failed 3 times in a row, and will be asked again in 2 minutes: ",
+        "it failed 4 times in a row, and will be asked again in 4 minutes: ",
+    ]) {
+        assert!(rest.contains(expected), "{rest}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

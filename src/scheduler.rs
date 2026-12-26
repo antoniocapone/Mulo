@@ -41,8 +41,6 @@ pub struct Scheduler {
     job: Arc<Job>,
     pub results: ResultsFolder,
     team: Team,
-    /// Workers that are ready for a unit.
-    granted: Vec<GrantedTurn>,
     /// The units that each machine has got so far. If the next round gives it the
     /// same ones, it already has their part of the data.
     known_units: BTreeMap<NodeId, BTreeSet<u32>>,
@@ -70,6 +68,8 @@ struct CurrentRound {
     units: Units,
     round: Round,
     audit: Audit,
+    /// Workers that are ready for a unit.
+    granted: Vec<GrantedTurn>,
     runs: JoinSet<Result<EndOfRun>>,
     unpaid: Vec<Unpaid>,
     started: Instant,
@@ -95,7 +95,6 @@ impl Scheduler {
         Scheduler {
             team: Team::new(node.clone(), job.clone()),
             results,
-            granted: Vec::new(),
             known_units: BTreeMap::new(),
             repeating_helps: job.only_on.len() != 1,
             price: Price::default(),
@@ -113,10 +112,14 @@ impl Scheduler {
         units: Units,
         done_by: &BTreeMap<u32, NodeId>,
     ) -> Result<Vec<Opinion>> {
+        // These units may bring more files than those of the round before. So a turn
+        // that we asked for then is of no use now.
+        self.team.stop_waiting_for_turns();
         let mut current = CurrentRound {
             round: Round::new(units.count(), done_by),
             units,
             audit: Audit::new(self.node.id, self.job.manifest.verify.tolerance.is_some()),
+            granted: Vec::new(),
             runs: JoinSet::new(),
             unpaid: Vec::new(),
             started: Instant::now(),
@@ -155,7 +158,7 @@ impl Scheduler {
 
     /// Says why nothing is happening, once every time it stops.
     fn explain_the_wait(&mut self, current: &CurrentRound) {
-        if self.has_explained || !self.is_idle(current) {
+        if self.has_explained || !current.is_idle() {
             return;
         }
         let asked = self.team.names_of_those_asked().join(" and ");
@@ -173,17 +176,13 @@ impl Scheduler {
         self.has_explained = true;
     }
 
-    fn is_idle(&self, current: &CurrentRound) -> bool {
-        self.granted.is_empty() && current.runs.is_empty() && !current.round.is_over()
-    }
-
     /// Waits for a turn, for the end of a unit, or for the time to go on.
     async fn wait_for_something(&mut self, current: &mut CurrentRound) -> Result<()> {
-        let is_holding_turns = !self.granted.is_empty();
+        let is_holding_turns = !current.granted.is_empty();
         let may_be_finished = current.round.is_over() && !current.audit.is_under_way();
-        let must_explain = !self.has_explained && self.is_idle(current);
+        let must_explain = !self.has_explained && current.is_idle();
         tokio::select! {
-            turn = self.team.wait_for_turn(self.price.now()) => self.granted.extend(turn?),
+            turn = self.team.wait_for_turn(self.price.now()) => current.granted.extend(turn?),
             Some(end) = current.runs.join_next() => {
                 current.last_end = Instant::now();
                 self.handle_end(end??, current).await?;
@@ -202,7 +201,7 @@ impl Scheduler {
         if is_early && self.team.is_waiting_for_answers() {
             return;
         }
-        let mut turns = std::mem::take(&mut self.granted);
+        let mut turns = std::mem::take(&mut current.granted);
         turns.retain(|turn| self.team.is_welcome(turn.worker));
         turns.sort_by(|a, b| b.machine.speed.total_cmp(&a.machine.speed));
         for turn in turns {
@@ -458,6 +457,11 @@ impl CurrentRound {
         // Until a worker says how fast it is, assume the best.
         let speed = machine.map_or(f64::INFINITY, |machine| machine.speed);
         self.round.has_work_for(speed) || self.audit.has_work_for(worker, machine)
+    }
+
+    /// Whether some units are left, and nobody is doing them or is about to.
+    fn is_idle(&self) -> bool {
+        self.granted.is_empty() && self.runs.is_empty() && !self.round.is_over()
     }
 }
 

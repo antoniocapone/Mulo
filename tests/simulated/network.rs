@@ -124,6 +124,35 @@ async fn a_job_waits_until_a_machine_large_enough_arrives() {
     assert_eq!(started, (0, 8), "{:?}", job.lines);
 }
 
+/// From the second round on, the units also bring the state of the training. So
+/// they need more room than the pc was asked for while it was busy.
+#[tokio::test]
+async fn a_machine_that_was_busy_in_the_first_round_helps_in_the_second() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let endless = Job { run: r#"["train", "1000000"]"#, limits: "cpus = 4", ..LONG_JOB };
+    let busy = pc.start_job_on(&["pc"], endless).await;
+
+    let training = Job {
+        run: r#"["train", "400"]"#,
+        work: "kind = \"rounds\"\nrounds = 2\nunits = 6\nstate = \"state.safetensors\"",
+        limits: "cpus = 4",
+        ..LONG_JOB
+    };
+    let manifest = laptop.write_manifest(training);
+    // With the scripts, this is a little less than a whole megabyte.
+    fs::write(manifest.with_file_name("code").join("words"), vec![0; (1 << 20) - 100]).unwrap();
+    let job = laptop.start_from(&manifest).unwrap();
+    let is_second = |line: &String| line.starts_with("round 1, unit 0 on laptop: started");
+    wait_until("the second round", || job.progress.report().lines.iter().any(is_second)).await;
+    busy.cancel();
+
+    let job = laptop.wait_for(job.number).await.unwrap();
+    assert!(job.units_started_on("pc") > 0, "{:?}", job.lines);
+    assert!(!job.has_shown("failed"), "{:?}", job.lines);
+}
+
 /// Otherwise the queue could be told one thing, and the container another.
 #[tokio::test]
 async fn a_unit_gets_no_more_of_a_machine_than_it_has_announced() {

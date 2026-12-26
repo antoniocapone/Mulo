@@ -118,6 +118,12 @@ impl Team {
         }
     }
 
+    /// Takes back our requests that nobody has answered yet.
+    pub fn stop_waiting_for_turns(&mut self) {
+        self.answers = JoinSet::new();
+        self.members.values_mut().for_each(|member| member.asked = false);
+    }
+
     /// Waits until a worker gives us a turn, and has time to use it for a unit
     /// that takes the `usual_work`. Returns nothing if something else happens
     /// that makes it worth asking again.

@@ -210,6 +210,7 @@ mod tests {
     use anyhow::anyhow;
 
     use super::*;
+    use crate::job::{Limits, Manifest};
 
     #[test]
     fn settings_are_read_back_as_they_were_saved() {
@@ -227,6 +228,23 @@ mod tests {
             cpus: 8,
             memory: Size::gigabytes(16),
             gpu: Err(anyhow!("no NVIDIA GPU found")),
+        }
+    }
+
+    /// Otherwise the first job of whoever has such a laptop would wait forever.
+    #[test]
+    fn a_common_laptop_lends_enough_for_the_examples_and_for_jobs_that_say_nothing() {
+        // Linux keeps a part of the 8 GB for itself.
+        let laptop = Machine { cpus: 4, memory: Size(7700 << 20), ..machine() };
+        let lent = Settings::default_for(&laptop);
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let limits = |example| {
+            let path = project.join(format!("examples/{example}.toml"));
+            Manifest::read(&path).unwrap().limits
+        };
+        let examples = ["unet/draw", "unet/train", "unet/infer", "unet/sweep", "yolo/train"];
+        for needed in examples.map(limits).into_iter().chain([Limits::default()]) {
+            assert!(needed.cpus <= lent.cpus && needed.memory <= lent.memory, "{needed:?}");
         }
     }
 

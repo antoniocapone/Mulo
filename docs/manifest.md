@@ -133,7 +133,7 @@ state = "checkpoint.safetensors"
 [limits]
 gpu = "preferred"
 cpus = 2
-memory = "4GB"
+memory = "2GB"
 timeout = "15m"
 results = "1GB"
 

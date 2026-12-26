@@ -32,7 +32,7 @@ change this too:
 |---|---|
 | `imgsz=160` | `imgsz=640`, which is the usual size |
 | `nbs=16` | nothing, unless you only have some hundreds of photos. It makes the network learn after every 16 of them, and not after 64 |
-| `memory = "4GB"` | `memory = "8GB"` |
+| `cpus = 2` and `memory = "2GB"` | `cpus = 4` and `memory = "8GB"` |
 | `timeout = "15m"` | the time that a round may take. Without a GPU, a laptop needs about four minutes for an epoch with 1000 photos |
 | `epochs=30` and `rounds = 6` | as many epochs as you want, and enough rounds for them: here each round has 5 |
 

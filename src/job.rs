@@ -141,11 +141,13 @@ pub fn total_size<'a>(files: impl IntoIterator<Item = &'a UnitFile>) -> u64 {
 }
 
 impl Default for Limits {
+    /// A common laptop, with 4 processors and 8 GB of memory, lends this much
+    /// before its owner has chosen anything.
     fn default() -> Limits {
         Limits {
             gpu: GpuUse::Preferred,
             cpus: 2,
-            memory: Size::gigabytes(4),
+            memory: Size::gigabytes(2),
             timeout: TimeSpan::minutes(15),
             results: Size::gigabytes(1),
         }

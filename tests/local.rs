@@ -30,7 +30,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 /// Far more than any of these jobs takes, even on a slow machine.
-const LONGEST_JOB: Duration = Duration::from_secs(20 * 60);
+const LONGEST_JOB: Duration = Duration::from_secs(10 * 60);
 const ENDLESS: &str = "while True: pass";
 /// Each round depends on the one before, and takes a second.
 const TRAINING: &str = r#"
@@ -66,8 +66,8 @@ struct TestNode {
 }
 
 impl TestNode {
-    /// Starts a node that lends the whole machine. If it is a small one, half of
-    /// it is not enough for the examples.
+    /// Starts a node that lends the whole machine. If it has only two processors,
+    /// half of them is not enough for the examples.
     async fn start() -> TestNode {
         let folder = tempfile::tempdir().unwrap();
         let alone = NetworkOptions { port: 0, discover: false, ..Default::default() };
@@ -230,6 +230,12 @@ async fn wait_until_no_container_is_left(folder: &Path) {
     wait_until("no container is left", || containers_of(folder) == 0).await;
 }
 
+/// Waits until this command ends, and says whether all went well.
+async fn went_well(mut command: Child) -> bool {
+    let end = tokio::time::timeout(LONGEST_JOB, command.wait()).await;
+    end.expect("the command waits for something that never happens").unwrap().success()
+}
+
 async fn wait_until(what: &str, is_true: impl Fn() -> bool) {
     for _ in 0..300 {
         if is_true() {
@@ -281,7 +287,7 @@ async fn a_unet_is_trained_and_then_used() {
     // Two units per round, so that this also tries averaging.
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
     let train = train.replace("rounds = 5", "rounds = 3").replace("units = 1", "units = 2");
-    fs::write(example.join("train.toml"), train.replace("cpus = 4", "cpus = 2")).unwrap();
+    fs::write(example.join("train.toml"), train).unwrap();
     test.run(&example.join("train.toml")).await.unwrap();
 
     let results = test.run(&example.join("infer.toml")).await.unwrap();
@@ -301,7 +307,7 @@ async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
     test.run(&example.join("draw.toml")).await.unwrap();
 
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
-    let train = train.replace("rounds = 5", "rounds = 1").replace("cpus = 4", "cpus = 2");
+    let train = train.replace("rounds = 5", "rounds = 1");
     let train_for = async |steps: &str| {
         let train = train.replace("\"100\"", &format!("\"{steps}\""));
         let manifest = example.join(format!("train-{steps}.toml"));
@@ -433,7 +439,7 @@ async fn yolo_goes_on_from_round_to_round_and_is_then_used() {
     let train = fs::read_to_string(example.join("train.toml")).unwrap();
     let train = train.replace("rounds = 6", "rounds = 2").replace("units = 1", "units = 2");
     let train = train.replace("\"5\", \"epochs=30\"", "\"1\", \"epochs=2\", \"fraction=0.2\"");
-    fs::write(example.join("train.toml"), train.replace("cpus = 4", "cpus = 2")).unwrap();
+    fs::write(example.join("train.toml"), train).unwrap();
     let job = test.start_job(&example.join("train.toml"));
     let end = tokio::time::timeout(LONGEST_JOB, job.progress.wait_for_the_end()).await;
     assert_eq!(end, Ok(End::Done));
@@ -495,13 +501,13 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
 async fn stopping_the_node_stops_its_units() {
     let mulo = RealNode::new();
     let folder = mulo.folder.path();
-    let mut node = mulo.start().await;
-    let mut job = mulo.submit(&write_job(folder, "endless", ENDLESS, ""), &folder.join("results"));
+    let node = mulo.start().await;
+    let job = mulo.submit(&write_job(folder, "endless", ENDLESS, ""), &folder.join("results"));
     wait_for_a_running_unit(folder).await;
 
     Command::new("kill").arg(node.id().unwrap().to_string()).status().unwrap();
-    assert!(node.wait().await.unwrap().success());
-    assert!(!job.wait().await.unwrap().success(), "the job cannot have ended well");
+    assert!(went_well(node).await);
+    assert!(!went_well(job).await, "the job cannot have ended well");
     assert_eq!(containers_of(folder), 0);
 }
 
@@ -518,12 +524,12 @@ async fn a_training_goes_on_after_a_crash_as_if_nothing_had_happened() {
     let [whole, crashed] = ["whole", "crashed"].map(|name| folder.join(name));
 
     let mut node = mulo.start().await;
-    assert!(mulo.submit(&manifest, &whole).wait().await.unwrap().success());
-    let mut job = mulo.submit(&manifest, &crashed);
+    assert!(went_well(mulo.submit(&manifest, &whole)).await);
+    let job = mulo.submit(&manifest, &crashed);
     wait_until("the first round is saved", || crashed.join("state").exists()).await;
     wait_for_a_running_unit(folder).await;
     node.kill().await.unwrap();
-    assert!(!job.wait().await.unwrap().success(), "the job cannot have ended well");
+    assert!(!went_well(job).await, "the job cannot have ended well");
 
     let first_round = || fs::read(crashed.join("round-0/unit-0/time.json")).unwrap();
     let time_of_the_first_round = first_round();

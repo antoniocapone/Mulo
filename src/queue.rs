@@ -106,31 +106,35 @@ impl Queue {
             limits.cpus > 0 && limits.memory > Size(0),
             "a job must say how many CPUs and how much memory it needs"
         );
+        let hint = |option| format!("its owner can change this with \"mulo share {option}\"");
         ensure!(
             limits.cpus <= settings.cpus,
-            "it lends {}, but the job needs {}",
+            "it lends {}, but the job needs {}: {}",
             count(settings.cpus, "CPU"),
-            limits.cpus
+            limits.cpus,
+            hint("--cpus")
         );
         ensure!(
             limits.memory <= settings.memory,
-            "it lends {} of memory, but the job needs {}",
+            "it lends {} of memory, but the job needs {}: {}",
             settings.memory,
-            limits.memory
+            limits.memory,
+            hint("--memory")
         );
         ensure!(
             limits.timeout <= settings.longest_unit,
-            "it lends itself for {} at most, but the job may need {}",
+            "it lends itself for {} at most, but the job may need {}: {}",
             settings.longest_unit,
-            limits.timeout
+            limits.timeout,
+            hint("--longest")
         );
         // For what a unit brings, and then for what it writes.
         let room = needs.files.max(limits.results);
         ensure!(
             room <= settings.cache,
-            "it has room for {} of files, but the job needs {room}: its owner can change this \
-             with \"mulo share --cache\"",
-            settings.cache
+            "it has room for {} of files, but the job needs {room}: {}",
+            settings.cache,
+            hint("--cache")
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
         if requester != self.us && settings.availability() == Availability::NotNow {
@@ -562,8 +566,9 @@ mod tests {
     fn a_unit_that_needs_too_much_is_refused_with_the_reason() {
         let queue = queue();
         let answer = |limits| queue.device_for(someone(1), &unit_with(limits));
-        let error = answer(limits(8)).unwrap_err();
-        assert_eq!(error.to_string(), "it lends 4 CPUs, but the job needs 8");
+        let error = answer(limits(8)).unwrap_err().to_string();
+        assert!(error.starts_with("it lends 4 CPUs, but the job needs 8: "), "{error}");
+        assert!(error.ends_with("with \"mulo share --cpus\""), "{error}");
         assert!(answer(Limits { gpu: GpuUse::Required, ..limits(1) }).is_err());
         assert!(answer(Limits { results: Size::gigabytes(2), ..limits(1) }).is_err());
         let large = Needs { files: Size::gigabytes(2), ..unit_with(limits(1)) };

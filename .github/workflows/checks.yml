@@ -15,9 +15,22 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Incremental builds only help on a machine that builds again and again.
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
       - run: cargo fmt --check
+      - id: rust
+        run: echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+      # Building the libraries takes most of the time. What comes out of it is
+      # kept for the next time, until they change or Rust does.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked

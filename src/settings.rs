@@ -262,8 +262,9 @@ mod tests {
             let path = project.join(format!("examples/{example}.toml"));
             Manifest::read(&path).unwrap().limits
         };
-        let examples = ["unet/draw", "unet/train", "unet/infer", "unet/sweep", "yolo/train"];
-        for needed in examples.map(limits).into_iter().chain([Limits::default()]) {
+        let unet = ["unet/draw", "unet/train", "unet/infer", "unet/sweep"].map(limits);
+        let others = [limits("yolo/train"), limits("new/job"), Limits::default()];
+        for needed in unet.into_iter().chain(others) {
             assert!(needed.cpus <= lent.cpus && needed.memory <= lent.memory, "{needed:?}");
         }
     }

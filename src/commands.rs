@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::iter;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,11 +13,13 @@ use tokio::sync::mpsc;
 
 use crate::availability::on_the_clock;
 use crate::desktop;
+use crate::job::Manifest;
 use crate::jobs;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
 use crate::metrics::{self, Table};
 use crate::net::{self, NodeId, fingerprint};
+use crate::new_job;
 use crate::node::Node;
 use crate::progress::End;
 use crate::settings::{Changes, Settings};
@@ -27,6 +29,15 @@ use crate::status::{self, PeerState, Wish};
 pub enum Request {
     /// Say where the page is, for someone who is about to open it.
     OpenPage,
+    /// Make a folder with a job for our owner to change, and say where its
+    /// manifest is.
+    NewJob {
+        folder: PathBuf,
+    },
+    /// Show the folder with the files of a job on the screen.
+    OpenFiles {
+        manifest: PathBuf,
+    },
     /// Start a job, which goes on even if whoever asked for it leaves.
     Submit {
         manifest: PathBuf,
@@ -85,6 +96,8 @@ pub async fn carry_out(
 ) -> Result<()> {
     let answer = match request {
         Request::OpenPage => vec![node.page_address()],
+        Request::NewJob { folder } => vec![new_job::make(&folder)?.display().to_string()],
+        Request::OpenFiles { manifest } => open_files(&manifest).await?,
         Request::Submit { manifest, results, on, follow } => {
             let only_on = find_workers(node, &on)?;
             let job = jobs::start(node, &manifest, results.as_deref(), only_on)?;
@@ -221,6 +234,13 @@ async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {
         format!("Job {number}, {name}, is cancelled.{results}"),
         format!("If you change your mind, run \"mulo resume {number}\"."),
     ])
+}
+
+async fn open_files(manifest: &Path) -> Result<Vec<String>> {
+    ensure!(Manifest::seems_to_be(manifest), "{} is not a job", manifest.display());
+    let folder = manifest.parent().context("a file is always in a folder")?.display().to_string();
+    desktop::open(&folder).await?;
+    Ok(vec![format!("the files are in {folder}")])
 }
 
 async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {

@@ -19,10 +19,11 @@ export async function ask(path, wanted = {}) {
   return answer.json();
 }
 
-/** Gives one of the commands in src/commands.rs. */
+/** Gives one of the commands in src/commands.rs. Returns the lines of its answer. */
 export async function command(request) {
-  await answerTo("/command", { method: "POST", body: JSON.stringify(request) });
+  const answer = await answerTo("/command", { method: "POST", body: JSON.stringify(request) });
   dispatchEvent(new Event("refresh"));
+  return answer.json();
 }
 
 /** Throws an error that our owner can read, if the answer is not a good one. */

@@ -4,6 +4,7 @@
 // What a job is.
 pub mod job;
 pub mod libraries;
+pub mod new_job;
 pub mod quantity;
 pub mod results;
 pub mod store;

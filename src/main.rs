@@ -13,7 +13,7 @@ use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{awake, control, desktop, install, jobs, notifications, power, prepare};
+use mulo::{awake, control, desktop, install, jobs, new_job, notifications, power, prepare};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -44,6 +44,12 @@ enum Command {
     },
     /// Use the node from a page in the browser
     Open,
+    /// Make a folder with a small training that works as it is, to put your own
+    /// network and data in it
+    New {
+        /// The folder to make, such as my-training. The job is called like it
+        folder: PathBuf,
+    },
     /// Run a job and save its results
     Submit {
         /// The file that describes the job, such as examples/unet/train.toml
@@ -146,6 +152,7 @@ async fn main() -> Result<()> {
         Command::Open => return open_page(&home).await,
         Command::Install { port } => return install(&home, port).await,
         Command::Uninstall => return uninstall(&home),
+        Command::New { folder } => return make_job(&folder),
         Command::Backup { file } => return save(&home, file),
         Command::Restore { file } => return restore(&home, &file).await,
         // The node runs in a folder of its own, so it needs whole paths.
@@ -267,6 +274,18 @@ fn uninstall(home: &Path) -> Result<()> {
     println!("The node has stopped, and Mulo is no longer in the menu of programs.");
     println!("Its identity, settings, credits and jobs are still in {},", home.display());
     println!("and the program is still {}.", program.display());
+    Ok(())
+}
+
+fn make_job(folder: &Path) -> Result<()> {
+    new_job::make(&std::path::absolute(folder)?)?;
+    let (manifest, script) = (folder.join("job.toml"), folder.join("code/train.py"));
+    let (manifest, script) = (manifest.display(), script.display());
+    println!("{} has a small training that works as it is. To try it, run:\n", folder.display());
+    println!("    mulo submit {manifest}\n");
+    println!("To make it yours, change these files:\n");
+    println!("    {script}   the network, the data and how to train");
+    println!("    {manifest}        what to run, how many rounds, and what it needs");
     Ok(())
 }
 

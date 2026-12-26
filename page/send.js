@@ -1,9 +1,10 @@
 // The section where our owner chooses a job and sends it.
 
 import { pickManifest } from "./chooser.js";
-import { count, find, make, picture, show } from "./draw.js";
+import { button, count, find, make, picture, show } from "./draw.js";
 import { recall, remember } from "./memory.js";
 import { ask, command } from "./node.js";
+import { askForText } from "./question.js";
 import { leaveOutStrangers, machineButtons } from "./where.js";
 
 const MOST_FAMILIAR = 5;
@@ -19,6 +20,20 @@ let familiar = recall("manifests", []);
 find("open").onclick = async () => {
   const path = await pickManifest();
   if (path) await choose(path);
+};
+
+find("new").onclick = async () => {
+  // Without a place, the node shows the home of our owner.
+  const { path } = await ask("/folder");
+  const folder = await askForText(`${path}/my-training`, {
+    title: "Where should the new job be?",
+    text: "This makes a folder with a small training that works as it is. Then you put your own "
+      + "network and data in it.",
+    yes: "Make it",
+  });
+  if (folder === undefined) return;
+  const [manifest] = await command({ NewJob: { folder: folder.trim() } });
+  await choose(manifest);
 };
 
 form.onsubmit = async (event) => {
@@ -42,12 +57,15 @@ export function showSending(status) {
     ["Brings", chosen.libraries.join(", ")],
     ["Goes to", machineButtons(status, machines, pickMachines)],
     [`Not to ${status.name}`, chosen.problem_here && `Because ${chosen.problem_here}`],
+    ["Its files", button(chosen.folder, openFiles, "text")],
   ];
   const rowsToShow = rows.filter(([, content]) => content);
   find("chosen-name").textContent = chosen.name;
   show(find("chosen-plan"), ...rowsToShow.flatMap(([title, content]) =>
     [make("dt", {}, title), make("dd", {}, content)]));
 }
+
+const openFiles = () => command({ OpenFiles: { manifest: chosen.path } });
 
 function pickMachines(picked) {
   machines = picked;

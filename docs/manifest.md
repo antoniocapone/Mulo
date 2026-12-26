@@ -1,10 +1,17 @@
 # How to write a job
 
 A job is a folder of scripts and a manifest: the file that tells Mulo what to
-run, how to split it, and what it needs. The four in
-[examples/unet](../examples/unet) are a good start, and
-[examples/yolo](../examples/yolo) shows how to use a library that the image does
-not have. This page lists everything that a manifest can say.
+run, how to split it, and what it needs. The easiest way to begin is this:
+
+    mulo new my-training
+
+It makes a folder with a small training that works as it is, where you then put
+your own network and data. In the page, the button New does the same. To see
+more, the four jobs in [examples/unet](../examples/unet) also try several
+settings and use what was trained, and [examples/yolo](../examples/yolo) uses a
+library that the image does not have.
+
+This page lists everything that a manifest can say.
 
 Paths are relative to the folder of the manifest.
 

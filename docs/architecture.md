@@ -39,12 +39,13 @@ going even if you close the terminal, or if the node stops and
 [starts again](#going-on-after-a-stop). The job writes how it is going in a
 report, [progress.rs](../src/progress.rs), and the terminal reads it there.
 
-**2. The manifest becomes files.** [job.rs](../src/job.rs) reads the manifest
-and lists the job's scripts and inputs. They are copied to the store,
-[store.rs](../src/store.rs), which names each file after its content. From here
-on a file is known by its hash, and nobody ever needs the same one twice. If the
-scripts need libraries that are not in the image, the node gets them now, as
-explained [below](#libraries).
+**2. The manifest becomes files.** Whoever has none begins with a copy of
+[examples/new](../examples/new), which [new_job.rs](../src/new_job.rs) makes.
+[job.rs](../src/job.rs) reads the manifest and lists the job's scripts and
+inputs. They are copied to the store, [store.rs](../src/store.rs), which names
+each file after its content. From here on a file is known by its hash, and
+nobody ever needs the same one twice. If the scripts need libraries that are not
+in the image, the node gets them now, as explained [below](#libraries).
 
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) goes through the job one round after the other.

@@ -127,6 +127,21 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
 }
 
 #[tokio::test]
+async fn a_new_job_is_made_from_the_page() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    let place = tempfile::tempdir().unwrap();
+    let folder = place.path().join("cats");
+    let answer = page.command(json!({"NewJob": {"folder": folder}})).await.unwrap();
+    let manifest = folder.join("job.toml");
+    assert_eq!(serde_json::from_str::<Value>(&answer).unwrap(), json!([manifest]));
+
+    let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
+    assert_eq!((&plan["name"], &plan["folder"]), (&json!("cats"), &json!(folder)));
+    assert_eq!(plan["problem_here"], json!(null));
+}
+
+#[tokio::test]
 async fn our_owner_sees_how_well_a_training_is_going() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
@@ -269,6 +284,8 @@ async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
         (json!({"Cancel": {"job": 7}}), "there is no job 7"),
         (json!({"Trust": {"node": "17f2"}}), "\"17f2\" is too short"),
         (json!({"Submit": {"manifest": "job.toml", "follow": false}}), "the whole path"),
+        (json!({"NewJob": {"folder": "cats"}}), "the whole path"),
+        (json!({"OpenFiles": {"manifest": "/etc/passwd"}}), "/etc/passwd is not a job"),
         (
             json!({"Submit": {"manifest": manifest, "on": ["tablet"], "follow": false}}),
             "you trust no machine called \"tablet\": you can choose laptop",

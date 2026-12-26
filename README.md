@@ -80,6 +80,18 @@ A job that failed or was cancelled keeps what was ready. Once you have corrected
 what was wrong, `mulo resume` goes on from there. It can also make a training
 longer: write a larger number of `rounds` in its manifest first.
 
+## Train your own network
+
+This makes a folder with a small training that works as it is, and says which
+files to change:
+
+    mulo new my-training
+
+The first part of `code/train.py` is yours: the network, the data and how to
+train. The second part is what Mulo needs, and suits most networks as it is.
+[How to write a job](docs/manifest.md) explains the rest, such as how to try
+several settings at once and how to divide the data among machines.
+
 ## Use it from a page
 
 All of this can also be done without a terminal. Choose Mulo in the menu of
@@ -87,10 +99,10 @@ programs, or run:
 
     mulo open
 
-The node opens a page in your browser. There you choose how much to lend, send
-jobs and follow them, and answer the machines that would like to share with
-yours. While a network trains, it draws how its metrics change from round to
-round. It only works on this computer, and only for you.
+The node opens a page in your browser. There you choose how much to lend, make
+jobs, send them and follow them, and answer the machines that would like to
+share with yours. While a network trains, the page draws how its metrics change
+from round to round. It only works on this computer, and only for you.
 
 ![Choosing how much of the laptop to lend](docs/page-lend.png)
 
@@ -151,9 +163,9 @@ it from you, changed or not, must be able to get its source code too, under the
 same license. Mulo comes without any warranty.
 
 Your scripts, your data and the networks that you train stay yours. The
-[examples](examples) are there to be copied, so they come
-[without conditions](examples/LICENSE). The one for YOLO uses a library with a
-[license of its own](examples/yolo/README.md#go-on-with-it).
+[examples](examples), and what `mulo new` makes, are there to be changed, so
+they come [without conditions](examples/LICENSE). The one for YOLO uses a
+library with a [license of its own](examples/yolo/README.md#go-on-with-it).
 
 Copyright 2026 Antonio Capone. The source code is at
 <https://github.com/antoniocapone/Mulo>.

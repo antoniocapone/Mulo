@@ -33,6 +33,8 @@ pub struct Folder {
 #[derive(Serialize)]
 pub struct Plan {
     name: String,
+    /// Where its manifest is, and usually its scripts too.
+    folder: PathBuf,
     work: Work,
     limits: Limits,
     /// Those that it brings along.
@@ -82,6 +84,7 @@ fn plan(node: &Node, path: &Path) -> Result<Plan> {
     let manifest = Manifest::read(path)?;
     let device = node.queue.device_for(node.id, &manifest.needs(&[])?);
     Ok(Plan {
+        folder: path.parent().unwrap_or(path).to_owned(),
         results: jobs::new_results(path, &manifest.job.name),
         name: manifest.job.name,
         work: manifest.work,

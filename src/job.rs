@@ -286,7 +286,7 @@ impl UnitFile {
     }
 }
 
-fn is_plain_name(name: &str) -> bool {
+pub fn is_plain_name(name: &str) -> bool {
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
     !name.is_empty() && name.chars().all(is_plain)
 }
@@ -353,9 +353,8 @@ mod tests {
     #[test]
     fn the_manifests_in_the_documentation_are_right() {
         let project = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let examples =
-            ["unet/draw", "unet/train", "unet/sweep", "unet/infer", "yolo/train", "yolo/find"];
-        for example in examples {
+        let unet = ["unet/draw", "unet/train", "unet/sweep", "unet/infer"];
+        for example in unet.into_iter().chain(["yolo/train", "yolo/find", "new/job"]) {
             Manifest::read(&project.join(format!("examples/{example}.toml"))).unwrap();
         }
         let page = fs::read_to_string(project.join("docs/manifest.md")).unwrap();

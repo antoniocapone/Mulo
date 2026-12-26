@@ -1,0 +1,31 @@
+# A job that trains a small network, and works as it is. To make it yours, put
+# your network and your data in code/train.py. Then change here what you need:
+# "How to write a job", in the documentation of Mulo, explains all of it.
+
+[job]
+name = "spirals"
+image = "torch"
+code = "code"
+run = ["python", "/job/train.py", "--steps", "200"]
+seed = 1
+# What your scripts import from PyPI, if the image does not have it:
+# libraries = ["timm", "einops"]
+
+# The files that your scripts read. This folder would appear as /in/data:
+# [inputs]
+# data = "data"
+
+# Every round goes on from what the one before has saved in this file. So after
+# each of them you see how good the network is, and a stop costs one at most.
+[work]
+kind = "rounds"
+rounds = 10
+units = 1
+state = "checkpoint.safetensors"
+
+# What a unit may use.
+[limits]
+gpu = "preferred"
+cpus = 2
+memory = "2GB"
+timeout = "15m"

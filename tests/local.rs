@@ -12,11 +12,13 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use mulo::commands;
 use mulo::job::{Manifest, UnitFile, WorkUnit};
 use mulo::jobs;
 use mulo::machine::Device;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, NetworkOptions};
+use mulo::new_job;
 use mulo::node::Node;
 use mulo::progress::End;
 use mulo::quantity::TimeSpan;
@@ -295,6 +297,22 @@ async fn a_unet_is_trained_and_then_used() {
         let overlap = overlap(&results.join(format!("unit-{unit}/metrics.json")));
         assert!(overlap > 0.8, "unit {unit} only reached {overlap}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_new_job_works_as_it_is() {
+    let test = TestNode::start().await;
+    let manifest = new_job::make(&test.folder.path().join("my-training")).unwrap();
+    // Its ten rounds are all the same, and the second shows that they go on.
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, text.replace("rounds = 10", "rounds = 2")).unwrap();
+
+    let results = test.run(&manifest).await.unwrap();
+    assert!(results.ends_with("my-training/results/my-training"));
+    assert!(results.join("state/checkpoint.safetensors").exists());
+    let table = commands::metrics_of(&test.node, 1).await.unwrap();
+    assert_eq!((table.names, table.rows.len()), (vec!["loss".into(), "accuracy".into()], 2));
 }
 
 /// The first round is the hardest to check, because nobody knows yet how good

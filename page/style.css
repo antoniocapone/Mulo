@@ -111,13 +111,14 @@ nav svg { flex: none; width: 24px; height: 24px; }
 /* Send */
 .tiles, #familiar { display: flex; flex-wrap: wrap; gap: 10px; }
 .tiles button { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 6px; width: 112px; height: 84px; padding: 0 6px; border-radius: 16px; background: var(--card); color: var(--ink); white-space: normal; overflow-wrap: anywhere; line-height: 1.2; }
-.tiles #open { background: none; border: 2px dashed var(--line); }
+.tiles :is(#open, #new) { background: none; border: 2px dashed var(--line); }
 .tiles button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .tiles svg { flex: none; width: 26px; height: 26px; }
 #chosen { margin-top: 12px; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 18px; margin: 12px 0 16px; }
 dt { color: var(--soft); }
 dd { margin: 0; overflow-wrap: anywhere; }
+dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .options { display: flex; flex-wrap: wrap; gap: 8px; }
 .options button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--ink); font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
 .options button[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }

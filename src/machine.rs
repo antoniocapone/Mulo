@@ -1,4 +1,4 @@
-//! What this computer has: processors, memory and possibly a GPU.
+//! What this computer has: processors, memory and possibly a GPU or a battery.
 
 use std::fs;
 use std::path::Path;
@@ -7,6 +7,7 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::power;
 use crate::quantity::Size;
 use crate::windows;
 
@@ -25,6 +26,8 @@ pub struct Machine {
     pub memory: Size,
     /// The GPU and the version of its driver, or why there is none to lend.
     pub gpu: Result<String>,
+    /// Whether it can run without being plugged in.
+    pub has_battery: bool,
 }
 
 /// Before this version, a container could take over the machine through the
@@ -48,6 +51,7 @@ impl Machine {
             cpus: std::thread::available_parallelism().map_or(1, |count| count.get() as u32),
             memory: total_memory().unwrap_or(Size::gigabytes(4)),
             gpu: find_gpu(),
+            has_battery: power::has_battery(),
         }
     }
 }

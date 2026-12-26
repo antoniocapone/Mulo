@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
+use chrono::{DateTime, Local, TimeDelta};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 use tracing::warn;
@@ -26,6 +27,9 @@ use crate::runner::MachineInfo;
 use crate::settings::Settings;
 
 const MOST_WISHES: usize = 50;
+/// Whoever takes a laptop to another room plugs it in again within this time, and
+/// the work of others goes on.
+pub const TIME_TO_PLUG_IN_AGAIN: TimeDelta = TimeDelta::minutes(2);
 /// Our owner may look at them only once a day.
 const TIME_TO_FORGET_WISHES: Duration = Duration::from_secs(24 * 3600);
 
@@ -33,6 +37,8 @@ pub struct Queue {
     us: NodeId,
     ledger: Arc<Ledger>,
     settings: Mutex<Settings>,
+    /// When the machine began to run on its battery, if it does now.
+    unplugged_at: Mutex<Option<DateTime<Local>>>,
     /// The libraries that others wanted to bring when they were not allowed.
     wishes: Asking<(NodeId, LibraryName)>,
     state: Mutex<State>,
@@ -85,9 +91,10 @@ pub struct UnitOfOthers {
 
 impl Queue {
     pub fn new(us: NodeId, ledger: Arc<Ledger>, settings: Settings) -> Arc<Queue> {
-        let (settings, state) = (Mutex::new(settings), Mutex::default());
+        let (settings, unplugged_at) = (Mutex::new(settings), Mutex::default());
         let wishes = Asking::new(MOST_WISHES, TIME_TO_FORGET_WISHES);
-        Arc::new(Queue { us, ledger, settings, wishes, state, changed: Notify::new() })
+        let (state, changed) = (Mutex::default(), Notify::new());
+        Arc::new(Queue { us, ledger, settings, unplugged_at, wishes, state, changed })
     }
 
     /// Says which device would run a unit with these needs, or why this machine
@@ -137,8 +144,11 @@ impl Queue {
             hint("--cache")
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
-        if requester != self.us && settings.availability() == Availability::NotNow {
+        if requester != self.us && self.availability_with(&settings) == Availability::NotNow {
             match (settings.hours, settings.stop_at) {
+                _ if self.end_on_battery(&settings).is_some_and(|end| end <= Local::now()) => {
+                    bail!("it runs on its battery at the moment")
+                }
                 (Hours::Between { from, to }, None) => {
                     bail!("it only lends itself from {from} to {to}")
                 }
@@ -209,7 +219,25 @@ impl Queue {
 
     /// Whether others may use this machine, and until when.
     pub fn availability(&self) -> Availability {
-        self.settings().availability()
+        self.availability_with(&self.settings())
+    }
+
+    fn availability_with(&self, settings: &Settings) -> Availability {
+        let ends = settings.stop_at.into_iter().chain(self.end_on_battery(settings));
+        Availability::at(Local::now(), settings.hours, ends)
+    }
+
+    /// When a machine that was unplugged goes back to its owner, or already did.
+    /// Missing if it is plugged in, or lent on its battery too.
+    pub fn end_on_battery(&self, settings: &Settings) -> Option<DateTime<Local>> {
+        let unplugged_at = self.unplugged_at.lock().unwrap().filter(|_| !settings.on_battery)?;
+        Some(unplugged_at + TIME_TO_PLUG_IN_AGAIN)
+    }
+
+    /// Hears from `power.rs` that the machine was unplugged, or plugged in again.
+    pub fn set_unplugged_at(&self, time: Option<DateTime<Local>>) {
+        *self.unplugged_at.lock().unwrap() = time;
+        self.changed.notify_waiters();
     }
 
     /// Takes the machine back from the others, because the node is closing.
@@ -425,6 +453,7 @@ mod tests {
             gpu: false,
             hours: Hours::Always,
             stop_at: None,
+            on_battery: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),

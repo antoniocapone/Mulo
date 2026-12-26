@@ -46,6 +46,13 @@ pub struct Lending {
     pub stops_at: Option<String>,
     /// Our owner has taken it back, and has not lent it again.
     pub is_taken_back: bool,
+    pub has_battery: bool,
+    /// Whether others may use it even while it runs on its battery.
+    pub lends_on_battery: bool,
+    /// It was unplugged a moment ago, and others have to stop at this time.
+    pub stops_on_battery_at: Option<String>,
+    /// It was unplugged, and nobody else may use it until it is plugged in.
+    pub is_unplugged: bool,
     pub cpus: u32,
     pub all_cpus: u32,
     pub gigabytes: f64,
@@ -188,11 +195,16 @@ fn lending(node: &Node) -> Lending {
     let (lent, machine) = (node.queue.lent(), &node.machine);
     let gigabytes = |size: Size| size.0 as f64 / Size::gigabytes(1).0 as f64;
     let is_over = |time: &DateTime<Local>| *time <= Local::now();
+    let end_on_battery = node.queue.end_on_battery(&lent);
     Lending {
         hours: lent.hours,
-        is_open: lent.availability() != Availability::NotNow,
+        is_open: node.queue.availability() != Availability::NotNow,
         stops_at: lent.stop_at.filter(|time| !is_over(time)).map(on_the_clock),
         is_taken_back: lent.stop_at.as_ref().is_some_and(is_over),
+        has_battery: machine.has_battery,
+        lends_on_battery: lent.on_battery,
+        stops_on_battery_at: end_on_battery.filter(|time| !is_over(time)).map(on_the_clock),
+        is_unplugged: end_on_battery.as_ref().is_some_and(is_over),
         cpus: lent.cpus,
         all_cpus: machine.cpus,
         gigabytes: gigabytes(lent.memory),

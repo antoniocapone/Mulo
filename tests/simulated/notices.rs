@@ -34,7 +34,7 @@ async fn laptop_and(pc: Machine) -> (SimulatedNode, SimulatedNode) {
 }
 
 /// Waits until the terminal says this about the only other machine.
-async fn wait_to_see(machine: &SimulatedNode, state: &str) {
+pub async fn wait_to_see(machine: &SimulatedNode, state: &str) {
     let is_shown = || async move {
         let shown = machine.command(Request::ShowPeers).await.unwrap();
         shown.lines().nth(1).unwrap().contains(state)

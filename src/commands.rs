@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::Local;
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -322,6 +322,10 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
             }
         ),
     ];
+    if machine.has_battery {
+        let end = node.queue.end_on_battery(&lent);
+        lines.insert(5, format!("  battery    {}", describe_battery(&lent, end)));
+    }
     if lent.stop_at.is_some() {
         let lend_again = format!("mulo share --hours {}", lent.hours);
         lines.push(format!("\nIf you change your mind, run \"{lend_again}\"."));
@@ -343,6 +347,19 @@ fn describe_hours(lent: &Settings) -> String {
             format!("{}, but you have taken the machine back", lent.hours)
         }
         Some(time) => format!("{}, but only until {}", lent.hours, on_the_clock(time)),
+    }
+}
+
+fn describe_battery(lent: &Settings, end_on_battery: Option<DateTime<Local>>) -> String {
+    match end_on_battery {
+        _ if lent.on_battery => "others may use this machine even while it runs on it".into(),
+        None => "others may use this machine only while it is plugged in".into(),
+        Some(time) if time <= Local::now() => {
+            "in use, so others cannot use this machine until you plug it in".into()
+        }
+        Some(time) => {
+            format!("in use, so others have to stop at {}", on_the_clock(time))
+        }
     }
 }
 

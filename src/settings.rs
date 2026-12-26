@@ -36,6 +36,9 @@ pub struct Settings {
     /// hours again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_at: Option<DateTime<Local>>,
+    /// Whether others may use this machine even while it runs on its battery.
+    #[serde(default)]
+    pub on_battery: bool,
     /// The longest that one work unit may take.
     pub longest_unit: TimeSpan,
     /// How much disk space the files of jobs may take.
@@ -80,6 +83,12 @@ pub struct Changes {
     /// then stops
     #[arg(long, value_name = "TIME")]
     pub stop_in: Option<TimeSpan>,
+    /// Lend a laptop even while it runs on its battery
+    #[arg(long, conflicts_with = "only_plugged_in")]
+    pub on_battery: bool,
+    /// Lend a laptop only while it is plugged in
+    #[arg(long)]
+    pub only_plugged_in: bool,
     /// The longest that one work unit may take, such as 1h
     #[arg(long, value_name = "TIME")]
     pub longest: Option<TimeSpan>,
@@ -125,6 +134,7 @@ impl Settings {
             gpu: machine.gpu.is_ok(),
             hours: Hours::Always,
             stop_at: None,
+            on_battery: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
@@ -166,6 +176,9 @@ impl Settings {
         if let Some(time) = changes.stop_in {
             self.stop_in(time)?;
         }
+        let is_about_battery = changes.on_battery || changes.only_plugged_in;
+        ensure!(machine.has_battery || !is_about_battery, "this machine has no battery");
+        self.on_battery = (self.on_battery || changes.on_battery) && !changes.only_plugged_in;
         self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
         self.cache = changes.cache.unwrap_or(self.cache);
         self.libraries.retain(|name| !changes.forbid.contains(name));
@@ -184,8 +197,8 @@ impl Settings {
         Ok(())
     }
 
-    /// Whether others may use this machine, and until when.
-    pub fn availability(&self) -> Availability {
+    /// Whether others may use this machine while it is plugged in, and until when.
+    fn availability(&self) -> Availability {
         Availability::at(Local::now(), self.hours, self.stop_at)
     }
 
@@ -217,6 +230,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut settings = Settings::load(folder.path()).unwrap();
         settings.cpus = 3;
+        settings.on_battery = true;
         settings.libraries = ["timm".parse().unwrap()].into();
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
@@ -228,6 +242,7 @@ mod tests {
             cpus: 8,
             memory: Size::gigabytes(16),
             gpu: Err(anyhow!("no NVIDIA GPU found")),
+            has_battery: true,
         }
     }
 
@@ -317,6 +332,26 @@ mod tests {
         for changes in nothing {
             let error = settings.change(&changes, &machine).unwrap_err();
             assert!(error.to_string().contains("--hours never"), "{changes:?}");
+        }
+    }
+
+    #[test]
+    fn a_laptop_is_lent_on_its_battery_only_if_its_owner_says_so() {
+        let machine = machine();
+        let mut settings = Settings::default_for(&machine);
+        assert!(!settings.on_battery);
+        let on_battery = Changes { on_battery: true, ..Default::default() };
+        let only_plugged_in = Changes { only_plugged_in: true, ..Default::default() };
+        let steps = [(&on_battery, true), (&Changes::default(), true), (&only_plugged_in, false)];
+        for (changes, expected) in steps {
+            settings.change(changes, &machine).unwrap();
+            assert_eq!(settings.on_battery, expected, "{changes:?}");
+        }
+
+        let desktop = Machine { has_battery: false, ..machine };
+        for changes in [on_battery, only_plugged_in] {
+            let error = settings.change(&changes, &desktop).unwrap_err();
+            assert_eq!(error.to_string(), "this machine has no battery");
         }
     }
 }

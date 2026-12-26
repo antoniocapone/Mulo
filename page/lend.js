@@ -4,7 +4,7 @@ import { button, count, find, make, show } from "./draw.js";
 import { command } from "./node.js";
 
 const form = find("lending");
-const { hours, from, to, cpus, memory, gpu, longest, cache, libraries } = form.elements;
+const { hours, from, to, cpus, memory, gpu, battery, longest, cache, libraries } = form.elements;
 
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
 const LONGEST_UNITS = ["15m", "30m", "1h", "2h", "4h", "8h", "24h"];
@@ -20,6 +20,7 @@ const changes = {
   cpus: () => ({ cpus: cpus.valueAsNumber }),
   memory: () => ({ memory: `${memory.value}GB` }),
   gpu: () => (gpu.checked ? { gpu: true } : { no_gpu: true }),
+  battery: () => (battery.checked ? { on_battery: true } : { only_plugged_in: true }),
   longest: () => ({ longest: longest.value }),
   cache: () => ({ cache: cache.value }),
   // What was there before goes away, unless it is still written.
@@ -29,7 +30,7 @@ const changes = {
 /** The libraries that our owner saw before writing others. */
 let allowed = [];
 
-/** Whether our owner takes the machine back, as the node said last. */
+/** Whether our owner takes the machine back or has unplugged it, as the node said last. */
 let stop = {};
 
 /** How many changes the node has yet to confirm. */
@@ -72,6 +73,8 @@ function moveControls(lending) {
   memory.value = lending.gigabytes;
   gpu.hidden = !lending.gpu;
   gpu.checked = lending.lends_gpu;
+  battery.closest("label").hidden = !lending.has_battery;
+  battery.checked = lending.lends_on_battery;
   offer(longest, LONGEST_UNITS, lending.longest_unit);
   offer(cache, DISK_SPACES, lending.cache);
   // The names must not change while our owner is writing them.
@@ -110,21 +113,26 @@ function offer(select, values, current, write = (value) => value) {
 function describe() {
   find("cpus-text").textContent = `${cpus.value} of ${cpus.max}`;
   find("memory-text").textContent = `${memory.value} of ${memory.max} GB`;
+  find("battery-text").textContent =
+    battery.checked ? "Lent even while unplugged" : "Lent only while plugged in";
   find("range").hidden = hours.value !== "some";
   find("lending-text").textContent = describeHours();
 
   drawSegments(find("all-cpus"), cpus.max);
-  const isLent = hours.value !== "never" && !stop.is_taken_back;
+  const isLent = hours.value !== "never" && !stop.is_taken_back && !stop.is_unplugged;
   drawSegments(find("lent-cpus"), isLent ? cpus.value : 0);
 }
 
 function describeHours() {
   if (hours.value === "never") return "Only your own jobs run here";
   if (stop.is_taken_back) return "You have taken it back: only your own jobs run here";
+  if (stop.is_unplugged) return "Only your own jobs run here until you plug it in again";
   const [start, end] = [from, to].map((select) => onTheClock(select.value));
   const when = hours.value === "some" ? `from ${start} to ${end}` : "at any time";
   const until = stop.stops_at ? `, but only until ${stop.stops_at}` : "";
-  return `The machines that you trust may use it ${when}${until}`;
+  const onBattery = stop.stops_on_battery_at
+    ? `. Plug it in again, or they have to stop at ${stop.stops_on_battery_at}` : "";
+  return `The machines that you trust may use it ${when}${until}${onBattery}`;
 }
 
 /** Draws the first segments of a ring that has one for each CPU. */

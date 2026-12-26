@@ -251,7 +251,10 @@ asks for it.
 ## Taking a machine back
 
 An owner lends a machine at certain hours or always, and can take it back
-earlier, for example with `mulo share --stop-in 10m`. From these two settings,
+earlier, for example with `mulo share --stop-in 10m`. A laptop also stops being
+lent two minutes after it was unplugged, unless its owner lends it on its battery
+too. [power.rs](../src/power.rs) looks every five seconds at what Linux says of
+the battery, and tells the queue. From all this,
 [availability.rs](../src/availability.rs) works out whether the machine is lent
 now, and until when.
 
@@ -360,7 +363,7 @@ them. Our owner may also choose other machines.
 | A worker fails twice in a row | It gets no more units of this job |
 | A worker gives a wrong result | The same. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |
-| Its owner takes a worker back, or stops its node | The unit goes back to the ones still to do, and nobody is blamed |
+| Its owner takes a worker back, stops its node or unplugs it for longer than two minutes | The unit goes back to the ones still to do, and nobody is blamed |
 | A worker is lent for a shorter time than a unit takes | It is left out, and the reason is shown, until it is lent for longer |
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A unit fails twice, and only on one machine of someone else | That machine gets no more units of this job, and the unit is tried elsewhere |
@@ -399,7 +402,7 @@ this folder while it runs, so there is never a second one.
 | `cargo test --bin mulo` | The commands that the README and these pages tell people to type |
 | `cargo test --test simulated` | Whole jobs on several nodes that are really connected, but only pretend to compute, thanks to [fake.rs](../src/runner/fake.rs). Some of them cheat |
 | `cargo test --test local -- --ignored` | Real containers: the U-Net, the limits, what a unit is not allowed to do, a library from PyPI, and a training whose node is killed |
-| `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again |
+| `scripts/check-discovery.sh` | Two real nodes that lose the network and find each other again, and that are unplugged |
 
 The simulated tests also use the page as a browser would, but they do not look
 at it. After changing something in `page/`, run `mulo open` and look.

@@ -103,7 +103,7 @@ nav svg { flex: none; width: 24px; height: 24px; }
 #taking-back { justify-content: center; align-items: center; margin-top: 12px; }
 .slide { display: grid; grid-template-columns: 1fr auto; margin-bottom: 14px; }
 .slide input { grid-column: 1 / -1; }
-#gpu-text { flex: 1; text-align: right; font-size: 14px; }
+#gpu-text, #battery-text { flex: 1; text-align: right; font-size: 14px; }
 .request { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-top: 22px; background: var(--bright); color: var(--on-bright); }
 .request > :first-child { flex: 1 1 280px; }
 .request p { font-size: 14px; }

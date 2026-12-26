@@ -14,6 +14,7 @@ pub mod availability;
 pub mod debts;
 pub mod machine;
 pub mod merit;
+pub mod power;
 pub mod queue;
 pub mod runner;
 pub mod settings;

@@ -1,8 +1,8 @@
 //! Whether others may use a machine now, and until when.
 //!
 //! Its owner lends it in some hours of the day, and can also take it back at a
-//! given time. Whoever is using it then has to stop, so it helps to know that
-//! time in advance.
+//! given time, or unplug it. Whoever is using it then has to stop, so it helps to
+//! know that time in advance.
 
 use std::time::Duration;
 
@@ -26,18 +26,17 @@ pub enum Availability {
 }
 
 impl Availability {
-    /// How a machine is lent at this time. After `stop_at` it belongs to its
-    /// owner alone, whatever the hours say.
+    /// How a machine is lent at this time. After the first of these `ends` it
+    /// belongs to its owner alone, whatever the hours say.
     pub fn at(
         now: DateTime<Local>,
         hours: Hours,
-        stop_at: Option<DateTime<Local>>,
+        ends: impl IntoIterator<Item = DateTime<Local>>,
     ) -> Availability {
-        let is_taken_back = stop_at.is_some_and(|time| time <= now);
-        if is_taken_back || !hours.include(now.hour()) {
+        let end = ends.into_iter().chain(end_of(hours, now)).min();
+        if end.is_some_and(|time| time <= now) || !hours.include(now.hour()) {
             return Availability::NotNow;
         }
-        let end = end_of(hours, now).into_iter().chain(stop_at).min();
         end.map_or(Availability::Always, Availability::Until)
     }
 

@@ -200,6 +200,14 @@ machine is then yours, even after a restart, until you lend it again:
 The page has buttons for both. The work of others stops in the same way when the
 hours that you have chosen end, and when you stop the node.
 
+A laptop is lent only while it is plugged in. When you unplug it, the work of
+others goes on for two minutes, in case you are only moving to another room, and
+then stops too. To lend it even while it runs on its battery:
+
+    mulo share --on-battery
+
+`mulo share --only-plugged-in` takes this back.
+
 A work unit, such as one round of a training, may take an hour at most. If a job
 needs more, raise this limit on the machines that should run it, your own
 included:

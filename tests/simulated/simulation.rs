@@ -128,6 +128,7 @@ impl Machine {
             gpu: false,
             hours: Hours::Always,
             stop_at: None,
+            on_battery: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
@@ -143,6 +144,7 @@ impl Machine {
             cpus: self.cpus,
             memory: settings.memory,
             gpu: Err(anyhow!("simulated machines have none")),
+            has_battery: self.kind.contains("laptop"),
         };
         let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
         let runner = FakeRunner {

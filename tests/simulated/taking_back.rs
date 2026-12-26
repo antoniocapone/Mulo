@@ -17,7 +17,7 @@ use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_
 use crate::steady::on_a_steady_computer;
 
 /// A unit takes two seconds, and a machine runs two of them at a time.
-const LONG_UNITS: Job = Job {
+pub const LONG_UNITS: Job = Job {
     run: r#"["train", "4000"]"#,
     work: "kind = \"map\"\nunits = 4",
     limits: "cpus = 2",

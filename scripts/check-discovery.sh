@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that two nodes find each other, even when the network comes and goes or
-# their names change.
+# their names change, and that they hear when the other is unplugged.
 #
 #   cargo build && scripts/check-discovery.sh
 #
@@ -58,6 +58,15 @@ fingerprint() { # fingerprint MACHINE
     node "$1" peers | awk '/this node$/ {print $(NF - 2)}'
 }
 
+# Linux describes a battery with some files. Both machines see these instead.
+make_battery() {
+    mkdir --parents "$folder/power/battery"
+    echo Battery > "$folder/power/battery/type"
+    echo Charging > "$folder/power/battery/status"
+    mount --bind "$folder/power" /sys/class/power_supply
+}
+
+make_battery
 make_machine laptop
 make_machine pc
 ip link add eth0 netns "$folder/laptop.network" type veth \
@@ -91,6 +100,16 @@ wait_until pc "^laptop .*trusted, connected"
 echo "The pc gets its old name back, and tells the laptop."
 node pc rename pc > /dev/null
 wait_until laptop "^pc .*trusted, connected"
+
+echo "They are unplugged, and hear until when they can use each other."
+echo Discharging > "$folder/power/battery/status"
+wait_until laptop "^pc .*trusted, connected, lent until"
+wait_until pc "^laptop .*trusted, connected, lent until"
+
+echo "They are plugged in again, and there is no end in sight."
+echo Charging > "$folder/power/battery/status"
+wait_until laptop "^pc .*trusted, connected$"
+wait_until pc "^laptop .*trusted, connected$"
 
 echo "The cable is pulled out. After a while they give up."
 on pc ip link set eth0 down

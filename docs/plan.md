@@ -44,6 +44,9 @@ spreading work that is independent.
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
+| Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |
+| Only a command of the owner builds the image, never a node by itself | It downloads much from the Internet, which should not happen without anyone knowing |
+| The program for everybody is built on Ubuntu 22.04 | It then needs no system newer than 2022. Built on a new one, it prints a warning on an old one every time |
 
 ## One building block: the work unit
 
@@ -298,6 +301,19 @@ the line, so then no speed is shown.
 A job used to say that a unit had started when its files had only begun to
 travel. In the first two rows, that was 17 and 8 seconds too early.
 
+**Mulo takes Docker, a file of 11 MB and one command.** It used to take Rust, a
+C compiler and a copy of the repository as well, and 2 and a half minutes to
+compile. Now the node runs 5 seconds after `./mulo install`, plus the time to
+download the 300 MB of the image.
+
+We followed the README in clean containers of Ubuntu 22.04, Ubuntu 24.04 and
+Debian 13, which have neither Rust nor Python. All three trained the same
+network, bit by bit. Containers have no systemd, so there we used `mulo start`,
+and tried `mulo install` on the laptop, for a person who did not exist before.
+
+On Ubuntu 22.04, a program built on this laptop printed a warning at every
+command. Built on Ubuntu 22.04, it printed none on any of the three.
+
 **Inside Windows, a browser seems to be nobody.** We gave a real node the kernel
 name and the network rules of WSL2, and opened its page from the other side:
 
@@ -323,15 +339,16 @@ what to look at first.
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
 these are the first things to look at:
 
-1. `mulo start` says that the image is ready on `cuda`. If not, it says why.
-2. A training sent from another machine says `started (cuda)`, and the network
+1. `mulo prepare` names the GPU, and builds the image made for it.
+2. `mulo start` says that the image is ready on `cuda`. If not, it says why.
+3. A training sent from another machine says `started (cuda)`, and the network
    it returns passes the check in `check.py`.
-3. An inference that both a GPU and a processor work on accuses neither. If it
+4. An inference that both a GPU and a processor work on accuses neither. If it
    does, they differ by more than the `tolerance` in `infer.toml`, which is too
    strict.
-4. `scripts/compare-machines.sh` shows how far training drifts apart between the
+5. `scripts/compare-machines.sh` shows how far training drifts apart between the
    two. We expect about as much as between two different processors.
-5. `examples/yolo` trains too. There, ultralytics keeps the weights in another
+6. `examples/yolo` trains too. There, ultralytics keeps the weights in another
    order in memory, which we could only imitate, and reads the pictures with
    several processes.
 
@@ -346,7 +363,7 @@ these are the first things to look at:
 - **Comparing the receipts of a friend with those that others have read.** A
   node that keeps two lists, and shows each to different friends, is not found
   out.
-- **macOS.**
+- **macOS, and processors other than those of Intel and AMD.**
 - **Using the page from another device.**
 - **Images brought by jobs, and networks split across machines.**
 - **Sending each machine only the part of the data that it needs.**

@@ -1,0 +1,23 @@
+# Looks at every change: its form, common mistakes, and all the fast tests.
+#
+# The tests with real containers are not here, because they need the image that
+# jobs run in. Before publishing a version, run them on your machine.
+name: Checks
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked

@@ -80,13 +80,7 @@ impl DockerRunner {
         settings: &Settings,
         machine: &Machine,
     ) -> Result<DockerRunner> {
-        let docker = Docker::connect_with_defaults()
-            .context("cannot find Docker: is it installed?")?
-            .with_request_modifier(ask_only_about_volumes);
-        docker
-            .ping()
-            .await
-            .context("cannot reach Docker: is it running, and may this user use it?")?;
+        let docker = connect().await?.with_request_modifier(ask_only_about_volumes);
 
         let folder = node_folder.join("units");
         let _ = fs::remove_dir_all(&folder);
@@ -107,8 +101,7 @@ impl DockerRunner {
         }
         ensure!(
             !runner.images.is_empty(),
-            "none of the images in settings.toml is on this machine: \
-             the README explains how to build \"torch\""
+            "this machine has no image to run jobs in: build it with \"mulo prepare\""
         );
         Ok(runner)
     }
@@ -413,10 +406,10 @@ impl Container {
         let options = DataUsageOptions { verbose: true, ..Default::default() };
         let usage = self.docker.df(Some(options)).await?.volume_usage;
         // Units that write without a limit must not run, so not knowing is an
-        // error. Docker answers this question since version 29.
+        // error.
         let volumes = usage
             .and_then(|usage| usage.items)
-            .context("Docker cannot tell how much a unit has written: update it to version 29")?;
+            .context("Docker does not tell how much a unit has written")?;
         let volume = volumes.iter().find(|item| item["Name"] == volume);
         volume.and_then(|item| item["UsageData"]["Size"].as_u64()).context("/out has disappeared")
     }
@@ -457,6 +450,27 @@ async fn remove_container(docker: &Docker, name: &str) {
         }
         Err(error) => warn!("could not remove the container {name}: {error}"),
     }
+}
+
+/// Finds the Docker of this machine, if it is one that we can use.
+pub async fn connect() -> Result<Docker> {
+    let docker = Docker::connect_with_defaults().context(
+        "cannot find Docker: https://docs.docker.com/engine/install explains how to install it",
+    )?;
+    let answer = docker.version().await.context(
+        "cannot reach Docker. Is it running? May your user use it? \
+         https://docs.docker.com/engine/install/linux-postinstall explains how to allow it",
+    )?;
+    let version = answer.version.unwrap_or_default();
+    ensure!(!is_too_old(&version), "Docker {version} is too old: update it to version 29 or newer");
+    Ok(docker)
+}
+
+/// Before version 29, Docker does not tell how much a unit has written, and a
+/// unit without that limit must not run.
+fn is_too_old(version: &str) -> bool {
+    let first = version.split('.').next().and_then(|number| number.parse::<u32>().ok());
+    first.is_some_and(|number| number < 29)
 }
 
 /// Docker would measure all images too, which takes seconds. The library
@@ -506,5 +520,16 @@ mod tests {
         let config = locked_down(&limits, Device::Cpu, Path::new("/inputs"));
         assert!(config.nano_cpus > Some(0));
         assert!(config.memory > Some(0) && config.memory_swap == config.memory);
+    }
+
+    #[test]
+    fn a_docker_that_is_too_old_is_refused() {
+        for version in ["20.10.24", "28.5.2"] {
+            assert!(is_too_old(version), "{version}");
+        }
+        // Whoever builds Docker for a system can call it as they like.
+        for version in ["29.0.0", "30.1.0-rc.1", "master"] {
+            assert!(!is_too_old(version), "{version}");
+        }
     }
 }

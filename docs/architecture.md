@@ -199,6 +199,18 @@ This lets owners decide what their machine is used for, but it is not what keeps
 it safe: a job could copy a library among its scripts, and nobody would notice.
 What keeps the machine safe is the closed container.
 
+## The image
+
+Units run in an image with Python and PyTorch. Its recipe,
+[images/torch/Dockerfile](../images/torch/Dockerfile), is also inside the
+program, so whoever has the program needs nothing else.
+[prepare.rs](../src/prepare.rs) gives it to Docker, and says which PyTorch suits
+this machine: the one for processors, or one for its GPU and its driver.
+
+This downloads much and takes minutes, so it only happens when the owner runs
+`mulo prepare`, or `mulo install` where there is no image yet. A node never does
+it by itself: if it finds no image, it stops and says what to run.
+
 ## Finding the other machines
 
 [discovery.rs](../src/net/discovery.rs) announces this node on the local
@@ -287,8 +299,10 @@ finds out whether it does, and opens things in the programs of Windows.
 
 **To be there without a terminal**, `mulo install` adds Mulo to the menu of
 programs and makes its node a service of systemd. This is in
-[install.rs](../src/install.rs). [desktop.rs](../src/desktop.rs) opens the
-browser, and the folder with the results.
+[install.rs](../src/install.rs). A program that was just unpacked first moves to
+where its owner's programs are, because the other folder will be deleted.
+[desktop.rs](../src/desktop.rs) opens the browser, and the folder with the
+results.
 
 ## Stopping
 
@@ -380,3 +394,25 @@ this folder while it runs, so there is never a second one.
 
 The simulated tests also use the page as a browser would, but they do not look
 at it. After changing something in `page/`, run `mulo open` and look.
+
+GitHub runs the first three at every push, as
+[checks.yml](../.github/workflows/checks.yml) says. The others need Docker with
+the image, or a network of their own, so they are up to you.
+
+## Publishing a version
+
+Whoever only wants to use Mulo needs a single file, which
+[package.sh](../scripts/package.sh) makes. It holds the program, the guide, the
+examples, and the licenses of the libraries inside the program, which
+[licenses.py](../scripts/licenses.py) collects.
+
+To publish a version, write its number in `Cargo.toml` and run `cargo build`,
+which copies it to `Cargo.lock`. Commit both, and give the number to a tag too:
+
+    git tag v0.2.0
+    git push origin main v0.2.0
+
+When the tag arrives, [package.yml](../.github/workflows/package.yml) makes the
+file and adds it to the releases. It builds the program inside Ubuntu 22.04,
+because a program needs a system that is not older than the one where it was
+built. If the repository is private, so are its releases.

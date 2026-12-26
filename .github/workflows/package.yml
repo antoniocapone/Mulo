@@ -1,0 +1,56 @@
+# Makes the file that people download, and publishes it among the releases, when
+# a tag such as v0.2.0 arrives. docs/architecture.md says how to publish one.
+name: Package
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # The oldest Linux where the program should run.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 60
+    steps:
+      - run: |
+          apt-get update
+          apt-get install --yes ca-certificates curl gcc git libc6-dev python3
+      - uses: actions/checkout@v7
+      - name: Check that Cargo.toml has the version of the tag
+        run: grep --line-regexp "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Install Rust
+        run: |
+          curl --fail --silent --show-error --proto '=https' https://sh.rustup.rs > rustup.sh
+          sh rustup.sh -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: scripts/package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: target/mulo-linux-x86_64.tar.gz
+          # The other job takes it at once.
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Only this job can change the repository, so it runs nothing of what the
+    # other one has downloaded.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes mulo-linux-x86_64.tar.gz
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}

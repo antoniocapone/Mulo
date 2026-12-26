@@ -44,3 +44,5 @@ opt-level = 1
 # would start again from zero, and pass for a small one.
 [profile.release]
 overflow-checks = true
+# The names of all its functions would add 3 MB to what people download.
+strip = true

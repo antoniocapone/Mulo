@@ -49,8 +49,8 @@ impl Libraries {
     pub fn check_python(&self, python: Option<&str>) -> Result<()> {
         ensure!(
             python == Some(&self.python),
-            "the libraries of this job are for {}, but its image has {}: build it from the same \
-             Dockerfile there",
+            "the libraries of this job are for {}, but its image has {}: run \"mulo prepare\" \
+             on both machines",
             self.python,
             python.unwrap_or("no Python")
         );

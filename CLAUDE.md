@@ -38,6 +38,8 @@ If a part would need explaining, rewrite it.
   in `src/runner/docker.rs` to make a job work.
 - Only the container in `src/runner/pip.rs` reaches the network. It must never
   run code that comes from a job or a library.
+- A node never builds or downloads an image. Only commands of its owner do:
+  `mulo prepare`, and `mulo install` where there is no image yet.
 - Results are data. Never load a format that can carry code, such as pickle.
 - The page can do all that the owner can. Without the key, the node must tell
   nothing and do nothing.
@@ -45,6 +47,8 @@ If a part would need explaining, rewrite it.
   page adds them as text, never as HTML.
 
 ## Checks
+
+GitHub runs the first three at every push. The others are up to you.
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings

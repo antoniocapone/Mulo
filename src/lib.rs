@@ -47,5 +47,6 @@ pub mod ledger;
 pub mod net;
 pub mod node;
 pub mod page;
+pub mod prepare;
 pub mod status;
 pub mod windows;

@@ -17,6 +17,10 @@ use crate::libraries::LibraryName;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
 
+/// The images that `mulo prepare` builds. Jobs call them "torch".
+pub const CPU_IMAGE: &str = "mulo/torch:cpu";
+pub const CUDA_IMAGE: &str = "mulo/torch:cuda";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -113,7 +117,7 @@ impl Settings {
     /// Lends half of the machine, so that its owner can keep using it.
     fn default_for(machine: &Machine) -> Settings {
         let host_name = fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-        let torch = ImageVariants { cpu: "mulo/torch:cpu".into(), cuda: "mulo/torch:cuda".into() };
+        let torch = ImageVariants { cpu: CPU_IMAGE.into(), cuda: CUDA_IMAGE.into() };
         Settings {
             name: host_name.trim().to_owned(),
             cpus: (machine.cpus / 2).max(1),

@@ -21,26 +21,42 @@ libraries that it needs, such as `transformers`.
 same network that trust each other. It has been tried on Linux and on processors
 only: nobody has run it on a GPU yet, nor on Windows.
 
+## Install it
+
+You need:
+
+- a computer with an Intel or AMD processor and a Linux from 2022 or later. On
+  Windows, [prepare a Linux](docs/windows.md) first;
+- [Docker](https://docs.docker.com/engine/install/) 29 or newer, which [your
+  user must be able to
+  use](https://docs.docker.com/engine/install/linux-postinstall/);
+- the file `mulo-linux-x86_64.tar.gz`, from the releases of this repository or
+  from a friend who has it.
+
+Open a terminal in the folder where you saved the file, and run:
+
+    tar --extract --file mulo-linux-x86_64.tar.gz
+    cd mulo
+    ./mulo install
+
+The first time this takes some minutes, because it builds the image that jobs
+run in. It downloads about 300 MB and fills 2 GB of disk, or much more [if there
+is a GPU to lend](#lend-an-nvidia-gpu).
+
+From then on Mulo is in the menu of programs, and its node runs whenever you are
+logged in. To see what the node says, run `journalctl --user --unit mulo`.
+
+If a machine only lends its power, and nobody is usually logged in, run
+`loginctl enable-linger` on it too: its node will start with the computer.
+
+If you would rather not install anything, build the image with `./mulo prepare`.
+Then `./mulo start` runs the node until you press Ctrl-C.
+
 ## Try it
 
-You need Linux, [Rust](https://rustup.rs), a C compiler such as `gcc`, and
-[Docker](https://docs.docker.com/engine/install/) 29 or newer, which
-[your user must be able to use](https://docs.docker.com/engine/install/linux-postinstall/).
-On Windows, [prepare a Linux](docs/windows.md) first.
-
-Clone this repository. In its folder, build the image that jobs run in, and the
-`mulo` command. This takes some minutes, and about 3 GB of disk:
-
-    docker build --tag mulo/torch:cpu images/torch
-    cargo install --path .
-
-If your terminal cannot find `mulo` afterwards, add `~/.cargo/bin` to your
-`PATH`. Start the node, and leave it running:
-
-    mulo start
-
-In another terminal, train a small U-Net to find ellipses in noisy pictures,
-and then use it on pictures it has never seen:
+In the same folder, train a small U-Net to find ellipses in noisy pictures, and
+then use it on pictures it has never seen. If your terminal does not find `mulo`
+yet, log in again, or write `./mulo` instead:
 
     mulo submit examples/unet/draw.toml
     mulo submit examples/unet/train.toml
@@ -67,7 +83,8 @@ longer: write a larger number of `rounds` in its manifest first.
 
 ## Use it from a page
 
-All of this can also be done without a terminal:
+All of this can also be done without a terminal. Choose Mulo in the menu of
+programs, or run:
 
     mulo open
 
@@ -79,20 +96,9 @@ yours. It only works on this computer, and only for you.
 
 ![Two machines training a network together](docs/page-jobs.png)
 
-To have Mulo in the menu of programs, and its node running whenever you are
-logged in, stop the node in the terminal and run:
-
-    mulo install
-
-From then on, `journalctl --user --unit mulo` shows what the node says.
-`mulo uninstall` undoes it.
-
-If a machine only lends its power, and nobody is usually logged in, run
-`loginctl enable-linger` on it too: its node will start with the computer.
-
 ## Use more machines
 
-Start a node on each machine. They find each other by themselves:
+Install Mulo on each machine. The nodes find each other by themselves:
 
     $ mulo peers
     laptop               4d3a-a6e1-7381-4d91  this node
@@ -220,13 +226,15 @@ the pc something, so the tablet gets much more than the mac, which is new.
 
 ## Lend an NVIDIA GPU
 
-You also need `nvidia-container-toolkit` 1.17.8 or newer, and the image made for
-GPUs:
+You also need the driver of the GPU, and
+[nvidia-container-toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+1.17.8 or newer. If you install them after Mulo, build the image again, because
+there is another one for GPUs. This downloads about 3 GB:
 
-    docker build --tag mulo/torch:cuda --build-arg DEVICE=cu132 images/torch
+    mulo prepare
 
-For the GTX 10 series and older cards, see the note at the top of that file.
-Then start the node again, and lend the GPU:
+The command says which GPU it has found, or why it cannot be lent. Then start
+the node again, which `mulo install` does too, and lend the GPU:
 
     mulo share --gpu
 
@@ -248,15 +256,40 @@ results.
 ## Update it
 
 Update Mulo on all your machines together. Two versions that do not understand
-each other do not connect, and `mulo peers` says so. On each machine, in your
-copy of this repository:
+each other do not connect, and `mulo peers` says so. On each machine, unpack the
+new file as you did the first time, and run in its folder:
 
-    git pull
-    docker build --tag mulo/torch:cpu images/torch
+    ./mulo prepare
+    ./mulo install
+
+The first command takes a second, unless the image has changed. The second one
+puts the new program in the place of the old one, and starts the node again. Its
+jobs go on from where they were.
+
+## Remove it
+
+    mulo uninstall
+
+This stops the node, and takes Mulo out of the menu of programs. The program
+stays, and so does what the node remembers, in case you come back: the command
+says where they are. To free the disk, delete the image too:
+
+    docker image rm mulo/torch:cpu
+
+The one made for GPUs is called `mulo/torch:cuda`.
+
+## Build it yourself
+
+You need [Rust](https://rustup.rs) and a C compiler such as `gcc`. In your copy
+of this repository, run:
+
     cargo install --path .
+    mulo prepare
+    mulo install
 
-If the machine lends a GPU, build the image made for GPUs instead. An image that
-has not changed is ready in a second.
+If your terminal does not find `mulo`, add `~/.cargo/bin` to your `PATH`. To
+update it, run `git pull` and then the same three commands.
 
-Then stop the node and start it again. If you had installed it, run
-`mulo install` again, which does both. Its jobs go on from where they were.
+`scripts/package.sh` makes the file that you can give to others. But a program
+only runs well on a Linux that is not older than the one where it was built, so
+the file for everybody [is made by GitHub](.github/workflows/package.yml).

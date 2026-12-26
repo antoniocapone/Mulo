@@ -88,8 +88,8 @@ Another machine can use them if both of these are true:
   the page. Those that they need come with them, and do not have to be allowed.
   An owner who has not decided yet sees that you would like to bring them. Once
   they agree, the job goes there within a minute.
-- **Its image has the same Python** as yours. It does if both were built from
-  the same Dockerfile.
+- **Its image has the same Python** as yours. It does if both were built by the
+  same version of Mulo.
 
 What to do in some cases:
 
@@ -100,8 +100,9 @@ What to do in some cases:
 - **To always have the same versions**, write them in the manifest. The job says
   which ones it has got.
 - **To have a library in all your jobs**, add it to the image, on all machines.
-  This is also the only way for those that have code of their own for the GPU,
-  such as `torch`, and for those that PyPI does not offer ready to use.
+  [The recipe of the image](../images/torch/Dockerfile) says how. This is also
+  the only way for those that have code of their own for the GPU, such as
+  `torch`, and for those that PyPI does not offer ready to use.
 
 ## How to split it
 

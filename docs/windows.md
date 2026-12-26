@@ -34,20 +34,26 @@ Write these lines there and save them. Then run `wsl --shutdown`.
     networkingMode=mirrored
 
 **3. Go on as on Linux.** Open Ubuntu, and follow [the
-README](../README.md#try-it) in its window. Only two things need some care:
+README](../README.md#install-it) in its window. Only three things are different:
 
 - You need the [Docker for
   Ubuntu](https://docs.docker.com/engine/install/ubuntu/), installed inside
   Linux. You do not need Docker Desktop.
-- Keep your copy of this repository in your home folder of Linux. The folders of
-  Windows are slow to read from there.
+- Unpack Mulo in your home folder of Linux, because the folders of Windows are
+  slow to read from there. If the file is among your downloads, these commands
+  do it, with your name in the place of `ada`:
+
+      cd
+      tar --extract --file /mnt/c/Users/ada/Downloads/mulo-linux-x86_64.tar.gz
+
+- `./mulo install` cannot work there, because Windows stops Linux when no window
+  uses it. Build the image with `./mulo prepare` instead. Then `./mulo start`
+  runs the node, for as long as its window is open. Give the other commands in a
+  second window, always as `./mulo` and in the same folder.
 
 ## What is different
 
 - **The page** opens in the browser of Windows, with `mulo open` as always.
-- **The node runs only while its window is open**, the one with `mulo start`.
-  Windows stops Linux when no window uses it, so `mulo install` cannot work
-  there.
 - **Linux gets half of the memory of the computer**, and Mulo lends half of
   that. To lend more, use `mulo share --memory 16GB`, and if that is not enough
   give more to Linux, with `memory` in [the settings of
@@ -85,9 +91,9 @@ is necessary on both, and so is this command.
 If you try all this on a real Windows, these are the things that could go wrong,
 the most important first:
 
-1. In your copy of this repository, `cargo test --test local -- --ignored` tries
-   real containers for a minute or two. If it fails, they may be less closed
-   than on Linux: do not lend the machine.
+1. `cargo test --test local -- --ignored` tries real containers for a minute or
+   two. It needs Rust and a copy of the repository. If it fails, containers may
+   be less closed than on Linux: do not lend the machine.
 2. `mulo open` shows the page. If no browser opens, copy the address into one.
    If that cannot connect, it may be [a defect of some versions of
    WSL2](https://github.com/microsoft/WSL/issues/41137).

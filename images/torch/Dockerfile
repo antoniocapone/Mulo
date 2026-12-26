@@ -1,14 +1,18 @@
-# The "torch" image, in one version for all machines and one for NVIDIA GPUs:
-#
-#   docker build --tag mulo/torch:cpu images/torch
-#   docker build --tag mulo/torch:cuda --build-arg DEVICE=cu132 images/torch
-#
-# CUDA 13 dropped the GTX 10 series and older cards. Those need
-# "--build-arg DEVICE=cu126 --build-arg TORCH=2.14.1" instead.
+# The recipe of the image that jobs run in, called "torch" in their manifests.
 #
 # Work units run with no network, so what most jobs import is installed here. A
 # job can bring other libraries, but only to machines that have the same Python.
-# This is why both versions of the image come from the same file.
+# This is why the images for all machines come from the same file.
+#
+# "mulo prepare" builds the one that suits a machine, from the copy of this file
+# that is inside the program. To have something else in the image, change this
+# file, together with the text of its label below, and build it by hand:
+#
+#   docker build --tag mulo/torch:cpu images/torch
+#
+# For an NVIDIA GPU, call it mulo/torch:cuda and add "--build-arg DEVICE=cu132".
+# If the driver is older than 580, or the card is from the GTX 10 series or
+# before, add "--build-arg DEVICE=cu126 --build-arg TORCH=2.14.1" instead.
 
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 

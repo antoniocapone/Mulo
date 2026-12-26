@@ -65,11 +65,7 @@ fn total_memory() -> Option<Size> {
 }
 
 fn find_gpu() -> Result<String> {
-    let is_from_windows = Path::new(windows::NVIDIA_SMI).exists();
-    let nvidia_smi = if is_from_windows { windows::NVIDIA_SMI } else { "nvidia-smi" };
-    let query = ["--query-gpu=name,driver_version", "--format=csv,noheader"];
-    let names = output_of(nvidia_smi, &query).context("no NVIDIA GPU found")?;
-    let name = names.lines().next().context("no NVIDIA GPU found")?.trim().to_owned();
+    let name = ask_gpu("name,driver_version").context("no NVIDIA GPU found")?;
 
     let toolkit = output_of("nvidia-ctk", &["--version"])
         .context("containers cannot use the GPU: install nvidia-container-toolkit")?;
@@ -79,6 +75,15 @@ fn find_gpu() -> Result<String> {
         "nvidia-container-toolkit is too old to lend the GPU safely: update it to 1.17.8 or newer"
     );
     Ok(name)
+}
+
+/// What the driver knows about the first GPU, such as its `name`.
+pub fn ask_gpu(what: &str) -> Result<String> {
+    let is_from_windows = Path::new(windows::NVIDIA_SMI).exists();
+    let nvidia_smi = if is_from_windows { windows::NVIDIA_SMI } else { "nvidia-smi" };
+    let query = format!("--query-gpu={what}");
+    let answers = output_of(nvidia_smi, &[&query, "--format=csv,noheader"])?;
+    Ok(answers.lines().next().context("nvidia-smi knows of no GPU")?.trim().to_owned())
 }
 
 fn output_of(program: &str, arguments: &[&str]) -> Result<String> {

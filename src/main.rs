@@ -12,7 +12,7 @@ use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{control, desktop, install, jobs};
+use mulo::{control, desktop, install, jobs, prepare};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -20,6 +20,7 @@ use tracing_subscriber::prelude::*;
 
 /// Share computing power for neural networks with the machines around you.
 #[derive(Parser)]
+#[command(version)]
 struct Arguments {
     /// Where this node keeps its identity, settings and files
     #[arg(long, global = true, value_name = "FOLDER")]
@@ -30,6 +31,9 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Build the image that jobs run in. The first time, this downloads PyTorch
+    /// and takes some minutes
+    Prepare,
     /// Run the node, which lends this machine and carries out your jobs
     Start {
         /// The UDP port where other nodes reach this one. The page has the TCP
@@ -117,6 +121,7 @@ async fn main() -> Result<()> {
     let home = std::path::absolute(home)?;
 
     let request = match arguments.command {
+        Command::Prepare => return prepare().await,
         Command::Start { port } => {
             let result = start(&home, port).await;
             return result.inspect_err(|error| tell_systemd(News::Failed(error)));
@@ -214,17 +219,30 @@ async fn try_to_open_page(home: &Path) -> Result<()> {
     desktop::open(&address).await
 }
 
+async fn prepare() -> Result<()> {
+    prepare::build_image().await?;
+    println!("\nThe image is ready. If the node is running, start it again to use it.");
+    Ok(())
+}
+
 async fn install(home: &Path, port: u16) -> Result<()> {
-    install::install(home, port).await?;
+    let program = install::install(home, port).await?;
     println!("Mulo is in the menu of programs, and its node runs whenever you are logged in.");
     println!("It is running now. To undo this, run \"mulo uninstall\".");
+    if program != std::env::current_exe()? {
+        println!("\nThe program is now {}, so you can delete this copy.", program.display());
+        println!(
+            "If a terminal does not find \"mulo\", log in again or add its folder to your PATH."
+        );
+    }
     Ok(())
 }
 
 fn uninstall(home: &Path) -> Result<()> {
-    install::uninstall(home)?;
+    let program = install::uninstall(home)?;
     println!("The node has stopped, and Mulo is no longer in the menu of programs.");
-    println!("Its identity, settings, credits and jobs are still in {}.", home.display());
+    println!("Its identity, settings, credits and jobs are still in {},", home.display());
+    println!("and the program is still {}.", program.display());
     Ok(())
 }
 
@@ -279,6 +297,8 @@ mod tests {
             "examples/yolo/README.md",
         ];
         for guide in guides.map(read) {
+            // This is how to call a program that was just unpacked.
+            let guide = guide.replace("./mulo ", "mulo ");
             // Some are on a line of their own, ready to be copied.
             let lines = guide.lines().map(|line| line.trim_start_matches([' ', '$']));
             for command in lines.filter(|line| line.starts_with("mulo ")) {

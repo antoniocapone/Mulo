@@ -189,6 +189,22 @@ the line, so then no speed is shown.
 A job used to say that a unit had started when its files had only begun to
 travel. In the first two rows, that was 17 and 8 seconds too early.
 
+**Hours of accidents lose nothing.** Two nodes sent each other one job after the
+other, in real containers, while things went wrong on purpose. We killed nodes,
+froze them for up to 35 seconds, pulled out the cable between them, killed
+containers and took machines back. Whatever happened, a job had to give exactly
+the same files as when nothing does:
+
+| Trial | Jobs | Of these, disturbed | What it found |
+|---|---|---|---|
+| The first, 2 hours | 381 | 307 | The next job waited forever, although both machines were fine |
+| The second, 6 hours | 1046 | 736 | In one job a machine seemed to fail, although it was fine. The job did not suffer |
+
+Both mistakes are corrected. Some jobs were made to fail, and they did. The
+results of the other 1246 were all correct, and no container was left behind.
+One node ran for four hours without a restart: its memory reached 91 MB in the
+first, and stayed there.
+
 ## Installing it
 
 **Mulo takes Docker, a file of 11 MB and one command.** It used to take Rust, a

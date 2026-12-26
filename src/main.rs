@@ -12,7 +12,7 @@ use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{control, desktop, install, jobs, prepare};
+use mulo::{control, desktop, install, jobs, notifications, prepare};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -178,6 +178,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     let node = Node::start(home, &NetworkOptions { port, ..Default::default() }).await?;
     let browsers = OwnerOnly::listen(node.network.port()).await?;
     let commands = control::listen(home)?;
+    let ended_jobs = node.jobs.ended.subscribe();
     info!("{} is ready, with the fingerprint {}", node.name(), fingerprint(node.id));
     info!("to use it from a page in the browser, run \"mulo open\"");
     tell_systemd(News::Ready);
@@ -186,6 +187,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
         result = control::serve(node.clone(), commands) => result,
         result = page::serve(node.clone(), browsers) => result,
         result = net::run(node.clone()) => result,
+        result = notifications::show(ended_jobs) => result,
         result = wait_until_asked_to_stop() => result,
     };
     info!("closing");
@@ -200,7 +202,7 @@ async fn open_page(home: &Path) -> Result<()> {
     if let Err(error) = &result
         && !io::stderr().is_terminal()
     {
-        desktop::notify(&format!("{error:#}")).await;
+        desktop::notify("Cannot open the page", &format!("{error:#}")).await;
     }
     result
 }

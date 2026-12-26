@@ -46,6 +46,7 @@ pub mod install;
 pub mod ledger;
 pub mod net;
 pub mod node;
+pub mod notifications;
 pub mod page;
 pub mod prepare;
 pub mod status;

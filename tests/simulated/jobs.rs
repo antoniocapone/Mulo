@@ -8,7 +8,7 @@ use mulo::commands::Request;
 use mulo::control;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, SimulatedNode, remaining_error, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, next_end, remaining_error, wait_until};
 
 const INFERENCE: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "", verify: "" };
@@ -89,6 +89,19 @@ async fn a_job_that_fails_keeps_the_results_that_were_ready() {
     let end = job.progress.wait_for_the_end().await;
     assert!(matches!(end, End::Failed(reason) if reason.contains("unit 3 failed again")));
     assert!(job.results.join("unit-2/answers.json").exists());
+}
+
+#[tokio::test]
+async fn whoever_wants_to_know_hears_when_a_job_ends() {
+    let machine = Machine::named("laptop").start().await;
+    let mut ended = machine.node.jobs.ended.subscribe();
+    machine.start_job(INFERENCE);
+    let job = next_end(&mut ended).await;
+    assert!(job.is_done() && job.sent_at.is_some());
+
+    machine.start_job(Job { run: r#"["nonsense"]"#, ..INFERENCE });
+    let job = next_end(&mut ended).await;
+    assert!(job.describe().starts_with("failed") && job.sent_at.is_some());
 }
 
 #[tokio::test]

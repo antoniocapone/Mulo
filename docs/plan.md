@@ -43,6 +43,7 @@ spreading work that is independent.
 | The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
+| A notification says that a job has failed, but not why | The reason may contain words of another machine, and some desktops read notifications as HTML |
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 | Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |
 | Only a command of the owner builds the image, never a node by itself | It downloads much from the Internet, which should not happen without anyone knowing |

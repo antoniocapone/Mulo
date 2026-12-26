@@ -31,7 +31,7 @@ use mulo::settings::Settings;
 use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 /// Far longer than any job in these tests takes.
 const LONGEST_JOB: Duration = Duration::from_secs(60);
@@ -372,6 +372,12 @@ async fn end_of(job: &jobs::Job) -> End {
         }
     }
     panic!("this job does not end: {:#?}", job.progress.report().lines);
+}
+
+/// Waits until the node says that a job has ended.
+pub async fn next_end(ended: &mut broadcast::Receiver<Arc<jobs::Job>>) -> Arc<jobs::Job> {
+    let job = tokio::time::timeout(LONGEST_JOB, ended.recv()).await;
+    job.expect("the node does not say that any job has ended").unwrap()
 }
 
 fn names(machines: &[&str]) -> Vec<String> {

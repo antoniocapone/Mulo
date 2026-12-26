@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mulo::jobs;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, introduce, wait_until};
+use crate::simulation::{Job, Machine, introduce, next_end, wait_until};
 
 /// The units run one at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -77,6 +77,22 @@ async fn closing_the_node_only_interrupts_its_jobs() {
 
     let laptop = laptop.crash_and_start_again().await;
     laptop.wait_for(job.number).await.unwrap();
+}
+
+/// Otherwise the node would believe that its owner is still looking, and would
+/// not tell them how it ended.
+#[tokio::test]
+async fn a_job_that_goes_on_after_a_restart_was_not_sent_just_now() {
+    let laptop = Machine::named("laptop").start().await;
+    let job = laptop.start_job(UNITS);
+    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+
+    let laptop = laptop.crash_and_start_again().await;
+    let mut ended = laptop.node.jobs.ended.subscribe();
+    assert_eq!(next_end(&mut ended).await.sent_at, None);
+    // But this is something that its owner does.
+    laptop.resume(job.number).await.unwrap();
+    assert!(next_end(&mut ended).await.sent_at.is_some());
 }
 
 #[tokio::test]

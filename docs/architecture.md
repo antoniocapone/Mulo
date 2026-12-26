@@ -91,6 +91,13 @@ averages the states of all units into the one that the next round starts from.
 It is saved too, and the [diary](../src/diary.rs) writes down that the round is
 over.
 
+**10. The owner hears how it ended.** `carry_through` in `jobs.rs` passes on
+every job that ends to whoever wants to know.
+[notifications.rs](../src/notifications.rs) does, and shows a notification on
+the desktop, unless the job was sent so recently that its owner must still be
+looking. In the tests nobody wants to know, so nothing appears on the screen of
+whoever runs them.
+
 ## Checking the others
 
 A worker could return anything, by mistake or to save effort. Our own machine
@@ -301,8 +308,8 @@ finds out whether it does, and opens things in the programs of Windows.
 programs and makes its node a service of systemd. This is in
 [install.rs](../src/install.rs). A program that was just unpacked first moves to
 where its owner's programs are, because the other folder will be deleted.
-[desktop.rs](../src/desktop.rs) opens the browser, and the folder with the
-results.
+[desktop.rs](../src/desktop.rs) opens the browser and the folder with the
+results, and shows notifications.
 
 ## Stopping
 

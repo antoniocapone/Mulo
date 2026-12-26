@@ -57,8 +57,20 @@ fn systemd_started_us() -> bool {
     std::env::var("SYSTEMD_EXEC_PID").is_ok_and(|process| process == std::process::id().to_string())
 }
 
-/// Tells our owner something when there is no terminal to write it in.
-pub async fn notify(text: &str) {
-    // If even this program is missing, there is no other way to tell.
-    let _ = Command::new("notify-send").args(["Mulo", text]).status().await;
+/// Shows a notification, to an owner who may be doing something else. Some
+/// desktops read the text as HTML and others do not, so it must not contain
+/// words of others.
+pub async fn notify(title: &str, text: &str) {
+    // The last one names our entry in the menu of programs. With it, the settings
+    // of the desktop can silence Mulo like any other program.
+    let from_mulo = ["--app-name=Mulo", "--icon=mulo", "--hint=string:desktop-entry:mulo"];
+    let notifier = Command::new("notify-send")
+        .args(from_mulo)
+        .args(["--", title, text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    // Without this program, or without a desktop, there is no other way to tell.
+    let _ = notifier.await;
 }

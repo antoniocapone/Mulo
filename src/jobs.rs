@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use tokio::sync::SetOnce;
+use tokio::sync::{SetOnce, broadcast};
 use tokio::task::{JoinError, JoinSet};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::diary::Diary;
 use crate::job::{Manifest, Work};
@@ -34,6 +34,8 @@ pub struct Jobs {
     /// In the order in which they were sent.
     list: Mutex<Vec<Arc<Job>>>,
     pub diary: Arc<Diary>,
+    /// Passes on every job that ends, to whoever wants to know.
+    pub ended: broadcast::Sender<Arc<Job>>,
 }
 
 pub struct Job {
@@ -47,6 +49,9 @@ pub struct Job {
     /// The only machines that may work on it. If there are none, all may.
     pub only_on: BTreeSet<NodeId>,
     pub progress: Progress,
+    /// When our owner sent it, or resumed it. Missing if the node has started
+    /// since then.
+    pub sent_at: Option<Instant>,
     /// How it has to end, if it was asked to stop.
     stop: SetOnce<End>,
 }
@@ -173,6 +178,8 @@ async fn carry_through(
         }
     }
     job.progress.end(end);
+    // This only fails if nobody wants to know.
+    let _ = node.jobs.ended.send(job);
 }
 
 /// How a job ends, after what happened to the task that did its work.
@@ -194,7 +201,7 @@ impl Jobs {
             format!("cannot read {}: delete it if you can do without your old jobs", path.display())
         })?;
         let list = Mutex::new(jobs.into_iter().map(Arc::new).collect());
-        Ok(Jobs { list, diary: Arc::new(diary) })
+        Ok(Jobs { list, diary: Arc::new(diary), ended: broadcast::Sender::new(MOST_JOBS) })
     }
 
     pub fn list(&self) -> Vec<Arc<Job>> {
@@ -231,7 +238,8 @@ impl Jobs {
             list.remove(oldest);
         }
         let number = self.diary.add(path, &manifest, results, &only_on)?;
-        let job = Arc::new(Job::new(number, path.into(), manifest, results.into(), only_on));
+        let job = Job::new(number, path.into(), manifest, results.into(), only_on);
+        let job = Arc::new(job.sent_now());
         list.push(job.clone());
         Ok(job)
     }
@@ -255,7 +263,7 @@ impl Jobs {
         let manifest = Manifest::read(&job.path)?;
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
         self.diary.start_again(number, &manifest, only_on.as_ref().unwrap_or(&job.only_on))?;
-        list[place] = Arc::new(self.diary.job(number)?);
+        list[place] = Arc::new(self.diary.job(number)?.sent_now());
         Ok(list[place].clone())
     }
 }
@@ -274,7 +282,12 @@ impl Job {
         only_on: BTreeSet<NodeId>,
     ) -> Job {
         let (progress, stop) = (Progress::default(), SetOnce::new());
-        Job { number, path, manifest, results, only_on, progress, stop }
+        Job { number, path, manifest, results, only_on, progress, sent_at: None, stop }
+    }
+
+    /// The same job, which our owner has just sent or resumed.
+    fn sent_now(self) -> Job {
+        Job { sent_at: Some(Instant::now()), ..self }
     }
 
     /// Whether our owner lets this machine work on the job.

@@ -60,6 +60,8 @@ README](../README.md#install-it) in its window. Only three things are different:
   WSL2](https://learn.microsoft.com/en-us/windows/wsl/wsl-config).
 - **Files.** Linux sees those of Windows in `/mnt/c/Users`. Windows shows those
   of Linux in its File Explorer, and "Open results" on the page takes you there.
+- **Notifications.** Windows does not show those of Linux. To know when a job
+  ends, look at the page or at the terminal.
 - **Other people who use the computer.** Linux does not know who started a
   program of Windows, so it cannot turn away the browsers of the others. But
   without the key that `mulo open` gives to yours, the page tells them nothing

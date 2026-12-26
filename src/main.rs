@@ -54,7 +54,8 @@ enum Command {
     Submit {
         /// The file that describes the job, such as examples/unet/train.toml
         manifest: PathBuf,
-        /// Where to save them [default: results/NAME, next to the manifest]
+        /// Where to save them [default: results/NAME, next to the manifest, or
+        /// results/NAME-2 and so on for those who send it again]
         #[arg(long, value_name = "FOLDER")]
         results: Option<PathBuf>,
         /// Let only this machine work on it, as named by "mulo peers". Repeat

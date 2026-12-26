@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::mem;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -54,9 +55,13 @@ pub enum End {
 }
 
 impl Progress {
-    /// Writes down in this log what the job says from now on, until it ends.
+    /// Writes down in this log what the job has already said, and all that it
+    /// says from now on until it ends.
     pub fn write_down_in(&self, log: Log) {
-        self.0.send_modify(|report| report.log = Some(log));
+        self.0.send_modify(|report| {
+            report.log = Some(log);
+            mem::take(&mut report.lines).into_iter().for_each(|line| report.add(line));
+        });
     }
 
     pub fn tell(&self, line: String) {

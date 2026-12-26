@@ -20,6 +20,7 @@ these choices.
 | The author of a job says which data to divide, with a pattern such as `pictures/*` | A node does not know what a job computes, so it cannot tell what each unit is going to read |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | All that a job says goes to a file next to its results, not among them | A folder of results can be what another job works on, and that job would take the file for data |
+| Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
 | A node says for how long it is still lent, not until what time | Two clocks may disagree |

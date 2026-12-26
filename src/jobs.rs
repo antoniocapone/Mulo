@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use tokio::sync::{SetOnce, broadcast};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, timeout};
@@ -57,16 +57,17 @@ pub struct Job {
     stop: SetOnce<End>,
 }
 
-/// Where the results go, unless the owner says otherwise.
-pub fn usual_results(manifest: &Path, name: &str) -> PathBuf {
-    manifest.with_file_name("results").join(name)
+/// Where the results go, unless our owner says otherwise: to the first of these
+/// folders that is free. So every attempt has its own.
+fn usual_folders(manifest: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
+    let place = manifest.with_file_name("results");
+    let numbered = (2..).map(move |number: u32| format!("{name}-{number}"));
+    iter::once(name.to_owned()).chain(numbered).map(move |folder| place.join(folder))
 }
 
-/// The usual folder, with a number if there already is one with that name.
+/// The folder that a job is going to have, if nobody takes it before.
 pub fn new_results(manifest: &Path, name: &str) -> PathBuf {
-    let usual = usual_results(manifest, name);
-    let numbered = (2..).map(|number| usual.with_file_name(format!("{name}-{number}")));
-    iter::once(usual.clone()).chain(numbered).find(|folder| !folder.exists()).unwrap()
+    usual_folders(manifest, name).find(|folder| !folder.exists()).unwrap()
 }
 
 /// Starts the job that a manifest describes. From here on it goes on by itself.
@@ -80,35 +81,77 @@ pub fn start(
     let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
     let manifest = Manifest::read(path)?;
-    let results = results.map_or_else(|| usual_results(path, &manifest.job.name), Path::to_owned);
-    create_folder(node, &results)?;
-    let job = node.jobs.add(path, manifest, &results, only_on);
-    let job = job.inspect_err(|_| saving::delete_folder_if_empty(&results))?;
+    let folder = match results {
+        Some(chosen) => create_chosen_folder(&node.jobs, chosen)?,
+        None => create_usual_folder(&node.jobs, path, &manifest.job.name)?,
+    };
+    let job = node.jobs.add(path, manifest, &folder, only_on);
+    let job = job.inspect_err(|_| saving::delete_folder_if_empty(&folder))?;
+    if results.is_none() {
+        mention_earlier_attempts(&node.jobs, &job);
+    }
     set_off(node, &job, submit::run_job(node.clone(), job.clone()));
     Ok(job)
 }
 
-/// Creates the folder for the results of a new job. If an earlier job has left
-/// it there, that may be the one that our owner wants to go on with.
-fn create_folder(node: &Node, results: &Path) -> Result<()> {
-    let jobs = node.jobs.list();
-    let Some(earlier) = jobs.iter().rfind(|job| job.results == results) else {
-        return saving::create_folder(results);
-    };
-    let number = earlier.number;
-    // Even if someone has deleted the folder, that job would create it again.
-    ensure!(
-        earlier.has_ended(),
-        "job {number} is still running and saves its results in {}: to start from the beginning, \
-         run \"mulo cancel {number}\" first",
-        results.display()
-    );
-    saving::create_folder(results).map_err(|error| {
-        anyhow!(
-            "{error:#}. To go on with job {number} instead, which has its results there, run \
-             \"mulo resume {number}\""
+/// Creates the folder that our owner has chosen for the results of a new job. If
+/// an earlier job has left it there, that may be the one to go on with.
+fn create_chosen_folder(jobs: &Jobs, folder: &Path) -> Result<PathBuf> {
+    let earlier = jobs.last_with_results_in(folder);
+    if let Some(running) = earlier.as_ref().filter(|job| !job.has_ended()) {
+        bail!(
+            "job {0} is still running and saves its results in {1}: to start from the beginning, \
+             run \"mulo cancel {0}\" first",
+            running.number,
+            folder.display()
+        );
+    }
+    let advice = earlier.map_or_else(String::new, |job| {
+        format!(
+            ". To go on with job {0} instead, which has its results there, run \"mulo resume {0}\"",
+            job.number
         )
-    })
+    });
+    ensure!(
+        saving::create_folder(folder)?,
+        "{} already exists: delete it, or choose another folder{advice}",
+        folder.display()
+    );
+    Ok(folder.to_owned())
+}
+
+/// Creates the first of the usual folders that is free.
+fn create_usual_folder(jobs: &Jobs, manifest: &Path, name: &str) -> Result<PathBuf> {
+    // Even if someone has deleted the folder of a job that is running, that job
+    // is going to create it again.
+    let is_in_use =
+        |folder: &Path| jobs.last_with_results_in(folder).is_some_and(|job| !job.has_ended());
+    for folder in usual_folders(manifest, name) {
+        if !is_in_use(&folder) && saving::create_folder(&folder)? {
+            return Ok(folder);
+        }
+    }
+    unreachable!("there is always one more number")
+}
+
+/// If this is not the first attempt, our owner should know where to look for the
+/// results, and may have wanted to go on with the last one.
+fn mention_earlier_attempts(jobs: &Jobs, job: &Job) {
+    let usual = usual_folders(&job.path, &job.manifest.job.name).next().unwrap();
+    if job.results == usual {
+        return;
+    }
+    let (usual, folder) = (usual.display(), job.results.display());
+    job.progress.tell(format!("{usual} is already there, so the results go to {folder}"));
+    let is_earlier = |other: &Arc<Job>| other.path == job.path && other.number < job.number;
+    let earlier = jobs.list().into_iter().rfind(is_earlier);
+    if let Some(earlier) = earlier.filter(|earlier| earlier.has_ended() && !earlier.is_done()) {
+        job.progress.tell(format!(
+            "to go on with job {0} instead of starting again, run \"mulo cancel {1}\" and then \
+             \"mulo resume {0}\"",
+            earlier.number, job.number
+        ));
+    }
 }
 
 /// Goes on with a job that failed, was cancelled, or can do more rounds. Its
@@ -231,6 +274,12 @@ impl Jobs {
     pub fn find(&self, number: u32) -> Result<Arc<Job>> {
         let list = self.list();
         Ok(list[place_of(number, &list)?].clone())
+    }
+
+    /// Only the last one may still be running, because the others had to end
+    /// before it could have their folder.
+    fn last_with_results_in(&self, folder: &Path) -> Option<Arc<Job>> {
+        self.list().into_iter().rfind(|job| job.results == folder)
     }
 
     /// Interrupts all jobs, because the node is closing. Returns when nothing of
@@ -376,6 +425,8 @@ impl Job {
 
 #[cfg(test)]
 pub mod tests {
+    use anyhow::anyhow;
+
     use super::*;
     use crate::job::UnitFile;
 

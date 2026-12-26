@@ -34,12 +34,12 @@ They talk through a socket file, see [control.rs](../src/control.rs), and
 finds the machines that our owner names with `--on`. The page in the browser
 asks for the same things, as explained [below](#the-page).
 
-From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
-going even if you close the terminal, or if the node stops and
-[starts again](#going-on-after-a-stop). The job writes how it is going in a
-report, [progress.rs](../src/progress.rs), and the terminal reads it there. The
-report only has the last lines, but [log.rs](../src/log.rs) writes all of them to
-a file next to the results.
+From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) gives it a
+new folder for its results, and keeps it going even if you close the terminal, or
+if the node stops and [starts again](#going-on-after-a-stop). The job writes how
+it is going in a report, [progress.rs](../src/progress.rs), and the terminal reads
+it there. The report only has the last lines, but [log.rs](../src/log.rs) writes
+all of them to a file next to the results.
 
 **2. The manifest becomes files.** Whoever has none begins with a copy of
 [examples/new](../examples/new), which [new_job.rs](../src/new_job.rs) makes.

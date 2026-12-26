@@ -36,7 +36,7 @@ units = 4
 
 | Field | Meaning | If left out |
 |---|---|---|
-| `name` | How the job is called. Results go to `results/NAME`, next to the manifest. To choose another folder, send the job with `--results FOLDER` | |
+| `name` | How the job is called. Results go to `results/NAME`, next to the manifest, or to a folder with a number [if you send it again](#how-to-start-again). To choose another folder, send the job with `--results FOLDER` | |
 | `image` | The Docker image to run in. Each owner decides which images may be used on their machine, so a job can only name one of those | |
 | `code` | The folder with the scripts. Units find it in `/job` | |
 | `run` | The command that every unit runs | |
@@ -287,6 +287,16 @@ again, so you can change them first. What is done stays as it is:
 
 The job goes on where it ran before. `mulo resume` can also choose other
 machines, with `--on`, or let all of them take part, with `--anywhere`.
+
+## How to start again
+
+To try the same job with other settings, change them and send it again. It begins
+from the beginning, and nothing of what you have is lost: every attempt has its
+own folder, `results/NAME`, `results/NAME-2`, `results/NAME-3` and so on. You do
+not have to wait until the one before is done.
+
+If another job reads what this one leaves, write there which of the folders it
+should use.
 
 ## What it needs
 

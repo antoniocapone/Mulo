@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::audit::Opinion;
 use crate::best::BestRound;
@@ -38,17 +38,18 @@ pub struct ResultsFolder {
     state: Option<String>,
 }
 
-/// Creates the folder of a new job. It must not be there yet.
-pub fn create_folder(path: &Path) -> Result<()> {
+/// Creates the folder of a new job. Returns false if it is already there.
+pub fn create_folder(path: &Path) -> Result<bool> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("cannot create the folder {}", parent.display()))?;
     }
     match fs::create_dir(path) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            bail!("{} already exists: delete it, or choose another folder", path.display())
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => {
+            Err(error).with_context(|| format!("cannot create the folder {}", path.display()))
         }
-        result => result.with_context(|| format!("cannot create the folder {}", path.display())),
     }
 }
 
@@ -341,11 +342,10 @@ mod tests {
     fn two_jobs_never_share_a_folder_and_an_empty_one_is_not_left_behind() {
         let folder = tempfile::tempdir().unwrap();
         let place = folder.path().join("a/b");
-        create_folder(&place).unwrap();
-        let error = create_folder(&place).unwrap_err().to_string();
-        assert!(error.contains("already exists"), "{error}");
+        assert!(create_folder(&place).unwrap());
+        assert!(!create_folder(&place).unwrap());
         delete_folder_if_empty(&place);
-        create_folder(&place).unwrap();
+        assert!(create_folder(&place).unwrap());
         fs::write(place.join("scores.json"), "").unwrap();
         delete_folder_if_empty(&place);
         assert!(place.join("scores.json").exists());

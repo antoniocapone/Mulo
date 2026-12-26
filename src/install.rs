@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use tracing::warn;
 
 use crate::control;
+use crate::windows;
 
 /// Where the files go, inside the owner's folder.
 const SERVICE: &str = ".config/systemd/user/mulo.service";
@@ -22,6 +23,11 @@ const ICON: &str = ".local/share/icons/hicolor/scalable/apps/mulo.svg";
 /// Installs this very program, for the node that lives in this folder, and
 /// starts the node. If it was installed already, this version takes its place.
 pub async fn install(node: &Path, port: u16) -> Result<()> {
+    ensure!(
+        !windows::is_around_us(),
+        "this does not work inside Windows, which stops Linux when nobody has a terminal open: \
+         run \"mulo start\" in one, and leave it running"
+    );
     let owner = owner_folder()?;
     let (program, icon) = (std::env::current_exe()?, owner.join(ICON));
     let files = [

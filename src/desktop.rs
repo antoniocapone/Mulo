@@ -7,16 +7,24 @@ use anyhow::{Context, Result, ensure};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::windows;
+
 /// If something is wrong, `xdg-open` says so within this time.
 const TIME_TO_FAIL: Duration = Duration::from_secs(2);
 
 /// Opens a folder, or the address of a page.
 pub async fn open(what: &str) -> Result<()> {
-    let mut opener = Command::new("xdg-open");
-    opener.arg(what);
-    if systemd_started_us() {
-        opener = ask_systemd_to_open(what);
-    }
+    let windows_is_around = windows::is_around_us();
+    let mut opener = if windows_is_around {
+        windows::opener(what)
+    } else if systemd_started_us() {
+        ask_systemd_to_open(what)
+    } else {
+        let mut command = Command::new("xdg-open");
+        command.arg(what);
+        command
+    };
+    let program = opener.as_std().get_program().display().to_string();
     let mut opener = opener
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -24,10 +32,12 @@ pub async fn open(what: &str) -> Result<()> {
         // What it opens must stay when we stop, or when the terminal is closed.
         .process_group(0)
         .spawn()
-        .context("cannot start the program \"xdg-open\"")?;
+        .with_context(|| format!("cannot start the program \"{program}\""))?;
     // It may last as long as the program that it opens.
     if let Ok(end) = timeout(TIME_TO_FAIL, opener.wait()).await {
-        ensure!(end?.success(), "the desktop does not know how to open this");
+        // The one of Windows always says that it failed, even if it did not.
+        let is_fine = end?.success() || windows_is_around;
+        ensure!(is_fine, "the desktop does not know how to open this");
     }
     Ok(())
 }

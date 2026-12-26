@@ -269,6 +269,10 @@ takes care of this:
    Without the key, the node tells nothing and does nothing.
 3. The node only listens to this computer, and only to programs of its owner.
 
+If this Linux runs inside Windows, it does not know who started the programs
+there, so for them the key has to be enough. [windows.rs](../src/windows.rs)
+finds out whether it does, and opens things in the programs of Windows.
+
 **To be there without a terminal**, `mulo install` adds Mulo to the menu of
 programs and makes its node a service of systemd. This is in
 [install.rs](../src/install.rs). [desktop.rs](../src/desktop.rs) opens the

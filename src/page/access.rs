@@ -3,7 +3,8 @@
 //! Many others can reach a port of this computer: the web sites that our owner
 //! visits, through the browser, and whoever else has an account here. So the
 //! page works only for whoever has its key, and only in programs that our owner
-//! started.
+//! started. If Linux runs inside Windows, it does not know who started the
+//! programs there, so for them the key has to be enough.
 //!
 //! `mulo open` cannot hand the key to the browser, because addresses stay in
 //! the history. It hands over a code, which the page exchanges for the key. A
@@ -16,15 +17,19 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use axum::serve::Listener;
 use iroh::SecretKey;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Instant;
 use tracing::warn;
 
+use crate::windows;
+
 /// Enough for a browser to start.
 const LIFE_OF_A_CODE: Duration = Duration::from_secs(60);
+/// The number of the user that administers a Linux.
+const ROOT: u32 = 0;
 
 pub struct Access {
     key: blake3::Hash,
@@ -97,10 +102,24 @@ fn belongs_to_our_owner(connection: &TcpStream) -> Result<bool> {
     else {
         bail!("the page is only for this computer");
     };
+    ensure!(theirs.ip().is_loopback(), "the page is only for this computer");
     let connections = fs::read_to_string("/proc/net/tcp")?;
-    let user = user_behind(&connections, theirs, ours)
-        .context("the system does not say who is connecting")?;
-    Ok(user == fs::metadata("/proc/self")?.uid())
+    let user = user_behind(&connections, theirs, ours);
+    let our_owner = fs::metadata("/proc/self")?.uid();
+    is_welcome(user, our_owner, windows::is_around_us())
+}
+
+/// Whether a program of this user may open the page. The user is missing if the
+/// system does not know whose program it is.
+fn is_welcome(user: Option<u32>, our_owner: u32, windows_is_around: bool) -> Result<bool> {
+    match user {
+        // If Linux shares the network of Windows, it knows nobody there.
+        None if windows_is_around => Ok(true),
+        // If not, a program of root repeats to us what it hears in Windows.
+        Some(ROOT) if windows_is_around => Ok(true),
+        Some(user) => Ok(user == our_owner),
+        None => bail!("the system does not say who is connecting"),
+    }
 }
 
 /// Finds who owns one side of a connection in the system's list of all
@@ -177,5 +196,20 @@ mod tests {
             assert_eq!(user_behind(connections, page, browser), Some(1000));
         }
         assert_eq!(user_behind("", browser, page), None);
+    }
+
+    #[test]
+    fn only_programs_of_our_owner_are_welcome() {
+        let is_welcome = |user| is_welcome(user, 1000, false).unwrap_or(false);
+        assert!(is_welcome(Some(1000)));
+        assert!(!is_welcome(Some(1001)) && !is_welcome(Some(ROOT)) && !is_welcome(None));
+    }
+
+    #[test]
+    fn programs_of_windows_are_welcome_too() {
+        let is_welcome = |user| is_welcome(user, 1000, true).unwrap();
+        assert!(is_welcome(Some(1000)) && is_welcome(Some(ROOT)) && is_welcome(None));
+        // This one is in Linux.
+        assert!(!is_welcome(Some(1001)));
     }
 }

@@ -266,7 +266,9 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
         lines.push(format!(
             "\nNo other node can be reached. If one is running, run this there, with the IP \
              address of this machine:\n\
-             mulo trust {} --address IP:{}",
+             mulo trust {} --address IP:{}\n\
+             If nothing changes, do the opposite: run \"mulo peers\" there, and here the command \
+             that it shows.",
             node.id,
             node.network.port()
         ));

@@ -42,6 +42,7 @@ spreading work that is independent.
 | The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
+| On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 
 ## One building block: the work unit
 
@@ -82,7 +83,8 @@ Nodes run other people's code, so:
   over the machine (CVE-2025-23266).
 - **The page is for the owner alone.** It answers only on the same computer, to
   programs of the same user, and with a key that `mulo open` gives to the
-  browser. Names chosen by others are shown as text, never as HTML.
+  browser. Inside Windows, Linux cannot tell the users apart, so there only the
+  key counts. Names chosen by others are shown as text, never as HTML.
 
 What this does not solve: a container with a GPU is not an absolute barrier,
 and whoever lends a machine can read the scripts and data they receive. That is
@@ -275,6 +277,26 @@ the line, so then no speed is shown.
 A job used to say that a unit had started when its files had only begun to
 travel. In the first two rows, that was 17 and 8 seconds too early.
 
+**Inside Windows, a browser seems to be nobody.** We gave a real node the kernel
+name and the network rules of WSL2, and opened its page from the other side:
+
+| The network of Linux | What Linux says of a browser in Windows | Before | Now |
+|---|---|---|---|
+| Shared with Windows | It does not know it | Refused | The page opens |
+| Behind Windows, as by default | It belongs to root | Refused | The page opens |
+
+Someone else with an account in that Linux is still refused. On a Linux without
+Windows nothing has changed: whoever is in this table is refused.
+
+With the firewall that WSL2 sets up, such a node and one on Linux also found
+each other, and each ran a job of the other. By default they could not, and we
+had to give the address of the second to the first.
+
+## Still to try on Windows
+
+All the rest, because no real Windows was at hand. [windows.md](windows.md) says
+what to look at first.
+
 ## Still to try on a GPU
 
 Everything above was measured on processors. On a machine with an NVIDIA GPU,
@@ -298,7 +320,7 @@ these are the first things to look at:
   gVisor, and more patience with slow lines: files that travel at less than 500
   KB per second are given up.
 - **Credit shared between more than two nodes.**
-- **Windows and macOS.**
+- **macOS.**
 - **Using the page from another device.**
 - **Images brought by jobs, and networks split across machines.**
 - **Sending each machine only the part of the data that it needs.**

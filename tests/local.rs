@@ -341,7 +341,9 @@ json.dump({
     "write its inputs": can(lambda: pathlib.Path("/in/x").write_text("x")),
     "write the system": can(lambda: pathlib.Path("/usr/x").write_text("x")),
     "become root": can(lambda: os.setuid(0)),
+    "leave a virtual machine": can(lambda: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)),
     "see Docker": os.path.exists("/var/run/docker.sock"),
+    "see Windows": os.path.exists("/run/WSL"),
     "be the owner": os.getuid() == 0,
 }, open("/out/allowed.json", "w"))
 "#;

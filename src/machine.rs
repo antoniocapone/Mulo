@@ -1,12 +1,14 @@
 //! What this computer has: processors, memory and possibly a GPU.
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::quantity::Size;
+use crate::windows;
 
 /// The part of a machine that does the calculations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -63,8 +65,10 @@ fn total_memory() -> Option<Size> {
 }
 
 fn find_gpu() -> Result<String> {
+    let is_from_windows = Path::new(windows::NVIDIA_SMI).exists();
+    let nvidia_smi = if is_from_windows { windows::NVIDIA_SMI } else { "nvidia-smi" };
     let query = ["--query-gpu=name,driver_version", "--format=csv,noheader"];
-    let names = output_of("nvidia-smi", &query).context("no NVIDIA GPU found")?;
+    let names = output_of(nvidia_smi, &query).context("no NVIDIA GPU found")?;
     let name = names.lines().next().context("no NVIDIA GPU found")?.trim().to_owned();
 
     let toolkit = output_of("nvidia-ctk", &["--version"])

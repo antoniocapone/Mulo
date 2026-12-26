@@ -15,16 +15,18 @@ libraries that it needs, such as `transformers`.
 - [docs/plan.md](docs/plan.md): the goal, the decisions and the measurements
   behind them.
 - [docs/protocol.md](docs/protocol.md): what nodes say to each other.
+- [docs/windows.md](docs/windows.md): how to use it on Windows.
 
 **State of the project:** a first version that works between machines on the
-same network that trust each other. It has been tried on processors only: nobody
-has run it on a GPU yet.
+same network that trust each other. It has been tried on Linux and on processors
+only: nobody has run it on a GPU yet, nor on Windows.
 
 ## Try it
 
 You need Linux, [Rust](https://rustup.rs), a C compiler such as `gcc`, and
 [Docker](https://docs.docker.com/engine/install/) 29 or newer, which
 [your user must be able to use](https://docs.docker.com/engine/install/linux-postinstall/).
+On Windows, [prepare a Linux](docs/windows.md) first.
 
 Clone this repository. In its folder, build the image that jobs run in, and the
 `mulo` command. This takes some minutes, and about 3 GB of disk:

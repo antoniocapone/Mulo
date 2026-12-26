@@ -5,6 +5,7 @@
 //! or altered on the way is recognised at once.
 
 use std::collections::{HashMap, HashSet};
+use std::error::Error;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::job::{UnitFile, total_size};
+use crate::job::UnitFile;
 use crate::quantity::Size;
 
 /// The name of a file: a fingerprint of its content.
@@ -30,17 +31,27 @@ pub struct FileHash(blake3::Hash);
 pub struct Store {
     folder: PathBuf,
     limit: Mutex<Size>,
-    /// How many reservations mention each file.
-    reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
+    reserved: Arc<Mutex<Reserved>>,
     /// Held by the unit that is receiving files, because others may need them
     /// too.
     pub arrivals: tokio::sync::Mutex<()>,
 }
 
+/// How many reservations mention each file. Its size is what others say, so it
+/// may have several.
+type Reserved = HashMap<(FileHash, u64), usize>;
+
 /// As long as this exists, its files are not deleted to make room for others.
 pub struct Reservation {
-    files: Vec<FileHash>,
-    reserved: Arc<Mutex<HashMap<FileHash, usize>>>,
+    files: Vec<(FileHash, u64)>,
+    reserved: Arc<Mutex<Reserved>>,
+}
+
+/// The files in use would take more than our owner allows.
+#[derive(Debug)]
+pub struct OverTheLimit {
+    in_use: u64,
+    limit: Size,
 }
 
 impl Store {
@@ -63,16 +74,10 @@ impl Store {
         *self.limit.lock().unwrap() = limit;
     }
 
-    /// Fails if there will never be room for so many bytes.
-    pub fn check_room_for(&self, size: u64) -> Result<()> {
+    /// Fails if so many bytes can never be in use together.
+    pub fn check_room_for(&self, in_use: u64) -> Result<(), OverTheLimit> {
         let limit = *self.limit.lock().unwrap();
-        ensure!(
-            size <= limit.0,
-            "there would be {} MB of files in use, but this node keeps at most {limit}: \
-             its owner can raise the limit with \"mulo share --cache\"",
-            size >> 20
-        );
-        Ok(())
+        if in_use <= limit.0 { Ok(()) } else { Err(OverTheLimit { in_use, limit }) }
     }
 
     pub fn path(&self, hash: FileHash) -> PathBuf {
@@ -190,46 +195,41 @@ impl Store {
     pub fn reserve(&self, files: &[UnitFile]) -> Result<Reservation> {
         let mut reserved = self.reserved.lock().unwrap();
         for file in files {
-            *reserved.entry(file.hash).or_default() += 1;
+            *reserved.entry((file.hash, file.size)).or_default() += 1;
         }
         // From here on, leaving early releases the files again.
         let reservation = Reservation {
-            files: files.iter().map(|file| file.hash).collect(),
+            files: files.iter().map(|file| (file.hash, file.size)).collect(),
             reserved: self.reserved.clone(),
         };
-        let protected = reserved.keys().copied().collect();
+        // This includes what other reservations are still waiting for.
+        let in_use = reserved.keys().fold(0, |total: u64, (_, size)| total.saturating_add(*size));
+        let protected = reserved.keys().map(|(hash, _)| *hash).collect();
         drop(reserved);
 
-        // The same content counts once, unless someone gives it two sizes.
-        let mut seen = HashSet::new();
-        let arriving =
-            files.iter().filter(|file| !self.has(file) && seen.insert((file.hash, file.size)));
-        self.make_room(total_size(arriving), &protected)?;
-        for hash in &reservation.files {
+        self.check_room_for(in_use)?;
+        self.make_room(in_use, &protected)?;
+        for (hash, _) in &reservation.files {
             self.mark_as_used(*hash);
         }
         Ok(reservation)
     }
 
-    /// Deletes the files that have not been used for longest, but only if this
-    /// makes enough room.
-    fn make_room(&self, needed: u64, protected: &HashSet<FileHash>) -> Result<()> {
-        let (mut in_use, mut deletable) = (needed, Vec::new());
+    /// Deletes the files that have not been used for longest, until there is room
+    /// for those `in_use`.
+    fn make_room(&self, in_use: u64, protected: &HashSet<FileHash>) -> Result<()> {
+        let mut deletable = Vec::new();
         for entry in fs::read_dir(&self.folder)? {
             let entry = entry?;
             // Files still being written have other names: leave them alone.
             let Ok(hash) = entry.file_name().to_string_lossy().parse::<FileHash>() else {
                 continue;
             };
-            let details = entry.metadata()?;
-            if protected.contains(&hash) {
-                in_use = in_use.saturating_add(details.len());
-            } else {
+            if !protected.contains(&hash) {
+                let details = entry.metadata()?;
                 deletable.push((details.modified()?, details.len(), entry.path()));
             }
         }
-        self.check_room_for(in_use)?;
-
         let limit = *self.limit.lock().unwrap();
         let mut total = in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
         deletable.sort();
@@ -254,16 +254,30 @@ impl Store {
 impl Drop for Reservation {
     fn drop(&mut self) {
         let mut reserved = self.reserved.lock().unwrap();
-        for hash in &self.files {
-            if let Some(count) = reserved.get_mut(hash) {
+        for file in &self.files {
+            if let Some(count) = reserved.get_mut(file) {
                 *count -= 1;
                 if *count == 0 {
-                    reserved.remove(hash);
+                    reserved.remove(file);
                 }
             }
         }
     }
 }
+
+impl fmt::Display for OverTheLimit {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "there would be {} MB of files in use, but this node keeps at most {}: its owner can \
+             raise the limit with \"mulo share --cache\"",
+            self.in_use >> 20,
+            self.limit
+        )
+    }
+}
+
+impl Error for OverTheLimit {}
 
 impl FromStr for FileHash {
     type Err = anyhow::Error;
@@ -407,9 +421,22 @@ mod tests {
         let _arriving = store.reserve(&[file("a new")]).unwrap();
         assert!(store.has(&in_use) && !store.has(&old));
 
-        let too_much = file("a more");
+        let too_much = file("other");
         assert!(store.reserve(std::slice::from_ref(&too_much)).is_err());
         drop(reservation);
         assert!(store.reserve(&[too_much]).is_ok());
+    }
+
+    #[test]
+    fn files_that_are_still_on_their_way_take_room_too() {
+        let (_folder, store) = store_of(10);
+        let (one, other) = (file("12345"), file("abcde"));
+        let _first = store.reserve(std::slice::from_ref(&one)).unwrap();
+        let second = store.reserve(&[one, other]).unwrap();
+        let too_much = file("a more");
+        let error = store.reserve(std::slice::from_ref(&too_much)).err().unwrap();
+        assert!(error.is::<OverTheLimit>(), "{error}");
+        drop(second);
+        assert!(store.reserve(&[file("a new")]).is_ok());
     }
 }

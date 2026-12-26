@@ -34,6 +34,7 @@ pub mod saving;
 pub mod scheduler;
 pub mod submit;
 pub mod team;
+pub mod units;
 
 // Checking what they did.
 pub mod audit;

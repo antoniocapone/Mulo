@@ -12,13 +12,17 @@ run = ["python", "/job/train.py", "--steps", "100"]
 seed = 1
 
 [inputs]
-data = "results/unet-draw/unit-0"
+train = "results/unet-draw/unit-0/train"
+test = "results/unet-draw/unit-0/test"
 
 [work]
 kind = "rounds"
 rounds = 5
 units = 1
 state = "checkpoint.safetensors"
+# With more units, each gets only a part of the pictures to learn from. All get
+# those of the test, which say how good the network is.
+divide = ["train/*"]
 
 [limits]
 gpu = "preferred"

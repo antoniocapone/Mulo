@@ -5,9 +5,10 @@
 //! steps give a better result, and different kinds of machine disagree.
 //!
 //! The programs are `train STEPS`, `infer STEPS`, `guess STEPS`, which never
-//! gives the same result twice, `stumble UNIT`, which fails at that unit, and
-//! `check 0`, for the results of `train`. A library may follow, as in `train 9
-//! timm`: without it the program fails, like a script that cannot import it.
+//! gives the same result twice, `stumble UNIT`, which fails at that unit, `list
+//! STEPS`, which tells what it finds in `/in`, and `check 0`, for the results of
+//! `train`. A library may follow, as in `train 9 timm`: without it the program
+//! fails, like a script that cannot import it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -88,6 +89,7 @@ impl Runner for FakeRunner {
             "stumble" if unit.unit == steps => Err("it has stumbled".into()),
             "infer" | "stumble" => Ok(("answers.json", self.infer(unit)?)),
             "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
+            "list" => Ok(("inputs.json", list(&unit.files)?)),
             "check" => self.check(unit)?.map(|()| ("verdict.json", b"{}".to_vec())),
             _ => Err(format!("there is no program \"{program}\"")),
         };
@@ -196,6 +198,13 @@ impl FakeRunner {
         let has_helped = distance_from_target(&after) < distance_from_target(&before);
         Ok(has_helped.then_some(()).ok_or("training did not help".into()))
     }
+}
+
+/// Where the unit finds its inputs.
+fn list(files: &[UnitFile]) -> Result<Vec<u8>> {
+    let paths = files.iter().map(|file| file.path.as_str());
+    let inputs: Vec<&str> = paths.filter(|path| path.starts_with("in/")).collect();
+    Ok(serde_json::to_vec(&inputs)?)
 }
 
 /// The numbers that the fake training looks for.

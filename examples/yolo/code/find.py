@@ -1,7 +1,6 @@
 """Finds things in new pictures with a trained YOLO network.
 
-Units share the pictures like dealt cards: with two units, unit 0 takes pictures
-0, 2, 4 and so on. That way every picture is done exactly once.
+Each unit does only a part of them, so every picture is done exactly once.
 """
 
 import argparse
@@ -21,10 +20,16 @@ from work_unit import DEVICE, INPUTS, RESULTS, UNIT, UNITS
 COLUMNS = ["picture", "name", "confidence", "left", "top", "right", "bottom"]
 
 
-def find_folder() -> Path:
-    """Returns the pictures that the job brings, or drawn ones that no training learns from."""
+def find_pictures() -> tuple[Path, list[Path]]:
+    """Returns a folder, and the pictures in it that are for this unit."""
     folder = INPUTS / "pictures"
-    return folder if folder.exists() else draw_pictures(TEMPORARY / "shapes", "val")
+    if folder.exists():
+        # Mulo has divided those that the job brings, as find.toml says.
+        return folder, list_pictures(folder)
+    # No training learns from these. All units draw the same, and share them like
+    # dealt cards: with two units, unit 0 takes pictures 0, 2, 4 and so on.
+    folder = draw_pictures(TEMPORARY / "shapes", "val")
+    return folder, list_pictures(folder)[UNIT::UNITS]
 
 
 def describe(found: Results) -> Iterator[list]:
@@ -41,8 +46,7 @@ def main() -> None:
 
     yolo = load_yolo(INPUTS / "state" / FILE_NAME)
     device = 0 if DEVICE == "cuda" else "cpu"
-    folder = find_folder()
-    pictures = list_pictures(folder)[UNIT::UNITS]
+    folder, pictures = find_pictures()
     rows = []
     for number, picture in enumerate(pictures):
         # Nothing comes back from a damaged picture, and ultralytics says which one it is.

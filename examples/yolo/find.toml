@@ -10,12 +10,15 @@ libraries = ["ultralytics-opencv-headless==8.4.258"]
 
 [inputs]
 state = "results/yolo-train/state"
-# Without this, the job draws the pictures that it looks at.
+# Without this, the job draws the pictures that it looks at. To use your own,
+# take away this "#" and the one before "divide".
 # pictures = "my-new-pictures"
 
 [work]
 kind = "map"
 units = 2
+# Each unit gets only a part of your pictures.
+# divide = ["pictures/*"]
 
 [limits]
 gpu = "preferred"

@@ -47,12 +47,15 @@ explained [below](#libraries).
 
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) goes through the job one round after the other.
-`run_round` in [scheduler.rs](../src/scheduler.rs) is the heart of the program:
-it hands out the units of a round and collects what comes back.
+[units.rs](../src/units.rs) splits a round into its units, and divides the data
+among them if the manifest says so. `run_round` in
+[scheduler.rs](../src/scheduler.rs) is the heart of the program: it hands out
+the units of a round and collects what comes back.
 [team.rs](../src/team.rs) knows the workers: it asks them for turns, and leaves
 out those that cannot help, or that our owner has not chosen for this job.
 [round.rs](../src/round.rs) knows the units: which ones are done, running or
-still to do.
+still to do. It prefers to give a worker those that it had in earlier rounds,
+because it already has their files.
 
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
@@ -376,6 +379,7 @@ them. Our owner may also choose other machines.
 | A unit fails twice, and only on one machine of someone else | That machine gets no more units of this job, and the unit is tried elsewhere |
 | The disk of a worker is almost full | Its units stop, because the last 2 GB are for its owner. They start again elsewhere |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
+| The files of other units leave a worker no room for those of one more | It is asked again as soon as one of its units ends, or after a minute |
 | Nobody can run the job | It waits for another node to arrive |
 | Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |
 | A friend shows receipts that do not fit those it showed before | Its work for our other friends stops counting here, and theirs for it. `mulo credits` says why. Jobs go on as usual |

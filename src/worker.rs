@@ -18,7 +18,7 @@ use crate::net::protocol::{Conversation, Message};
 use crate::node::Node;
 use crate::queue::Turn;
 use crate::runner::{MachineInfo, Outcome};
-use crate::store::Reservation;
+use crate::store::{OverTheLimit, Reservation};
 use crate::text::printable;
 
 /// How long a unit waits for others that are receiving files. After a minute
@@ -115,8 +115,9 @@ async fn use_turn(
     Ok(Some((unit, outcome)))
 }
 
-/// Receives the unit with its files. Returns nothing if the requester does not
-/// use its turn, usually because others have finished the work in the meantime.
+/// Receives the unit with its files. Returns nothing if there is no room for them
+/// now, or if the requester does not use its turn, usually because others have
+/// finished the work in the meantime.
 async fn receive_unit(
     node: &Node,
     needs: &Needs,
@@ -128,13 +129,19 @@ async fn receive_unit(
     // Our owner decides about libraries, so they cannot come without a word.
     let has_said_it = needs.libraries.is_some() || !libraries::are_among(&unit.files);
     ensure!(unit.needs == *needs && has_said_it, "the unit is not the one announced");
-    let files = node.store.reserve(&unit.files)?;
+    let files = match node.store.reserve(&unit.files) {
+        Err(error) if error.is::<OverTheLimit>() => {
+            conversation.say(&Message::NoRoom).await?;
+            return Ok(None);
+        }
+        files => files?,
+    };
     let _arrivals = wait_for_arrivals(node, &unit.files).await;
     conversation.fetch_missing(&unit.files, &node.store).await?;
     Ok(Some((*unit, files)))
 }
 
-/// Units that start together mostly need the same files. So they receive them
+/// Units that start together often need the same files. So they receive them
 /// one after the other, and only the first has anything to receive.
 async fn wait_for_arrivals<'a>(node: &'a Node, needed: &[UnitFile]) -> Option<MutexGuard<'a, ()>> {
     if needed.iter().all(|file| node.store.has(file)) {

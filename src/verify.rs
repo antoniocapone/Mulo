@@ -47,8 +47,8 @@ pub async fn find_fault(
         Ok(_) => Ok(None),
         Err(Failure::Unit(reason)) => Ok(Some(reason)),
         Err(Failure::Worker(error)) => Err(error.context("cannot run the job's check")),
-        // Nobody takes a machine back from its own owner.
-        Err(Failure::TakenBack) => bail!("the job's check was stopped"),
+        // Nobody takes a machine back from its own owner, and the files are here.
+        Err(Failure::TakenBack | Failure::NoRoom) => bail!("the job's check was stopped"),
     }
 }
 

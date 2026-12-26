@@ -35,7 +35,7 @@ units = 4
 | `run` | The command that every unit runs | |
 | `libraries` | What the scripts import that is not in the image, as [explained below](#its-libraries) | nothing |
 | `seed` | A number that all units receive, for their random choices | `0` |
-| `[inputs]` | Files or folders to give to every unit | nothing |
+| `[inputs]` | Files or folders for the units. Every unit gets all of them, or [a part](#its-data) | nothing |
 
 **What a unit finds.** Its inputs in `/in`: the folder above appears as
 `/in/data`. A single file also keeps its name, so `network = "yolo26n.pt"`
@@ -62,17 +62,45 @@ Your node sends the inputs to every machine that works on the job. A machine
 keeps the files that it has received, so each of them travels there only once,
 however many units, rounds and jobs need it.
 
-Every unit sees all the data, and its script chooses which part to use.
-[infer.py](../examples/unet/code/infer.py) deals the pictures like cards: with
-four units, each takes one picture in four.
-[train.py](../examples/unet/code/train.py) picks them at random, and every unit
-picks different ones.
+Every unit gets all the data, unless you say what to divide. This is how
+[infer.toml](../examples/unet/infer.toml) gives each unit only some of the
+pictures:
+
+    [inputs]
+    test = "results/unet-draw/unit-0/test"
+    weights = "results/unet-train/state"
+
+    [work]
+    kind = "map"
+    units = 4
+    divide = ["test/*"]
+
+The star means everything that is in `test`. Each file there goes to a single
+unit, and so does each folder, with all that it holds. Every unit gets as many of
+them, so it is best if they have about the same size. The weights go to all
+units, because `divide` does not name them. The script simply works on what it
+finds in `/in/test`, and does not have to ask which unit it is.
+
+- **Files that belong together** go to the same unit if their names are the same
+  up to the first dot. With `divide = ["photos/*", "labels/*"]`, whoever gets
+  `photos/0001.jpg` also gets `labels/0001.txt`.
+- **To divide what is further inside**, write a star for each level:
+  `data/train/*/*` divides the photos in `data/train/cat` and `data/train/dog`,
+  and everyone still gets `data/test`.
+- **A single file cannot be divided.** Save your data in several, at least as
+  many as there are units. [make_data.py](../examples/unet/code/make_data.py)
+  makes 16 of them.
+- **In a training**, a unit has the same part in every round, and if possible it
+  goes back to the machine that already has that part.
+- **Do not divide** what all units need. If you try several settings, for
+  example, each of them needs all the data.
 
 With a lot of data there are some limits to know:
 
-- All of them must fit in the space that each owner gives to the files of jobs,
-  on your machine too. `mulo share --cache 100GB` makes more room.
-- A job can have about a hundred thousand files, so pack small ones together.
+- They must fit in the space that each owner gives to the files of jobs. There
+  must be room for all of them on your machine, and on the others for what their
+  units get. `mulo share --cache 100GB` makes more.
+- A unit can get about a hundred thousand files, so pack small ones together.
 - Whoever lends you a machine can read what it receives.
 
 ## Its libraries
@@ -156,8 +184,8 @@ same time. Your script has to take care of two things, as
 - **All units begin with the same network.** In the first round there is no
   state yet, so set the random seed to `MULO_SEED` before you make the network.
   The average of networks that began differently is useless.
-- **Each unit picks different data**, for example with a random generator that
-  depends on `MULO_UNIT`.
+- **Each unit learns from different data.** [Divide them](#its-data), or let the
+  script pick them with a random generator that depends on `MULO_UNIT`.
 
 A round lasts as long as its slowest unit, so ask for as many units as you have
 machines of similar speed. A machine that would only keep the others waiting,
@@ -197,8 +225,9 @@ again, so you can change them first. What is done stays as it is:
 - **A training** goes on from the end of its last round, and a larger number of
   `rounds` makes it longer. A round that was interrupted starts again from its
   beginning, so with short rounds there is less to lose.
-- **Independent units** that are done are not repeated, so their number cannot
-  change. To have one done again, delete its folder from the results.
+- **Independent units** that are done are not repeated. So you cannot change how
+  many there are, nor add files to those that they divide. To have a unit done
+  again, delete its folder from the results.
 
 The job goes on where it ran before. `mulo resume` can also choose other
 machines, with `--on`, or let all of them take part, with `--anywhere`.

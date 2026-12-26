@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
-use crate::job::{UnitFile, Work, WorkUnit};
+use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::libraries;
 use crate::node::Node;
@@ -21,6 +21,7 @@ use crate::reduce;
 use crate::saving::ResultsFolder;
 use crate::scheduler::Scheduler;
 use crate::store::{Reservation, Store};
+use crate::units::{Division, Units};
 
 /// Where the units of a round find the state left by the previous one.
 const STATE_FOLDER: &str = "in/state/";
@@ -32,10 +33,14 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let is_new = job.progress.report().rounds.is_empty();
     let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
     let (files, _kept) = find_files(&node, &job).await?;
+    let division = Division::of(&job.manifest, files.iter().map(|file| file.path.as_str()))?;
+    if let Some(line) = division.describe() {
+        job.progress.tell(line);
+    }
 
     let mut scheduler = Scheduler::new(node.clone(), job.clone(), results);
     match &job.manifest.work {
-        Work::Map { .. } => run_units(&job, files, &mut scheduler).await?,
+        Work::Map { .. } => run_units(&job, files, &division, &mut scheduler).await?,
         Work::Rounds { state, .. } => {
             run_rounds(&job, files, state, &node.store, &mut scheduler).await?;
         }
@@ -101,10 +106,17 @@ async fn get_libraries(node: &Node, job: &Job) -> Result<Vec<UnitFile>> {
 }
 
 /// Runs the units that are left of a job without rounds.
-async fn run_units(job: &Job, files: Vec<UnitFile>, scheduler: &mut Scheduler) -> Result<()> {
+async fn run_units(
+    job: &Job,
+    files: Vec<UnitFile>,
+    division: &Division<'_>,
+    scheduler: &mut Scheduler,
+) -> Result<()> {
+    scheduler.results.check_division(division)?;
     let done_by = scheduler.results.units_done()?;
     tell_what_is_done(job, done_by.len() as u32, job.manifest.units_per_round(), "unit");
-    scheduler.run_round(units_of(job, &new_name(job), 0, files)?, &done_by).await?;
+    let units = Units::new(&job.manifest, &new_name(job), 0, files)?;
+    scheduler.run_round(units, &done_by).await?;
     Ok(())
 }
 
@@ -131,7 +143,8 @@ async fn run_rounds(
     let name = new_name(job);
     for round in done..all {
         scheduler.results.discard_round(round)?;
-        let units = units_of(job, &name, round, [inputs.as_slice(), &state].concat())?;
+        let files = [inputs.as_slice(), &state].concat();
+        let units = Units::new(&job.manifest, &name, round, files)?;
         let opinions = scheduler.run_round(units, &BTreeMap::new()).await?;
         let average = average_states(&opinions, state_name, store)?;
         scheduler.results.save_round(round, &opinions, &average)?;
@@ -152,23 +165,6 @@ fn tell_what_is_done(job: &Job, done: u32, all: u32, thing: &str) {
 /// so that two receipts for the same unit do not look like copies.
 fn new_name(job: &Job) -> String {
     format!("{}-{:08x}", job.manifest.job.name, rand::random::<u32>())
-}
-
-fn units_of(job: &Job, name: &str, round: u32, files: Vec<UnitFile>) -> Result<Vec<WorkUnit>> {
-    let manifest = &job.manifest;
-    let (needs, files) = (manifest.needs(&files)?, Arc::from(files));
-    let units = manifest.units_per_round();
-    let unit = |unit| WorkUnit {
-        job: name.to_owned(),
-        unit,
-        units,
-        round,
-        seed: manifest.job.seed,
-        needs: needs.clone(),
-        run: manifest.job.run.clone(),
-        files: Arc::clone(&files),
-    };
-    Ok((0..units).map(unit).collect())
 }
 
 /// Combines the states that the units of a round have arrived at into the one

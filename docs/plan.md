@@ -36,6 +36,7 @@ spreading work that is independent.
 | Every receipt names the one before it | Whoever hides or changes one is noticed. A blockchain would also make everyone agree, but here every node only decides about its own machine. [ConTrib](https://repository.tudelft.nl/record/uuid:8d215977-e879-4697-a545-1192765dcb47), from the university of Delft, is built in a similar way: 86,000 volunteers have created 137 million records with it |
 | A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
+| The author of a job says which data to divide, with a pattern such as `pictures/*` | A node does not know what a job computes, so it cannot tell what each unit is going to read |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
@@ -257,6 +258,18 @@ At first, when three units with `transformers` started together on another
 machine, each of them asked for all the files, and 608 MB travelled. Now the
 first one gets them for all: 207 MB.
 
+**A machine receives only what its units read**, if the author of the job says
+what to divide. Two real nodes share 67 MB of data, in 16 files. This is what
+reaches the one that has not sent the job:
+
+| Job | Every unit gets all the data | The units divide them |
+|---|---|---|
+| 4 independent units, of which it does two or three | 69 MB | 34 MB |
+| A training of 5 rounds, with a unit for each machine | 69 MB | 34 MB |
+
+In the training everything travels in the first round, because later each unit
+goes back to the machine that already has its files.
+
 **Rounds cost time, not quality.** We trained the YOLO in `examples/yolo` for 30
 epochs on 480 pictures, in different ways. `mAP50` goes from 0 to 1:
 
@@ -371,7 +384,6 @@ these are the first things to look at:
 - **macOS, and processors other than those of Intel and AMD.**
 - **Using the page from another device.**
 - **Images brought by jobs, and networks split across machines.**
-- **Sending each machine only the part of the data that it needs.**
 - **Saving an interrupted unit halfway.** It starts again from its beginning, so
   with short units there is less to lose.
 - **Moving a unit in time.** If it turns out that it will not end before its

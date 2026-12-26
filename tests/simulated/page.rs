@@ -95,7 +95,7 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
         (&json!(["code"]), &json!(["job.toml"]))
     );
     let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
-    assert_eq!(plan["work"], json!({"kind": "map", "units": 4}));
+    assert_eq!(plan["work"], json!({"kind": "map", "units": 4, "divide": []}));
     assert_eq!(plan["problem_here"], json!(null));
 
     let submit = json!({"manifest": manifest, "results": plan["results"], "follow": false});

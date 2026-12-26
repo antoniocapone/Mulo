@@ -9,7 +9,8 @@ run = ["python", "/job/train.py", "--steps", "200", "--learning-rates", "0.001",
 seed = 1
 
 [inputs]
-data = "results/unet-draw/unit-0"
+train = "results/unet-draw/unit-0/train"
+test = "results/unet-draw/unit-0/test"
 
 [work]
 kind = "map"

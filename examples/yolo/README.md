@@ -41,7 +41,8 @@ You can add other
 in the same way, such as `batch=32`. With larger batches than that, also add
 `workers=2`, or they will not fit in the memory that processes can share.
 
-`find.toml` has a similar line, for the pictures to look at.
+`find.toml` has two such lines. One says where the pictures to look at are, and
+the other gives each unit only a part of them. Take away both `#`.
 
 ## Start from a trained network
 

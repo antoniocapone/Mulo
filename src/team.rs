@@ -2,6 +2,7 @@
 //! ones to leave out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,8 +53,11 @@ struct Member {
     last_work: Option<f64>,
     /// How many times in a row it has failed.
     failures: u32,
-    /// Its owner has taken it back, so it gets nothing before this time.
+    /// Its owner has taken it back, or it has no room for the files of one more
+    /// unit. So it gets nothing before this time.
     resting_until: Option<Instant>,
+    /// Our owner knows that it could run more units if it had more room.
+    has_lacked_room: bool,
     /// Why it gets no units, if so.
     problem: Option<Problem>,
 }
@@ -186,6 +190,20 @@ impl Team {
         member.resting_until = Some(Instant::now() + TIME_TO_ASK_AGAIN);
     }
 
+    /// The files of other units leave no room for those of one more. It is worth
+    /// asking again after a while, or once it has done one of ours.
+    pub fn wait_for_room_on(&mut self, worker: NodeId) {
+        self.leave_alone(worker);
+        let member = self.members.entry(worker).or_default();
+        if !mem::replace(&mut member.has_lacked_room, true) {
+            self.job.progress.tell(format!(
+                "{} has no room for the files of more units at once: its owner can change this \
+                 with \"mulo share --cache\"",
+                self.node.name_of(worker)
+            ));
+        }
+    }
+
     pub fn count_failure(&mut self, worker: NodeId, error: &anyhow::Error) {
         let member = self.members.entry(worker).or_default();
         member.failures += 1;
@@ -200,6 +218,7 @@ impl Team {
         let member = self.members.entry(worker).or_default();
         member.failures = 0;
         member.last_work = Some(work);
+        member.resting_until = None;
     }
 
     pub fn exclude_liar(&mut self, worker: NodeId) {

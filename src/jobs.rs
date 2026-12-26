@@ -310,7 +310,7 @@ impl Job {
     fn check_that_it_fits(&self, manifest: &Manifest, rounds_done: u32) -> Result<()> {
         let path = self.path.display();
         match (&self.manifest.work, &manifest.work) {
-            (Work::Map { units: before }, Work::Map { units: now }) => ensure!(
+            (Work::Map { units: before, .. }, Work::Map { units: now, .. }) => ensure!(
                 before == now,
                 "{path} now splits the job into {} instead of {before}, so what is done would be \
                  of no use: submit it as a new job",
@@ -344,7 +344,7 @@ impl Job {
             (Some(End::Failed(reason)), _) => format!("failed: {reason}"),
             (Some(End::Cancelled), _) => "cancelled".into(),
             (Some(End::Interrupted), _) => "interrupted until the node starts again".into(),
-            (None, Work::Map { units }) => {
+            (None, Work::Map { units, .. }) => {
                 let done = report.rounds.iter().flatten().filter(|unit| is_done(unit)).count();
                 format!("{done} of {} done", count(*units, "unit"))
             }

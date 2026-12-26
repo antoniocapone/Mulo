@@ -1,5 +1,7 @@
 """Reads the pictures drawn by make_data.py and scores a model on them."""
 
+from pathlib import Path
+
 import numpy as np
 import torch
 from torch.nn import functional
@@ -8,10 +10,17 @@ from work_unit import DEVICE, INPUTS
 
 
 def load_pictures(name: str) -> tuple[torch.Tensor, torch.Tensor]:
-    """Returns images and masks as numbers between 0 and 1."""
-    images = np.load(INPUTS / "data" / f"{name}_images.npy")
-    masks = np.load(INPUTS / "data" / f"{name}_masks.npy")
+    """Returns images and masks as numbers between 0 and 1.
+
+    They are all that this unit has got. Others may have got other files.
+    """
+    images = join_files(INPUTS / name, "images")
+    masks = join_files(INPUTS / name, "masks")
     return as_network_input(images) / 255, as_network_input(masks)
+
+
+def join_files(folder: Path, kind: str) -> np.ndarray:
+    return np.concatenate([np.load(path) for path in sorted(folder.glob(f"*.{kind}.npy"))])
 
 
 def as_network_input(pictures: np.ndarray) -> torch.Tensor:

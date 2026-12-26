@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
+use crate::units::{self, Division};
+
+/// This is a month of work for a machine, if each takes half a minute. With a
+/// number that is too large by mistake, the node would run out of memory.
+const MOST_UNITS: u32 = 100_000;
 
 /// The file that describes a job, such as `examples/unet/train.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,7 +57,12 @@ pub struct Program {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Work {
     /// Units that do not depend on each other.
-    Map { units: u32 },
+    Map {
+        units: u32,
+        /// The inputs of which each unit gets only a part, such as `images/*`.
+        #[serde(default)]
+        divide: Vec<String>,
+    },
     /// The units of a round all start from the same state. The states they
     /// arrive at are averaged, and the next round starts from there.
     Rounds {
@@ -60,6 +70,8 @@ pub enum Work {
         units: u32,
         /// The result that holds the state, such as `checkpoint.safetensors`.
         state: String,
+        #[serde(default)]
+        divide: Vec<String>,
     },
 }
 
@@ -120,7 +132,6 @@ pub struct WorkUnit {
     pub seed: u64,
     pub needs: Needs,
     pub run: Vec<String>,
-    /// All units of a round share this list, which may be long.
     pub files: Arc<[UnitFile]>,
 }
 
@@ -185,7 +196,10 @@ impl Manifest {
         for library in &manifest.job.libraries {
             libraries::name_in(library)?;
         }
-        ensure!(manifest.units_per_round() > 0, "\"units\" must be at least 1");
+        ensure!(
+            (1..=MOST_UNITS).contains(&manifest.units_per_round()),
+            "\"units\" must be between 1 and {MOST_UNITS}"
+        );
         ensure!(manifest.rounds() > 0, "\"rounds\" must be at least 1");
         ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
         ensure!(
@@ -201,6 +215,9 @@ impl Manifest {
             ensure!(is_plain_name(name), "the input \"{name}\" must be named with a plain word");
             ensure!(name != "result", "the name \"result\" is reserved for \"check\"");
         }
+        for pattern in manifest.divide() {
+            units::check_pattern(pattern, &manifest)?;
+        }
         Ok(manifest)
     }
 
@@ -213,7 +230,14 @@ impl Manifest {
 
     pub fn units_per_round(&self) -> u32 {
         match self.work {
-            Work::Map { units } | Work::Rounds { units, .. } => units,
+            Work::Map { units, .. } | Work::Rounds { units, .. } => units,
+        }
+    }
+
+    /// The inputs of which each unit gets only a part.
+    pub fn divide(&self) -> &[String] {
+        match &self.work {
+            Work::Map { divide, .. } | Work::Rounds { divide, .. } => divide,
         }
     }
 
@@ -236,7 +260,8 @@ impl Manifest {
         for (name, path) in &self.inputs {
             sources.extend(find_files(path, &format!("in/{name}"))?);
         }
-        // Better to know now than when the disk is full.
+        // Better to know now than when everything is copied, or the disk is full.
+        Division::of(self, sources.iter().map(|(_, path)| path.as_str()))?;
         store.check_room_for(sources.iter().map(|(source, _)| size_of(source)).sum())?;
 
         let add = |(source, path): (PathBuf, String)| {
@@ -342,6 +367,15 @@ mod tests {
     }
 
     #[test]
+    fn a_number_of_units_that_no_node_could_keep_track_of_is_refused() {
+        for units in ["0", "4000000000"] {
+            let work = TRAINING.replace("units = 2", &format!("units = {units}"));
+            let error = Manifest::parse(&work).unwrap_err().to_string();
+            assert_eq!(error, "\"units\" must be between 1 and 100000");
+        }
+    }
+
+    #[test]
     fn a_misspelled_word_in_a_manifest_is_not_ignored() {
         let error = Manifest::parse(&TRAINING.replace("rounds =", "round =")).unwrap_err();
         assert!(format!("{error:#}").contains("round"), "{error:#}");
@@ -356,6 +390,28 @@ mod tests {
         assert_eq!(with("timm>=1").unwrap().job.libraries, ["timm>=1"]);
         let error = with("http://evil/timm.whl").unwrap_err();
         assert!(format!("{error:#}").contains("is not a library"), "{error:#}");
+    }
+
+    #[test]
+    fn a_manifest_can_only_divide_its_inputs() {
+        let with = |pattern: &str| {
+            let inputs = "[inputs]\ndata = \"data\"\nstate = \"state\"";
+            Manifest::parse(&format!("{TRAINING}\ndivide = [\"{pattern}\"]\n{inputs}"))
+        };
+        for right in ["data/*", "data/train/*", "data/*/*"] {
+            assert_eq!(with(right).unwrap().divide(), [right]);
+        }
+        for (wrong, reason) in [
+            ("data", "must end with \"/*\""),
+            ("data/*.png", "must end with \"/*\""),
+            ("date/*", "must begin with the name of an input"),
+            ("*/*", "must begin with the name of an input"),
+            ("data/part-*/*", "can only take the place of a whole name"),
+            ("state/*", "begin with the same state"),
+        ] {
+            let error = with(wrong).unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]
@@ -394,6 +450,18 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().join("store"), Size(30)).unwrap();
         assert!(job_in(folder.path()).collect_files(&store).is_err());
+        assert_eq!(fs::read_dir(folder.path().join("store")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn data_that_cannot_be_divided_are_refused_before_anything_is_copied() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("store"), Size::gigabytes(1)).unwrap();
+        let mut job = job_in(folder.path());
+        let Work::Rounds { divide, .. } = &mut job.work else { unreachable!() };
+        divide.push("data/*".into());
+        let error = job.collect_files(&store).unwrap_err().to_string();
+        assert!(error.starts_with("2 units cannot share 1 item in data/*"), "{error}");
         assert_eq!(fs::read_dir(folder.path().join("store")).unwrap().count(), 0);
     }
 }

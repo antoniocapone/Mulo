@@ -53,6 +53,8 @@ pub enum Message {
     Ended(Outcome),
     /// Worker: my owner has taken this machine back, so I have stopped.
     TakenBack,
+    /// Worker: the files of other units leave no room for yours, for now.
+    NoRoom,
     /// Requester: your results are good, and this is what they are worth.
     Accept { credits: f64 },
     /// Whoever wants to know what others did for us: show me your receipts after
@@ -66,6 +68,11 @@ pub enum Message {
 /// Nothing went wrong.
 #[derive(Debug)]
 pub struct TakenBack;
+
+/// The error of a requester whose worker has no room for one more unit, for now.
+/// Nothing went wrong here either.
+#[derive(Debug)]
+pub struct NoRoom;
 
 /// One side of a conversation. When either side drops its own, the other side
 /// notices, whatever it was doing.
@@ -203,6 +210,7 @@ pub fn instead_of_an_answer(message: Message) -> anyhow::Error {
     match message {
         Message::Refuse { reason } => anyhow!(printable(&reason)),
         Message::TakenBack => anyhow!(TakenBack),
+        Message::NoRoom => anyhow!(NoRoom),
         _ => anyhow!("it said something out of place"),
     }
 }
@@ -210,6 +218,12 @@ pub fn instead_of_an_answer(message: Message) -> anyhow::Error {
 impl fmt::Display for TakenBack {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(formatter, "its owner has taken it back")
+    }
+}
+
+impl fmt::Display for NoRoom {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "it has no room for the files of one more unit")
     }
 }
 
@@ -269,6 +283,7 @@ mod tests {
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
             json!("TakenBack"),
+            json!("NoRoom"),
             json!({"Accept": {"credits": 6012.5}}),
             json!({"ShowReceipts": {"after": 53}}),
             json!({"Receipts": [{"text": "{}", "signature": vec![0; 64]}]}),

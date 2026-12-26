@@ -56,9 +56,11 @@ unit, and it ends when either side closes it. The code is in
     closes
 
 What a unit needs is an image, the names of the libraries that it brings and the
-Python that they are for, room for its files, and its limits.
+Python that they are for, room for its files, and its limits. The requester only
+chooses a unit once it has the turn. So if the units divide the data, it asks
+for as much room as the largest part takes.
 
-Units that start together mostly need the same files. So a worker receives files
+Units that start together often need the same files. So a worker receives files
 for one unit at a time, and then the others are missing little or nothing.
 
 The last answer may take a while, if the requester asks another machine to
@@ -69,6 +71,9 @@ Other endings are possible:
 - the worker cannot help: it answers `Refuse {reason}`, and the requester asks
   again after a minute;
 - the requester no longer needs the turn: it closes without `Run`;
+- the files of other units leave no room for those of this one: the worker says
+  `NoRoom` instead of `SendFiles`, and the requester asks again as soon as one
+  of its units ends there, or after a minute;
 - the owner of the worker takes the machine back: the worker stops the unit and
   says `TakenBack`. There is nothing to send or to pay, and nobody has done
   anything wrong;

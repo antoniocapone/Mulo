@@ -1,7 +1,7 @@
 """Finds the ellipses in new pictures with a trained U-Net.
 
-Units share the pictures like dealt cards: with four units, unit 0 takes
-pictures 0, 4, 8 and so on. That way every picture is done exactly once.
+Each unit does all the pictures that it finds. Mulo gives every picture to only
+one of them, because infer.toml says to divide them.
 """
 
 import json
@@ -29,9 +29,6 @@ def main() -> None:
     checkpoint.load_checkpoint(work_unit.INPUTS / "weights" / checkpoint.FILE_NAME, model)
 
     images, masks = load_pictures("test")
-    images = images[work_unit.UNIT :: work_unit.UNITS]
-    masks = masks[work_unit.UNIT :: work_unit.UNITS]
-
     marked = (model(images) > 0).cpu().numpy()[:, 0]
     np.save(work_unit.RESULTS / "masks.npy", marked.astype(np.uint8))
     save_preview(images.cpu().numpy()[:, 0], masks.cpu().numpy()[:, 0], marked)

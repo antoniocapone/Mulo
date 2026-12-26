@@ -4,7 +4,7 @@
 //! makes sure that what comes back is right, and pays for it. If it is dropped,
 //! everything it started stops, on every machine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,6 +24,7 @@ use crate::round::Round;
 use crate::runner::MachineInfo;
 use crate::saving::ResultsFolder;
 use crate::team::Team;
+use crate::units::Units;
 use crate::verify;
 
 /// Machines that are free answer in this time. At the start of a round we wait
@@ -42,6 +43,9 @@ pub struct Scheduler {
     team: Team,
     /// Workers that are ready for a unit.
     granted: Vec<GrantedTurn>,
+    /// The units that each machine has got so far. If the next round gives it the
+    /// same ones, it already has their part of the data.
+    known_units: BTreeMap<NodeId, BTreeSet<u32>>,
     /// Whether repeating units helps to find who is wrong. It does not if the
     /// job gives a different result every time, or if nobody else may run it.
     repeating_helps: bool,
@@ -63,6 +67,7 @@ struct Help {
 
 /// The round that is under way. Dropping it stops the units still running.
 struct CurrentRound {
+    units: Units,
     round: Round,
     audit: Audit,
     runs: JoinSet<Result<EndOfRun>>,
@@ -74,14 +79,14 @@ struct CurrentRound {
 
 struct EndOfRun {
     turn: GrantedTurn,
-    unit: WorkUnit,
+    unit: u32,
     result: Result<Delivery, Failure>,
 }
 
 /// A worker whose results are good, as far as we know.
 struct Unpaid {
     turn: GrantedTurn,
-    unit: WorkUnit,
+    unit: u32,
     work: f64,
 }
 
@@ -91,6 +96,7 @@ impl Scheduler {
             team: Team::new(node.clone(), job.clone()),
             results,
             granted: Vec::new(),
+            known_units: BTreeMap::new(),
             repeating_helps: job.only_on.len() != 1,
             price: Price::default(),
             helpers: BTreeMap::new(),
@@ -104,13 +110,12 @@ impl Scheduler {
     /// someone, and saves their results. Returns what they gave back, in order.
     pub async fn run_round(
         &mut self,
-        units: Vec<WorkUnit>,
+        units: Units,
         done_by: &BTreeMap<u32, NodeId>,
     ) -> Result<Vec<Opinion>> {
-        // The units of a round differ only in their number.
-        let (number, needs) = (units[0].round, units[0].needs.clone());
         let mut current = CurrentRound {
-            round: Round::new(units, done_by),
+            round: Round::new(units.count(), done_by),
+            units,
             audit: Audit::new(self.node.id, self.job.manifest.verify.tolerance.is_some()),
             runs: JoinSet::new(),
             unpaid: Vec::new(),
@@ -119,16 +124,16 @@ impl Scheduler {
         };
         while !self.is_finished(&current) {
             let can_help = |worker, machine: Option<&_>| current.has_work_for(worker, machine);
-            self.team.ask_for_turns(&needs, can_help);
+            self.team.ask_for_turns(current.units.needs(), can_help);
             self.explain_the_wait(&current);
             self.wait_for_something(&mut current).await?;
             self.hand_out_units(&mut current);
             self.settle(&mut current).await?;
-            self.job.progress.show_units(number, current.round.states());
+            self.job.progress.show_units(current.units.round(), current.round.states());
         }
 
         for (unit, opinions) in current.audit.disputes() {
-            let (label, names) = (self.describe(unit), self.names_of(opinions));
+            let (label, names) = (self.describe(unit, &current), self.names_of(opinions));
             self.tell(format!("{label}: {names} disagree, and nobody can say who is right"));
             self.repeating_helps = false;
         }
@@ -201,14 +206,16 @@ impl Scheduler {
         turns.retain(|turn| self.team.is_welcome(turn.worker));
         turns.sort_by(|a, b| b.machine.speed.total_cmp(&a.machine.speed));
         for turn in turns {
+            let (worker, speed) = (turn.worker, turn.machine.speed);
+            let known = self.known_units.entry(worker).or_default();
             // Second opinions come first: the sooner a liar is found, the less
             // there is to do again.
-            if let Some(unit) = current.audit.hand_out(turn.worker, &turn.machine) {
-                current.round.is_repeated_by(unit.unit, turn.worker, turn.machine.speed);
+            if let Some(unit) = current.audit.hand_out(worker, &turn.machine) {
+                current.round.is_repeated_by(unit, worker, speed);
                 self.start(unit, turn, "repeating it, to compare the results", current);
-            } else if let Some(unit) = current.round.hand_out(turn.worker, turn.machine.speed) {
-                let repeat = self.should_be_repeated(turn.worker);
-                current.audit.first_run(&unit, turn.worker, &turn.machine, repeat);
+            } else if let Some(unit) = current.round.hand_out(worker, speed, known) {
+                let repeat = self.should_be_repeated(worker);
+                current.audit.first_run(unit, worker, &turn.machine, repeat);
                 self.start(unit, turn, "started", current);
             }
         }
@@ -225,13 +232,15 @@ impl Scheduler {
     /// Gives a unit to a worker. `what` is the news once the unit has started.
     fn start(
         &mut self,
-        unit: WorkUnit,
+        unit: u32,
         turn: GrantedTurn,
         what: &'static str,
         current: &mut CurrentRound,
     ) {
         self.has_explained = false;
-        let label = format!("{} on {}", self.describe(&unit), self.node.name_of(turn.worker));
+        self.known_units.entry(turn.worker).or_default().insert(unit);
+        let name = self.node.name_of(turn.worker);
+        let label = format!("{} on {name}", self.describe(unit, current));
         let (progress, device) = (self.job.progress.clone(), turn.machine.device.name());
         let tell = move |news| {
             progress.tell(match news {
@@ -239,8 +248,8 @@ impl Scheduler {
                 News::Line(line) => format!("{label}: {line}"),
             });
         };
-        let check = self.job.manifest.verify.check.clone();
-        current.runs.spawn(run_and_check(self.node.clone(), turn, unit, check, tell));
+        let (node, check) = (self.node.clone(), self.job.manifest.verify.check.clone());
+        current.runs.spawn(run_and_check(node, turn, current.units.unit(unit), check, tell));
     }
 
     async fn handle_end(&mut self, end: EndOfRun, current: &mut CurrentRound) -> Result<()> {
@@ -252,19 +261,19 @@ impl Scheduler {
         }
         let delivery = match result {
             Ok(delivery) => delivery,
-            Err(failure) => return self.handle_failure(turn, &unit, failure, current).await,
+            Err(failure) => return self.handle_failure(turn, unit, failure, current).await,
         };
         self.team.count_success(worker, delivery.work);
         if worker == self.node.id {
             self.price.learn(delivery.work, true);
         } else {
             self.helpers.entry(worker).or_default().units += 1;
-            current.unpaid.push(Unpaid { turn, unit: unit.clone(), work: delivery.work });
+            current.unpaid.push(Unpaid { turn, unit, work: delivery.work });
         }
         let opinion = Opinion { worker, delivery };
-        current.round.finished(unit.unit, opinion.clone());
-        if let Some(opinions) = current.audit.hear(unit.unit, opinion) {
-            self.compare(&unit, opinions, current).await?;
+        current.round.finished(unit, opinion.clone());
+        if let Some(opinions) = current.audit.hear(unit, opinion) {
+            self.compare(unit, opinions, current).await?;
         }
         Ok(())
     }
@@ -273,15 +282,15 @@ impl Scheduler {
     async fn handle_failure(
         &mut self,
         turn: GrantedTurn,
-        unit: &WorkUnit,
+        unit: u32,
         failure: Failure,
         current: &mut CurrentRound,
     ) -> Result<()> {
         let worker = turn.worker;
-        let (label, name) = (self.describe(unit), self.node.name_of(worker));
+        let (label, name) = (self.describe(unit, current), self.node.name_of(worker));
         match failure {
             Failure::Unit(reason) => {
-                let failed_on = current.round.failed(unit.unit, worker);
+                let failed_on = current.round.failed(unit, worker);
                 let has_failed_again = failed_on.len() >= MOST_FAILURES;
                 // One machine cannot make the job of another fail, by mistake or
                 // on purpose, as long as somebody else can try.
@@ -307,28 +316,29 @@ impl Scheduler {
                 self.tell(format!("{name} has stopped {label}: its owner has taken it back"));
                 self.team.leave_alone(worker);
             }
+            Failure::NoRoom => self.team.wait_for_room_on(worker),
         }
-        current.round.stopped(unit.unit, worker);
-        current.audit.withdraw(unit.unit, worker);
+        current.round.stopped(unit, worker);
+        current.audit.withdraw(unit, worker);
         Ok(())
     }
 
     /// Compares what several machines gave back for the same unit.
     async fn compare(
         &mut self,
-        unit: &WorkUnit,
+        unit: u32,
         opinions: Vec<Opinion>,
         current: &mut CurrentRound,
     ) -> Result<()> {
         let us = self.node.id;
-        let (label, names) = (self.describe(unit), self.names_of(&opinions));
+        let (label, names) = (self.describe(unit, current), self.names_of(&opinions));
         let ours = opinions.iter().find(|opinion| opinion.worker == us).cloned();
         let (tolerance, store) = (self.job.manifest.verify.tolerance, self.node.store.clone());
         let judge = move || audit::judge(&opinions, us, tolerance, &store);
         match tokio::task::spawn_blocking(judge).await?? {
             Verdict::Settled { right, wrong } => {
-                current.audit.close(unit.unit);
-                current.round.confirm(unit.unit, right[0].clone());
+                current.audit.close(unit);
+                current.round.confirm(unit, right[0].clone());
                 for Opinion { worker, .. } in right.iter().filter(|right| right.worker != us) {
                     self.node.ledger.record_confirmed(*worker)?;
                     self.helpers.entry(*worker).or_default().confirmed += 1;
@@ -344,7 +354,7 @@ impl Scheduler {
                 ));
                 // Until then, what we did ourselves is the best we have.
                 if let Some(ours) = ours {
-                    current.round.confirm(unit.unit, ours);
+                    current.round.confirm(unit, ours);
                 }
             }
             Verdict::NotRepeatable => {
@@ -373,7 +383,7 @@ impl Scheduler {
         current.audit.forget(liar);
         let again = current.round.take_back_from(liar);
         for unit in &again {
-            self.results.discard(unit)?;
+            self.results.discard(current.units.round(), *unit)?;
         }
         let again = match again.len() {
             0 => String::new(),
@@ -397,9 +407,9 @@ impl Scheduler {
     async fn settle(&mut self, current: &mut CurrentRound) -> Result<()> {
         let is_settled = |unit| !current.audit.is_watching(unit);
         for (unit, opinion) in current.round.take_unsaved(is_settled) {
-            self.results.save(&unit, &opinion)?;
+            self.results.save(current.units.round(), unit, &opinion)?;
         }
-        let unpaid = current.unpaid.extract_if(.., |unpaid| is_settled(unpaid.unit.unit));
+        let unpaid = current.unpaid.extract_if(.., |unpaid| is_settled(unpaid.unit));
         self.pay(unpaid.collect()).await
     }
 
@@ -430,10 +440,10 @@ impl Scheduler {
         self.job.progress.tell(line);
     }
 
-    fn describe(&self, unit: &WorkUnit) -> String {
+    fn describe(&self, unit: u32, current: &CurrentRound) -> String {
         match self.job.manifest.work {
-            Work::Map { .. } => format!("unit {}", unit.unit),
-            Work::Rounds { .. } => format!("round {}, unit {}", unit.round, unit.unit),
+            Work::Map { .. } => format!("unit {unit}"),
+            Work::Rounds { .. } => format!("round {}, unit {unit}", current.units.round()),
         }
     }
 
@@ -471,5 +481,5 @@ async fn run_and_check(
             result = Err(Failure::Worker(anyhow!("the job's check refuses it: {fault}")));
         }
     }
-    Ok(EndOfRun { turn, unit, result })
+    Ok(EndOfRun { turn, unit: unit.unit, result })
 }

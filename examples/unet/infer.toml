@@ -8,12 +8,14 @@ code = "code"
 run = ["python", "/job/infer.py"]
 
 [inputs]
-data = "results/unet-draw/unit-0"
+test = "results/unet-draw/unit-0/test"
 weights = "results/unet-train/state"
 
 [work]
 kind = "map"
 units = 4
+# Each unit gets only a part of the pictures.
+divide = ["test/*"]
 
 [limits]
 gpu = "preferred"

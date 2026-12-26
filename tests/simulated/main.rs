@@ -7,6 +7,7 @@ mod batteries;
 mod cheaters;
 mod choosing;
 mod credits;
+mod dividing;
 mod jobs;
 mod libraries;
 mod measurements;

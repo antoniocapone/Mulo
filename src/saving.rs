@@ -15,10 +15,11 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::audit::Opinion;
 use crate::diary::Diary;
-use crate::job::{UnitFile, Work, WorkUnit};
+use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::store::{Reservation, Store};
+use crate::units::Division;
 
 /// The folder of one job. Nobody else uses it, so nothing is ever overwritten.
 pub struct ResultsFolder {
@@ -78,29 +79,41 @@ impl ResultsFolder {
         Ok(done_by)
     }
 
+    /// Takes note of how the data are divided. Fails if units that are done got
+    /// other parts of them: some items would never be used, and some twice.
+    pub fn check_division(&self, division: &Division) -> Result<()> {
+        let (before, now) = (self.diary.division_of(self.job)?, division.fingerprint()?);
+        ensure!(
+            before == now || self.units_done()?.is_empty(),
+            "the data are no longer divided as before, so what is done would be of no use: submit \
+             it as a new job"
+        );
+        self.diary.remember_division(self.job, now)
+    }
+
     /// Saves what a unit gave back, in place of what an interrupted attempt may
     /// have left. The state is left out, because it only matters once it is
     /// averaged with the others.
-    pub fn save(&self, unit: &WorkUnit, opinion: &Opinion) -> Result<()> {
-        self.discard(unit)?;
-        let folder = self.folder_of(unit.round, unit.unit);
+    pub fn save(&self, round: u32, unit: u32, opinion: &Opinion) -> Result<()> {
+        self.discard(round, unit)?;
+        let folder = self.folder_of(round, unit);
         for file in &opinion.delivery.results {
             if Some(&file.path) != self.state.as_ref() {
                 self.store.copy_out(file, &folder.join(file.safe_path()?))?;
             }
         }
         if self.state.is_none() {
-            self.diary.unit_is_done(self.job, unit.unit, opinion.worker)?;
+            self.diary.unit_is_done(self.job, unit, opinion.worker)?;
         }
         Ok(())
     }
 
     /// Deletes what a unit gave back, because it turned out to be wrong.
-    pub fn discard(&self, unit: &WorkUnit) -> Result<()> {
+    pub fn discard(&self, round: u32, unit: u32) -> Result<()> {
         if self.state.is_none() {
-            self.diary.unit_is_not_done(self.job, unit.unit)?;
+            self.diary.unit_is_not_done(self.job, unit)?;
         }
-        delete_folder(&self.folder_of(unit.round, unit.unit))
+        delete_folder(&self.folder_of(round, unit))
     }
 
     /// Deletes what an interrupted round may have left. When it starts again, it
@@ -169,7 +182,7 @@ mod tests {
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::quantity::Size;
     use crate::requester::Delivery;
-    use crate::round::tests::{someone, unit};
+    use crate::round::tests::someone;
 
     const STATE: &str = "state.safetensors";
 
@@ -211,13 +224,13 @@ mod tests {
     #[test]
     fn independent_units_save_everything_and_rounds_leave_the_state_out() {
         let independent = setting(manifest(INDEPENDENT));
-        independent.results.save(&unit(1), &independent.opinion).unwrap();
+        independent.results.save(0, 1, &independent.opinion).unwrap();
         assert!(
             independent.has("unit-1/scores.json") && independent.has("unit-1/state.safetensors")
         );
 
         let training = setting(manifest(TRAINING));
-        training.results.save(&unit(1), &training.opinion).unwrap();
+        training.results.save(0, 1, &training.opinion).unwrap();
         assert!(training.has("round-0/unit-1/scores.json"));
         assert!(!training.has("round-0/unit-1/state.safetensors"));
     }
@@ -225,10 +238,10 @@ mod tests {
     #[test]
     fn what_turned_out_to_be_wrong_is_deleted_and_no_longer_done() {
         let job = setting(manifest(INDEPENDENT));
-        job.results.save(&unit(0), &job.opinion).unwrap();
-        job.results.save(&unit(1), &job.opinion).unwrap();
-        job.results.discard(&unit(0)).unwrap();
-        job.results.discard(&unit(0)).unwrap();
+        job.results.save(0, 0, &job.opinion).unwrap();
+        job.results.save(0, 1, &job.opinion).unwrap();
+        job.results.discard(0, 0).unwrap();
+        job.results.discard(0, 0).unwrap();
         assert!(!job.has("unit-0") && job.has("unit-1"));
         assert_eq!(job.results.units_done().unwrap(), BTreeMap::from([(1, someone(1))]));
     }
@@ -241,7 +254,7 @@ mod tests {
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "").unwrap();
         }
-        job.results.save(&unit(1), &job.opinion).unwrap();
+        job.results.save(0, 1, &job.opinion).unwrap();
         assert!(job.has("round-0/unit-1/scores.json") && !job.has("round-0/unit-1/half.json"));
         job.results.discard_round(0).unwrap();
         job.results.discard_round(0).unwrap();
@@ -251,8 +264,8 @@ mod tests {
     #[test]
     fn a_unit_whose_results_were_deleted_is_not_done() {
         let job = setting(manifest(INDEPENDENT));
-        for number in 0..3 {
-            job.results.save(&unit(number), &job.opinion).unwrap();
+        for unit in 0..3 {
+            job.results.save(0, unit, &job.opinion).unwrap();
         }
         fs::remove_dir_all(job.results.path.join("unit-1")).unwrap();
         let done: Vec<u32> = job.results.units_done().unwrap().into_keys().collect();

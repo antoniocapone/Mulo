@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow, ensure};
 use tokio::time::timeout;
 
 use crate::job::{Needs, UnitFile, WorkUnit};
-use crate::net::protocol::{Conversation, Message, TakenBack, instead_of_an_answer};
+use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
 use crate::results;
@@ -69,6 +69,8 @@ pub enum Failure {
     Worker(anyhow::Error),
     /// The owner of the worker has taken it back, or has stopped its node.
     TakenBack,
+    /// The files of other units leave no room there for those of this one.
+    NoRoom,
 }
 
 /// Asks a worker for a turn and waits for it, which may take long if others
@@ -180,6 +182,8 @@ impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Failure {
         if error.is::<TakenBack>() || net::means_goodbye(&error) {
             Failure::TakenBack
+        } else if error.is::<NoRoom>() {
+            Failure::NoRoom
         } else {
             Failure::Worker(error)
         }

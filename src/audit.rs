@@ -7,7 +7,6 @@ use anyhow::Result;
 use rand::seq::IteratorRandom;
 
 use crate::compare;
-use crate::job::WorkUnit;
 use crate::net::NodeId;
 use crate::requester::Delivery;
 use crate::runner::MachineInfo;
@@ -41,7 +40,7 @@ pub struct Audit {
 
 /// A unit that is run more than once.
 struct Case {
-    unit: WorkUnit,
+    unit: u32,
     /// The machine that got the unit first.
     machine: MachineInfo,
     /// Everyone who got the unit, even those that did not finish.
@@ -67,14 +66,8 @@ impl Audit {
 
     /// Takes note of who is about to run a unit, other than as a second
     /// opinion. `repeat` says whether someone else should run it too.
-    pub fn first_run(
-        &mut self,
-        unit: &WorkUnit,
-        worker: NodeId,
-        machine: &MachineInfo,
-        repeat: bool,
-    ) {
-        if let Some(position) = self.cases.iter().position(|case| case.unit.unit == unit.unit) {
+    pub fn first_run(&mut self, unit: u32, worker: NodeId, machine: &MachineInfo, repeat: bool) {
+        if let Some(position) = self.cases.iter().position(|case| case.unit == unit) {
             // It is to do again because a liar did it first, but someone else
             // has already said something about it.
             if self.can_help(&self.cases[position], worker, Some(machine)) {
@@ -85,7 +78,7 @@ impl Audit {
         let same_kind = self.cases.iter().filter(|case| case.machine.kind == machine.kind);
         if repeat && same_kind.count() < MOST_CASES {
             self.cases.push(Case {
-                unit: unit.clone(),
+                unit,
                 machine: machine.clone(),
                 given_to: vec![worker],
                 running: vec![worker],
@@ -102,12 +95,12 @@ impl Audit {
 
     /// Picks a unit for this worker to repeat. It does so at random, so that
     /// nobody can foresee which units are checked.
-    pub fn hand_out(&mut self, worker: NodeId, machine: &MachineInfo) -> Option<WorkUnit> {
+    pub fn hand_out(&mut self, worker: NodeId, machine: &MachineInfo) -> Option<u32> {
         let suitable = (0..self.cases.len())
             .filter(|position| self.can_help(&self.cases[*position], worker, Some(machine)));
         let chosen = suitable.choose(&mut rand::rng())?;
         self.cases[chosen].give_to(worker);
-        Some(self.cases[chosen].unit.clone())
+        Some(self.cases[chosen].unit)
     }
 
     fn can_help(&self, case: &Case, worker: NodeId, machine: Option<&MachineInfo>) -> bool {
@@ -133,7 +126,7 @@ impl Audit {
 
     /// Whether a unit is still waiting for a second opinion.
     pub fn is_watching(&self, unit: u32) -> bool {
-        self.cases.iter().any(|case| case.unit.unit == unit)
+        self.cases.iter().any(|case| case.unit == unit)
     }
 
     /// Whether someone is giving a second opinion right now.
@@ -144,7 +137,7 @@ impl Audit {
     /// Takes note of a result. Returns all results of the unit once there are
     /// enough to compare.
     pub fn hear(&mut self, unit: u32, opinion: Opinion) -> Option<Vec<Opinion>> {
-        let case = self.cases.iter_mut().find(|case| case.unit.unit == unit)?;
+        let case = self.cases.iter_mut().find(|case| case.unit == unit)?;
         // Some results cannot be compared: see `first_run`.
         let position = case.running.iter().position(|worker| *worker == opinion.worker)?;
         case.running.remove(position);
@@ -154,7 +147,7 @@ impl Audit {
 
     /// Takes note that a worker did not finish.
     pub fn withdraw(&mut self, unit: u32, worker: NodeId) {
-        for case in self.cases.iter_mut().filter(|case| case.unit.unit == unit) {
+        for case in self.cases.iter_mut().filter(|case| case.unit == unit) {
             case.running.retain(|running| *running != worker);
         }
         self.close_pointless_cases();
@@ -179,13 +172,13 @@ impl Audit {
 
     /// There is nothing more to find out about a unit.
     pub fn close(&mut self, unit: u32) {
-        self.cases.retain(|case| case.unit.unit != unit);
+        self.cases.retain(|case| case.unit != unit);
     }
 
     /// The units on which the machines still disagree.
-    pub fn disputes(&self) -> impl Iterator<Item = (&WorkUnit, &[Opinion])> {
+    pub fn disputes(&self) -> impl Iterator<Item = (u32, &[Opinion])> {
         let disputed = self.cases.iter().filter(|case| case.is_disputed());
-        disputed.map(|case| (&case.unit, case.opinions.as_slice()))
+        disputed.map(|case| (case.unit, case.opinions.as_slice()))
     }
 }
 
@@ -241,7 +234,7 @@ mod tests {
     use super::*;
     use crate::machine::Device;
     use crate::quantity::Size;
-    use crate::round::tests::{someone, unit};
+    use crate::round::tests::someone;
 
     /// Our own machine is number 0.
     fn audit(any_kind: bool) -> Audit {
@@ -261,7 +254,7 @@ mod tests {
     #[test]
     fn a_unit_is_repeated_once_by_someone_else() {
         let (mut audit, pc) = (audit(false), machine("pc", 1.0));
-        audit.first_run(&unit(0), someone(1), &pc, true);
+        audit.first_run(0, someone(1), &pc, true);
         assert!(audit.hand_out(someone(1), &pc).is_none(), "it cannot check itself");
         assert!(audit.hand_out(someone(2), &pc).is_some());
         assert!(audit.hand_out(someone(3), &pc).is_none(), "two are enough");
@@ -275,7 +268,7 @@ mod tests {
         let (pc, mac) = (machine("pc", 1.0), machine("mac", 1.0));
         for any_kind in [false, true] {
             let mut audit = audit(any_kind);
-            audit.first_run(&unit(0), someone(1), &pc, true);
+            audit.first_run(0, someone(1), &pc, true);
             assert_eq!(audit.hand_out(someone(2), &mac).is_some(), any_kind);
         }
     }
@@ -285,7 +278,7 @@ mod tests {
         let (fast, slow) = (machine("fast", 100.0), machine("slow", 1.0));
         for (work, is_short) in [(5.0, true), (500.0, false)] {
             let mut audit = audit(true);
-            audit.first_run(&unit(0), someone(1), &fast, true);
+            audit.first_run(0, someone(1), &fast, true);
             assert!(!audit.has_work_for(someone(2), Some(&slow)), "nobody knows how long it takes");
             audit.hear(0, opinion(1, work));
             assert_eq!(audit.has_work_for(someone(2), Some(&slow)), is_short);
@@ -295,7 +288,7 @@ mod tests {
     #[test]
     fn our_own_machine_runs_a_unit_again_to_settle_a_dispute() {
         let (mut audit, pc) = (audit(false), machine("pc", 1.0));
-        audit.first_run(&unit(0), someone(1), &pc, true);
+        audit.first_run(0, someone(1), &pc, true);
         audit.hand_out(someone(0), &pc).unwrap();
         audit.hear(0, opinion(0, 1.0));
         assert!(!audit.has_work_for(someone(0), Some(&pc)), "there is no dispute yet");
@@ -307,7 +300,7 @@ mod tests {
     #[test]
     fn once_a_liar_is_found_nobody_repeats_our_own_work() {
         let (mut audit, pc) = (audit(false), machine("pc", 1.0));
-        audit.first_run(&unit(0), someone(1), &pc, true);
+        audit.first_run(0, someone(1), &pc, true);
         audit.hand_out(someone(0), &pc).unwrap();
         audit.forget(someone(1));
         assert!(!audit.is_under_way());
@@ -317,11 +310,11 @@ mod tests {
     #[test]
     fn a_result_from_another_kind_of_machine_is_not_compared() {
         let (mut audit, pc) = (audit(false), machine("pc", 1.0));
-        audit.first_run(&unit(0), someone(1), &pc, true);
+        audit.first_run(0, someone(1), &pc, true);
         audit.hand_out(someone(2), &pc).unwrap();
         // The first machine leaves, and one of another kind takes its place.
         audit.withdraw(0, someone(1));
-        audit.first_run(&unit(0), someone(3), &machine("mac", 1.0), true);
+        audit.first_run(0, someone(3), &machine("mac", 1.0), true);
         assert!(audit.hear(0, opinion(3, 1.0)).is_none());
         assert!(audit.hear(0, opinion(2, 1.0)).is_none());
         assert_eq!(audit.disputes().count(), 0);

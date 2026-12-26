@@ -19,7 +19,7 @@ trap 'rm -r "$work_folder"' EXIT
 train() { # train STEPS NAME DOCKER_OPTIONS...
     scripts/run-unit.sh "$work_folder/$1/$2" \
         --volume "$PWD/examples/unet/code:/job:ro" \
-        --volume "$PWD/examples/unet/results/unet-draw/unit-0:/in/data:ro" \
+        --volume "$PWD/examples/unet/results/unet-draw/unit-0:/in:ro" \
         "${@:3}" -- python /job/train.py --steps "$1" >/dev/null
 }
 

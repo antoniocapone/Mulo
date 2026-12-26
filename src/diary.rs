@@ -24,6 +24,7 @@ const TABLES: &str = "
         manifest TEXT NOT NULL,  -- what it said when the job was sent, or resumed
         results  TEXT NOT NULL,  -- the folder where they go
         only_on  TEXT,           -- the only machines that may work on it, if any
+        divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
         ended    TEXT            -- how, or nothing if the job has to go on
@@ -46,9 +47,11 @@ impl Diary {
         let database =
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         database.execute_batch(TABLES)?;
-        // The first diaries did not have this column.
-        if database.prepare("SELECT only_on FROM jobs").is_err() {
-            database.execute_batch("ALTER TABLE jobs ADD COLUMN only_on TEXT")?;
+        // The first diaries did not have these columns.
+        for column in ["only_on", "divided"] {
+            if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {
+                database.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"))?;
+            }
         }
         Ok(Diary { database: Mutex::new(database) })
     }
@@ -143,6 +146,18 @@ impl Diary {
             "UPDATE jobs SET files = ? WHERE number = ?",
             params![serde_json::to_string(files)?, job],
         )?;
+        Ok(())
+    }
+
+    /// How the units of a job shared its data when it began, if they did.
+    pub fn division_of(&self, job: u32) -> Result<Option<String>> {
+        let query = "SELECT divided FROM jobs WHERE number = ?";
+        Ok(self.database().query_row(query, [job], |row| row.get(0))?)
+    }
+
+    pub fn remember_division(&self, job: u32, division: Option<String>) -> Result<()> {
+        let query = "UPDATE jobs SET divided = ? WHERE number = ?";
+        self.database().execute(query, params![division, job])?;
         Ok(())
     }
 
@@ -306,15 +321,18 @@ mod tests {
     }
 
     #[test]
-    fn the_jobs_in_a_diary_of_an_earlier_version_may_run_anywhere() {
+    fn the_jobs_in_a_diary_of_an_earlier_version_run_anywhere_and_divide_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("jobs.sqlite");
         let job = add(&Diary::open(&path).unwrap(), TRAINING);
         let earlier = Connection::open(&path).unwrap();
-        earlier.execute_batch("ALTER TABLE jobs DROP COLUMN only_on").unwrap();
+        for column in ["only_on", "divided"] {
+            earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
+        }
         for _ in 0..2 {
             let diary = Diary::open(&path).unwrap();
             assert!(diary.job(job).unwrap().may_run_on(someone(1)));
+            assert_eq!(diary.division_of(job).unwrap(), None);
         }
     }
 

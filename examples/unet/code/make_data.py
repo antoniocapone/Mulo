@@ -11,6 +11,8 @@ from work_unit import RESULTS, SEED
 
 IMAGE_SIZE = 64
 PICTURES = {"train": 2048, "test": 256}
+# A single file for all of them could not be divided among units.
+FILES = 16
 
 
 def random_distances(random: np.random.Generator, half_height: float, half_width: float):
@@ -59,9 +61,12 @@ def draw_picture(random: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
 def main() -> None:
     random = np.random.default_rng(SEED)
     for name, count in PICTURES.items():
-        images, masks = zip(*(draw_picture(random) for _ in range(count)))
-        np.save(RESULTS / f"{name}_images.npy", np.stack(images))
-        np.save(RESULTS / f"{name}_masks.npy", np.stack(masks))
+        folder = RESULTS / name
+        folder.mkdir()
+        for number in range(FILES):
+            images, masks = zip(*(draw_picture(random) for _ in range(count // FILES)))
+            np.save(folder / f"{number:02}.images.npy", np.stack(images))
+            np.save(folder / f"{number:02}.masks.npy", np.stack(masks))
         print(f"drew {count} pictures for {name}")
 
 

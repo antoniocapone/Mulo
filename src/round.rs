@@ -2,20 +2,20 @@
 //!
 //! This is only bookkeeping. `scheduler.rs` talks to the workers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::audit::Opinion;
-use crate::job::WorkUnit;
 use crate::net::NodeId;
 use crate::progress::UnitState;
 use crate::requester::Delivery;
 
 pub struct Round {
+    /// In the order of their numbers.
     units: Vec<Progress>,
 }
 
+/// How a unit is doing.
 struct Progress {
-    unit: WorkUnit,
     /// The machines that are running it. The second one, if any, repeats it to
     /// compare the results.
     runs: Vec<Run>,
@@ -39,18 +39,18 @@ struct Done {
 }
 
 impl Round {
-    /// Starts a round. Some of its units may already be `done_by` someone, if
-    /// the job goes on after a stop. What they gave back is saved.
-    pub fn new(units: Vec<WorkUnit>, done_by: &BTreeMap<u32, NodeId>) -> Round {
-        let start = |unit: WorkUnit| {
-            let done = done_by.get(&unit.unit).map(|worker| Done {
+    /// Starts a round with this many units. Some of them may already be `done_by`
+    /// someone, if the job goes on after a stop. What they gave back is saved.
+    pub fn new(units: u32, done_by: &BTreeMap<u32, NodeId>) -> Round {
+        let start = |unit| {
+            let done = done_by.get(&unit).map(|worker| Done {
                 opinion: Opinion { worker: *worker, delivery: Delivery::default() },
                 confirmed: false,
                 saved: true,
             });
-            Progress { unit, runs: Vec::new(), done, failed_on: Vec::new() }
+            Progress { runs: Vec::new(), done, failed_on: Vec::new() }
         };
-        Round { units: units.into_iter().map(start).collect() }
+        Round { units: (0..units).map(start).collect() }
     }
 
     pub fn is_over(&self) -> bool {
@@ -78,14 +78,16 @@ impl Round {
         left > 0.0 && done_meanwhile < running + left
     }
 
-    /// Picks the next unit for a machine of this speed.
-    pub fn hand_out(&mut self, worker: NodeId, speed: f64) -> Option<WorkUnit> {
+    /// Picks the next unit for a machine of this speed. Better one of those that
+    /// it `knows` from an earlier round, because it already has their files.
+    pub fn hand_out(&mut self, worker: NodeId, speed: f64, knows: &BTreeSet<u32>) -> Option<u32> {
         if !self.has_work_for(speed) {
             return None;
         }
-        let next = self.units.iter_mut().find(|progress| progress.is_to_do())?;
-        next.runs.push(Run { worker, speed });
-        Some(next.unit.clone())
+        let to_do = (0..).zip(&mut self.units).filter(|(_, progress)| progress.is_to_do());
+        let (unit, progress) = to_do.min_by_key(|(unit, _)| !knows.contains(unit))?;
+        progress.runs.push(Run { worker, speed });
+        Some(unit)
     }
 
     /// Takes note that one more machine is running a unit, to compare the
@@ -124,16 +126,16 @@ impl Round {
 
     /// Takes all units away from a liar, except those that we know are right.
     /// Returns those to do again.
-    pub fn take_back_from(&mut self, liar: NodeId) -> Vec<WorkUnit> {
+    pub fn take_back_from(&mut self, liar: NodeId) -> Vec<u32> {
         let mut taken_back = Vec::new();
-        for progress in &mut self.units {
+        for (unit, progress) in (0..).zip(&mut self.units) {
             let is_theirs = match &progress.done {
                 Some(done) => !done.confirmed && done.opinion.worker == liar,
                 None => progress.first_worker() == Some(liar),
             };
             if is_theirs {
                 progress.done = None;
-                taken_back.push(progress.unit.clone());
+                taken_back.push(unit);
             }
             progress.runs.retain(|run| run.worker != liar);
         }
@@ -142,15 +144,15 @@ impl Round {
 
     /// The results to save now: those of the units that are settled, unless
     /// they have been saved before.
-    pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(WorkUnit, Opinion)> {
+    pub fn take_unsaved(&mut self, is_settled: impl Fn(u32) -> bool) -> Vec<(u32, Opinion)> {
         let mut results = Vec::new();
-        for Progress { unit, done, .. } in &mut self.units {
-            if let Some(done) = done
+        for (unit, progress) in (0..).zip(&mut self.units) {
+            if let Some(done) = &mut progress.done
                 && !done.saved
-                && is_settled(unit.unit)
+                && is_settled(unit)
             {
                 done.saved = true;
-                results.push((unit.clone(), done.opinion.clone()));
+                results.push((unit, done.opinion.clone()));
             }
         }
         results
@@ -188,26 +190,8 @@ pub mod tests {
     use iroh::SecretKey;
 
     use super::*;
-    use crate::job::{Limits, Needs};
-    use crate::quantity::Size;
 
-    pub fn unit(unit: u32) -> WorkUnit {
-        WorkUnit {
-            job: "job".into(),
-            unit,
-            units: 100,
-            round: 0,
-            seed: 0,
-            needs: Needs {
-                image: "torch".into(),
-                libraries: None,
-                files: Size(0),
-                limits: Limits::default(),
-            },
-            run: vec!["python".into()],
-            files: [].into(),
-        }
-    }
+    const NOTHING: BTreeSet<u32> = BTreeSet::new();
 
     pub fn someone(number: u8) -> NodeId {
         key_of(number).public()
@@ -218,7 +202,7 @@ pub mod tests {
     }
 
     fn round_of(units: u32) -> Round {
-        Round::new((0..units).map(unit).collect(), &BTreeMap::new())
+        Round::new(units, &BTreeMap::new())
     }
 
     fn result_of(worker: NodeId) -> Opinion {
@@ -228,34 +212,42 @@ pub mod tests {
     #[test]
     fn a_unit_whose_worker_disappears_is_handed_out_again() {
         let mut round = round_of(2);
-        assert_eq!(round.hand_out(someone(1), 1.0).unwrap().unit, 0);
-        assert_eq!(round.hand_out(someone(2), 1.0).unwrap().unit, 1);
-        assert!(round.hand_out(someone(3), 1.0).is_none());
+        assert_eq!(round.hand_out(someone(1), 1.0, &NOTHING), Some(0));
+        assert_eq!(round.hand_out(someone(2), 1.0, &NOTHING), Some(1));
+        assert_eq!(round.hand_out(someone(3), 1.0, &NOTHING), None);
         round.stopped(0, someone(1));
-        assert_eq!(round.hand_out(someone(3), 1.0).unwrap().unit, 0);
+        assert_eq!(round.hand_out(someone(3), 1.0, &NOTHING), Some(0));
+    }
+
+    #[test]
+    fn a_machine_prefers_the_units_that_it_knows() {
+        let mut round = round_of(4);
+        let knows = BTreeSet::from([2, 3]);
+        let order = (0..4).map(|_| round.hand_out(someone(1), 1.0, &knows).unwrap());
+        assert_eq!(order.collect::<Vec<_>>(), [2, 3, 0, 1]);
     }
 
     #[test]
     fn a_unit_that_someone_is_repeating_goes_on_there_if_its_worker_disappears() {
         let mut round = round_of(1);
-        round.hand_out(someone(1), 1.0).unwrap();
+        round.hand_out(someone(1), 1.0, &NOTHING).unwrap();
         round.is_repeated_by(0, someone(2), 1.0);
         round.stopped(0, someone(1));
-        assert!(round.hand_out(someone(3), 1.0).is_none());
+        assert!(round.hand_out(someone(3), 1.0, &NOTHING).is_none());
         assert_eq!(round.states(), [UnitState::RunningOn(someone(2))]);
 
         round.stopped(0, someone(2));
-        assert!(round.hand_out(someone(3), 1.0).is_some(), "now nobody is running it");
+        assert!(round.hand_out(someone(3), 1.0, &NOTHING).is_some(), "nobody is running it");
     }
 
     #[test]
     fn a_slow_machine_does_not_get_the_last_units() {
         let mut round = round_of(30);
         let (fast, slow) = (100.0, 10.0);
-        round.hand_out(someone(1), fast).unwrap();
+        round.hand_out(someone(1), fast, &NOTHING).unwrap();
         assert!(round.has_work_for(slow), "29 units are left: the slow machine helps");
         for _ in 0..20 {
-            round.hand_out(someone(1), fast).unwrap();
+            round.hand_out(someone(1), fast, &NOTHING).unwrap();
         }
         assert!(!round.has_work_for(slow), "9 units are left: the fast machine is quicker alone");
     }
@@ -263,21 +255,21 @@ pub mod tests {
     #[test]
     fn machines_that_are_almost_as_fast_share_a_round() {
         let mut round = round_of(3);
-        round.hand_out(someone(1), 100.0).unwrap();
-        round.hand_out(someone(2), 90.0).unwrap();
+        round.hand_out(someone(1), 100.0, &NOTHING).unwrap();
+        round.hand_out(someone(2), 90.0, &NOTHING).unwrap();
         assert!(round.has_work_for(80.0), "the others are busy for almost as long");
         assert!(!round.has_work_for(40.0), "the others are done with everything before it");
     }
 
     #[test]
     fn a_slow_machine_works_when_there_is_no_faster_one() {
-        assert!(round_of(1).hand_out(someone(1), 0.1).is_some());
+        assert!(round_of(1).hand_out(someone(1), 0.1, &NOTHING).is_some());
     }
 
     #[test]
     fn a_second_opinion_that_fails_does_not_count() {
         let mut round = round_of(1);
-        round.hand_out(someone(1), 1.0).unwrap();
+        round.hand_out(someone(1), 1.0, &NOTHING).unwrap();
         round.is_repeated_by(0, someone(2), 1.0);
         assert_eq!(round.failed(0, someone(1)), [someone(1)]);
         assert_eq!(round.failed(0, someone(2)), [someone(1)]);
@@ -292,8 +284,8 @@ pub mod tests {
         round.finished(1, result_of(liar));
         round.finished(2, result_of(honest));
         round.confirm(1, result_of(liar));
-        round.hand_out(liar, 1.0).unwrap();
-        assert_eq!(round.take_back_from(liar).len(), 2);
+        round.hand_out(liar, 1.0, &NOTHING).unwrap();
+        assert_eq!(round.take_back_from(liar), [0, 3]);
         assert_eq!(round.into_opinions().len(), 2);
     }
 
@@ -301,11 +293,11 @@ pub mod tests {
     fn a_unit_done_before_a_stop_is_not_done_again_unless_a_liar_did_it() {
         let (liar, honest) = (someone(1), someone(2));
         let done_by = BTreeMap::from([(0, honest), (2, liar)]);
-        let mut round = Round::new((0..3).map(unit).collect(), &done_by);
-        assert_eq!(round.hand_out(honest, 1.0).unwrap().unit, 1);
-        assert!(round.hand_out(honest, 1.0).is_none());
+        let mut round = Round::new(3, &done_by);
+        assert_eq!(round.hand_out(honest, 1.0, &NOTHING), Some(1));
+        assert_eq!(round.hand_out(honest, 1.0, &NOTHING), None);
         assert!(round.take_unsaved(|_| true).is_empty(), "their results are already saved");
-        assert_eq!(round.take_back_from(liar)[0].unit, 2);
+        assert_eq!(round.take_back_from(liar), [2]);
     }
 
     #[test]
@@ -317,7 +309,7 @@ pub mod tests {
         round.finished(2, result_of(honest));
         let mut unsaved = |watched| -> Vec<u32> {
             let results = round.take_unsaved(|unit| unit != watched);
-            results.into_iter().map(|(unit, _)| unit.unit).collect()
+            results.into_iter().map(|(unit, _)| unit).collect()
         };
         assert_eq!(unsaved(2), [0, 1], "someone is still checking the last one");
         assert!(unsaved(2).is_empty());

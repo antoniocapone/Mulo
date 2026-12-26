@@ -37,6 +37,7 @@ export function showSending(status) {
   machines = leaveOutStrangers(status, machines);
   const rows = [
     ["Split into", describeWork(chosen.work)],
+    ["Each gets a part of", chosen.work.units > 1 && chosen.work.divide.join(" and ")],
     ["Each needs", describeLimits(chosen.limits)],
     ["Brings", chosen.libraries.join(", ")],
     ["Goes to", machineButtons(status, machines, pickMachines)],

@@ -141,6 +141,13 @@ impl Progress {
 }
 
 impl Report {
+    /// How many rounds are over. They come one after the other.
+    pub fn rounds_over(&self) -> u32 {
+        let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
+        let is_over = |units: &&Vec<_>| !units.is_empty() && units.iter().all(is_done);
+        self.rounds.iter().take_while(is_over).count() as u32
+    }
+
     fn add(&mut self, line: String) {
         if let Some(log) = &mut self.log
             && let Err(error) = log.add(&line)

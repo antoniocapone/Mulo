@@ -157,6 +157,12 @@ A script can say how good its result is, in a file called `metrics.json`:
 one table. In the page, the button Metrics shows the same table, which you can
 sort. If the job has rounds, there is also a chart for each number that changes.
 
+To see whether a change has helped, send the job again and compare the two, for
+example with `mulo metrics 12 13`. Of a training this shows [the best
+round](#its-best-round), or the last if the job does not look for the best. In
+the page, choose the other job next to "Compare with". Its lines then appear in
+the same charts.
+
 - **The names are yours.** A value can be a number or a short text. Lists are
   left out.
 - **If each unit tries other settings**, write them there too, as
@@ -293,7 +299,8 @@ machines, with `--on`, or let all of them take part, with `--anywhere`.
 To try the same job with other settings, change them and send it again. It begins
 from the beginning, and nothing of what you have is lost: every attempt has its
 own folder, `results/NAME`, `results/NAME-2`, `results/NAME-3` and so on. You do
-not have to wait until the one before is done.
+not have to wait until the one before is done. To know which attempt is better,
+compare [their metrics](#its-metrics).
 
 If another job reads what this one leaves, write there which of the folders it
 should use.

@@ -415,9 +415,7 @@ impl Job {
                 format!("{done} of {} done", count(*units, "unit"))
             }
             (None, Work::Rounds { rounds, .. }) => {
-                let is_over = |units: &&Vec<_>| !units.is_empty() && units.iter().all(is_done);
-                let done = report.rounds.iter().filter(is_over).count();
-                format!("{done} of {} done", count(*rounds, "round"))
+                format!("{} of {} done", report.rounds_over(), count(*rounds, "round"))
             }
         }
     }

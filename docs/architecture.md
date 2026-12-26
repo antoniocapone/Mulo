@@ -336,7 +336,8 @@ second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
 `send.js`, `jobs.js` and `credits.js`. Each of them builds its part of the page
 from the status, as if it were the first time. [draw.js](../page/draw.js) then
 changes only what differs from what is on the screen. If our owner wants to see
-the metrics of a job, [metrics.js](../page/metrics.js) asks for them too, and
+the metrics of a job, alone or next to those of another,
+[metrics.js](../page/metrics.js) asks for them too, and
 [chart.js](../page/chart.js) draws those that change.
 
 **Only the owner may use it**, because it can do all that the owner can, and a

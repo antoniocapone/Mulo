@@ -65,6 +65,9 @@ number, which `mulo jobs` shows:
        2           0.01  0.07595   0.8862
        3           0.03  0.07143   0.8513
 
+With the numbers of several jobs, it compares them, for example before and after
+a change.
+
 A training that works in rounds, such as `train.toml`, also keeps the network of
 [its best round](docs/manifest.md#its-best-round), which is not always the last.
 
@@ -106,7 +109,8 @@ programs, or run:
 The node opens a page in your browser. There you choose how much to lend, make
 jobs, send them and follow them, and answer the machines that would like to
 share with yours. While a network trains, the page draws how its metrics change
-from round to round. It only works on this computer, and only for you.
+from round to round, next to those of another training if you like. It only
+works on this computer, and only for you.
 
 ![Choosing how much of the laptop to lend](docs/page-lend.png)
 

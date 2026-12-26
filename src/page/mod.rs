@@ -4,6 +4,7 @@
 //! second, and sends the same commands as the terminal. `access.rs` decides who
 //! may use it, and `chooser.rs` helps to find a job to send.
 
+use std::iter;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -124,13 +125,16 @@ async fn show_status(
 #[derive(Deserialize)]
 struct Chosen {
     job: u32,
+    /// Another one, to compare it with.
+    other: Option<u32>,
 }
 
 async fn show_metrics(
     State(node): State<Arc<Node>>,
     Query(chosen): Query<Chosen>,
 ) -> Result<Json<Table>, Refusal> {
-    commands::metrics_of(&node, chosen.job).await.map(Json).map_err(refuse)
+    let jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
+    commands::metrics_of(&node, &jobs).await.map(Json).map_err(refuse)
 }
 
 /// Does the same as a command given from the terminal, and returns the same

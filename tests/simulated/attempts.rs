@@ -73,6 +73,33 @@ async fn whoever_starts_again_by_mistake_hears_how_to_go_on() {
     assert!(laptop.resume(1).await.unwrap().has_shown("going on: 1 of 3 units done"));
 }
 
+#[tokio::test]
+async fn attempts_are_compared_by_what_they_have_arrived_at() {
+    let laptop = Machine::named("laptop").start().await;
+    let measure = Job { run: r#"["measure", "50"]"#, ..JOB };
+    let training = "kind = \"rounds\"\nrounds = 2\nunits = 2\nstate = \"state.safetensors\"";
+    for job in [JOB, measure, Job { work: training, ..measure }] {
+        laptop.submit(job).await.unwrap();
+    }
+    let compare = async |jobs: &[u32]| {
+        let shown = laptop.command(Request::ShowMetrics { jobs: jobs.into() }).await?;
+        let words = shown.lines().map(|line| line.split_whitespace().map(String::from).collect());
+        Ok::<Vec<Vec<String>>, String>(words.collect())
+    };
+    let table = compare(&[2, 3]).await.unwrap();
+    assert_eq!(table[0], ["job", "round", "unit", "loss"]);
+    let places = table[1..6].iter().map(|line| line[..line.len() - 1].join(" "));
+    assert_eq!(places.collect::<Vec<_>>(), ["2 0", "2 1", "2 2", "3 1 0", "3 1 1"]);
+    assert_eq!(table.len(), 8, "it also says which round this is: {table:?}");
+    // Nobody has to explain rounds to those who have none.
+    assert_eq!(compare(&[2, 2]).await.unwrap().len(), 7);
+
+    let error = compare(&[1, 2]).await.unwrap_err();
+    assert!(error.contains("job 1 has left no metrics yet"), "{error}");
+    let error = compare(&[2, 9]).await.unwrap_err();
+    assert!(error.contains("there is no job 9"), "{error}");
+}
+
 /// Whoever wants to start from the beginning may well delete the folder first.
 #[tokio::test]
 async fn a_job_that_is_running_keeps_its_folder_even_if_someone_deletes_it() {

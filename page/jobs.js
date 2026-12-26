@@ -38,7 +38,7 @@ function card(job, status) {
     grid(job),
     job.best && make("p", {}, `Best: ${job.best}`),
     ...(opened === job.number ? lastLines(job) : [make("p", {}, job.last_line)]),
-    metricsOf(job),
+    metricsOf(job, status.jobs),
     make("div", { class: "others" }, ...otherButtons));
 }
 

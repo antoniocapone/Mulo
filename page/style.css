@@ -14,6 +14,9 @@
   --soft: light-dark(#3f4948, #bec9c8);
   --line: light-dark(#a9b8b7, #465353);
   --bad: light-dark(#ba1a1a, #ffb4ab);
+  /* Next to the primary one in a chart. People who see colours differently can
+     tell them apart too. */
+  --second: light-dark(#c8500a, #f28a4d);
 }
 
 /* Everywhere */
@@ -145,6 +148,11 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .metrics { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
 .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px 14px; }
 .charts p { grid-column: 1 / -1; }
+.metrics .options { align-items: center; }
+.legend { display: flex; gap: 18px; }
+.legend span::before { content: ""; display: inline-block; width: 18px; margin-right: 7px; border-top: 2px solid var(--primary); vertical-align: middle; }
+/* All that is about the second of two jobs. */
+.second { --primary: var(--second); }
 figure { position: relative; max-width: 340px; margin: 0; }
 figcaption { position: absolute; max-width: 50%; overflow: hidden; font-weight: 500; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
 figure svg { display: block; overflow: visible; stroke-width: 1; }

@@ -166,11 +166,29 @@ async fn our_owner_sees_how_well_a_training_is_going() {
     assert_eq!(places, [(zero, zero), (zero, one), (one, zero), (one, one)]);
     assert!(losses[0].max(losses[1]) > losses[2].max(losses[3]), "{losses:?}");
 
-    let shown = laptop.command(Request::ShowMetrics { job: 2 }).await.unwrap();
+    let shown = laptop.command(Request::ShowMetrics { jobs: vec![2] }).await.unwrap();
     assert_eq!(shown.lines().count(), 5);
     assert!(shown.starts_with("round  unit "), "{shown}");
-    let advice = laptop.command(Request::ShowMetrics { job: 1 }).await.unwrap_err();
+    let advice = laptop.command(Request::ShowMetrics { jobs: vec![1] }).await.unwrap_err();
+    assert!(advice.contains("job 1 has left no metrics yet"), "{advice}");
     assert!(advice.contains("/out/metrics.json"), "{advice}");
+}
+
+#[tokio::test]
+async fn our_owner_sees_every_round_of_two_jobs_next_to_each_other() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    for _ in 0..2 {
+        laptop.submit(TRAINING).await.unwrap();
+    }
+    let metrics = page.ask("/metrics?job=2&other=1").await;
+    let rows = metrics["rows"].as_array().unwrap();
+    let places: Vec<_> = rows.iter().map(|row| json!([row["job"], row["round"]])).collect();
+    let [first, second] = [1, 2].map(|job| [0, 0, 1, 1].map(|round| json!([job, round])));
+    assert_eq!(places, [second, first].concat());
+
+    let error = page.send("GET", "/metrics?job=2&other=9", "").await.unwrap_err();
+    assert!(error.contains("there is no job 9"), "{error}");
 }
 
 #[tokio::test]

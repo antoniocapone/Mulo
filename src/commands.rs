@@ -67,9 +67,10 @@ pub enum Request {
     OpenResults {
         job: u32,
     },
-    /// Show how good its results are, as its script says.
+    /// Show how good the results of a job are, as its script says, or compare
+    /// what several jobs have arrived at.
     ShowMetrics {
-        job: u32,
+        jobs: Vec<u32>,
     },
     ShowPeers,
     Trust {
@@ -118,7 +119,7 @@ pub async fn carry_out(
             vec![format!("job {} goes on", job.number)]
         }
         Request::OpenResults { job } => open_results(node, job).await?,
-        Request::ShowMetrics { job } => metrics::describe(&metrics_of(node, job).await?)?,
+        Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
         Request::ShowPeers => show_peers(node)?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
@@ -259,11 +260,42 @@ async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {
     Ok(vec![answer])
 }
 
-/// The metrics that the units of a job have left so far.
-pub async fn metrics_of(node: &Node, job: u32) -> Result<Table> {
-    let job = node.jobs.find(job)?;
+async fn show_metrics(node: &Node, numbers: &[u32]) -> Result<Vec<String>> {
+    let is_alone = numbers.len() == 1;
+    let read = if is_alone { metrics::read } else { metrics::compare };
+    let table = read_metrics(node, numbers, read).await?;
+    for number in numbers {
+        ensure!(
+            table.rows.iter().any(|row| row.job == *number),
+            "job {number} has left no metrics yet. Its script can write them to /out/metrics.json, \
+             for example {{\"loss\": 0.12}}"
+        );
+    }
+    let mut lines = metrics::describe(&table);
+    if !is_alone && table.rows.iter().any(|row| row.round.is_some()) {
+        lines.push(String::new());
+        lines.push(
+            "Of a training, this is the best round, or the last if it does not look for the best. \
+             To see all rounds, ask for one job at a time."
+                .into(),
+        );
+    }
+    Ok(lines)
+}
+
+/// The metrics that all units of these jobs have left so far.
+pub async fn metrics_of(node: &Node, numbers: &[u32]) -> Result<Table> {
+    read_metrics(node, numbers, metrics::read).await
+}
+
+async fn read_metrics(
+    node: &Node,
+    numbers: &[u32],
+    read: fn(&[Arc<jobs::Job>]) -> Table,
+) -> Result<Table> {
+    let jobs = numbers.iter().map(|job| node.jobs.find(*job)).collect::<Result<Vec<_>>>()?;
     // There may be thousands of files to read.
-    Ok(tokio::task::spawn_blocking(move || metrics::read(&job)).await?)
+    Ok(tokio::task::spawn_blocking(move || read(&jobs)).await?)
 }
 
 fn show_peers(node: &Node) -> Result<Vec<String>> {

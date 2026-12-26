@@ -313,7 +313,7 @@ async fn a_new_job_works_as_it_is() {
     for folder in ["state", "best"] {
         assert!(results.join(folder).join("checkpoint.safetensors").exists());
     }
-    let table = commands::metrics_of(&test.node, 1).await.unwrap();
+    let table = commands::metrics_of(&test.node, &[1]).await.unwrap();
     assert_eq!((table.names, table.rows.len()), (vec!["loss".into(), "accuracy".into()], 2));
 }
 

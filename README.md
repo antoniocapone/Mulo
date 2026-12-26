@@ -1,9 +1,8 @@
 # Mulo
 
 Mulo lets machines on a local network share computing power for neural
-networks. It works like eMule did for files: there is no central server, you
-decide how much of your machine to lend, and the more you lend the more you
-get.
+networks. There is no central server. You decide how much of your machine to
+lend, and the more you lend the more you get.
 
 A job is a folder of scripts, run in a container without network. Any neural
 network works, for training as well as for inference, and a job can bring the

@@ -1,8 +1,8 @@
 # Merit
 
-When several people want the same machine, who goes first? In eMule, those who
-had given more. Mulo keeps the idea, but computing power is harder to count than
-files, and a little harder to share.
+When several people want the same machine, who goes first? Those who have given
+more should wait less. But computing power is harder to count than files, and a
+little harder to share.
 
 ## What work is worth
 
@@ -48,16 +48,15 @@ wait forever. Say that three requesters have given us 300, 100 and 0 credits:
 | Weight | 0.80 | 0.30 | 0.05 |
 | **Share** | **70%** | **26%** | **4%** |
 
-eMule's own formula stops growing at ten times the normal priority. There,
-whoever gave 300 would get no more than whoever gave 100:
+Without credit, each of them would get a third:
 
-![With eMule's formula the first two get 48% each and the newcomer 5%. With Mulo's they get 70%, 26% and 4%.](shares.svg)
+![Without credit each of the three gets 33%. With credit they get 70%, 26% and 4%.](shares.svg)
 
-To give out the machine in these proportions, picture a road along which
-requesters move while they use it. The larger the share of a requester, the more
-slowly it moves, and the next turn goes to whoever is furthest behind. This way
-they all advance together, and those that move slowly use the machine more.
-Operating systems share processors in the same way, and there this is called
+To give everyone their share, picture a road along which requesters move while
+they use the machine. The larger the share of a requester, the more slowly it
+moves, and the next turn goes to whoever is furthest behind. This way they all
+advance together, and those that move slowly use the machine more. Operating
+systems share processors in the same way, and there this is called
 [stride scheduling](https://dspace.mit.edu/handle/1721.1/149244).
 
 Whoever uses the machine is also being paid back, so the shares change as the

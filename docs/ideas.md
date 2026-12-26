@@ -5,9 +5,8 @@ neural network wants, for a few hours, more than their own computer can give. If
 the machines of some friends helped each other, everyone would have more when
 they need it, and nobody would have to rent anything.
 
-eMule did this with files, in 2002. People gave what they could, and those who
-gave more waited less. Mulo does it with computing power, and takes three things
-from there:
+People have shared files like this for more than twenty years, each giving what
+they can. Mulo does it with computing power, and three things stay the same:
 
 - **No centre.** There is no server, and nobody to sign up with. All machines
   run the same program, the *node*. A node that sends a job is called a
@@ -46,18 +45,13 @@ The next four pages answer these questions, in this order:
 
 ## Next to other systems
 
-| | eMule | BitTorrent | BOINC | Mulo |
+| | [eMule](https://en.wikipedia.org/wiki/EMule) | [BitTorrent](https://www.cs.princeton.edu/courses/archive/fall14/cos561/papers/BitTorrent03.pdf) | [BOINC](https://arxiv.org/abs/1903.01699) | Mulo |
 |---|---|---|---|---|
 | What is shared | Files | Files | Computing power | Computing power |
 | Who can ask for it | Everyone | Everyone | Projects that have a server | Everyone |
 | What giving more brings | A shorter wait, down to a tenth | More from those that one is giving to now | Points, which show how much one has given | A larger part of the machines that one has helped |
 | Who keeps the accounts | Whoever owes | Both sides, while they exchange | The server of the project | Whoever owes, and their friends can read them |
 | How mistakes are found | With hashes | With hashes | Some work is done twice | Some work is done twice |
-
-To know more about them, there are good descriptions of
-[eMule](https://en.wikipedia.org/wiki/EMule),
-[BitTorrent](https://www.cs.princeton.edu/courses/archive/fall14/cos561/papers/BitTorrent03.pdf)
-and [BOINC](https://arxiv.org/abs/1903.01699).
 
 ## What not to expect
 

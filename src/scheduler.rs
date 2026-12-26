@@ -160,7 +160,7 @@ impl Scheduler {
         }
         let asked = self.team.names_of_those_asked().join(" and ");
         if asked.is_empty() {
-            // As a download in eMule waits for someone who has the file.
+            // The job waits instead of failing: a node that can run it may still arrive.
             self.tell(match self.node.names_of(&self.job.only_on).as_slice() {
                 [] => "waiting for a node that can run this job".into(),
                 names => format!("waiting for {}: this job runs only there", names.join(" or ")),

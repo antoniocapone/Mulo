@@ -72,10 +72,9 @@ with PyTorch. So a unit should last at least half a minute.
 
 ## Files that travel only once
 
-A file is known by its hash, as in eMule and BitTorrent, and not by its name or
-by the job that it belongs to. A worker only asks for those that it does not
-have. So however many units, rounds and jobs need a file, it travels to a machine
-once.
+A file is known by its hash, and not by its name or by the job that it belongs
+to. A worker only asks for those that it does not have. So however many units,
+rounds and jobs need a file, it travels to a machine once.
 
 Without being told, a node cannot know which files a unit is going to read. If
 the author of a job says [which data to divide](manifest.md#its-data), every

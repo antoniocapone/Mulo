@@ -13,7 +13,7 @@ these choices.
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
 | Every machine says its own name to those that it connects with | What is heard on the network proves nothing, so there a stranger could rename a machine that we trust |
-| Every node keeps its own accounts, as in eMule. What its friends say can only add to them | There is no global score to forge, and inventing identities earns nothing, because no friend has worked with them |
+| Every node keeps its own accounts. What its friends say can only add to them | There is no global score to forge, and inventing identities earns nothing, because no friend has worked with them |
 | Every receipt names the one before it | Whoever hides or changes one is noticed. A blockchain would also make everyone agree, but here every node only decides about its own machine. [ConTrib](https://repository.tudelft.nl/record/uuid:8d215977-e879-4697-a545-1192765dcb47), from the university of Delft, is built in a similar way: 86,000 volunteers have created 137 million records with it |
 | A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
@@ -29,7 +29,7 @@ these choices.
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 | Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |
 | Only a command of the owner builds the image, never a node by itself | It downloads much from the Internet, which should not happen without anyone knowing |
-| Mulo is under the GNU General Public License, version 3 or later, as eMule is under version 2 | Whoever lends a machine runs the work of others on it, so they must always be able to read the program that does it, even when someone else has changed it |
+| Mulo is under the GNU General Public License, version 3 or later | Whoever lends a machine runs the work of others on it, so they must always be able to read the program that does it, even when someone else has changed it |
 | The examples have no conditions at all (MIT-0) | They are there to be copied into scripts of every kind, which stay of those who write them |
 | The program for everybody is built on Ubuntu 22.04 | It then needs no system newer than 2022. Built on a new one, it prints a warning on an old one every time |
 

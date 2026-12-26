@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="660" height="212" viewBox="0 0 660 212" role="img" aria-label="With eMule’s formula the first two get 48% each and the newcomer 5%. With Mulo’s they get 70%, 26% and 4%.">
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="212" viewBox="0 0 660 212" role="img" aria-label="Without credit each of the three gets 33%. With credit they get 70%, 26% and 4%.">
   <style>
     text { font: 15px system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #161d1d; }
     .name { font-weight: 600; }
@@ -20,14 +20,14 @@
     }
   </style>
   <rect class="ground" width="660" height="212" rx="16"/>
-  <text class="name" x="24" y="59">eMule’s formula</text>
-  <rect class="first" x="162" y="40" width="207.5" height="28" rx="4"/>
-  <text class="on-first" x="172" y="59">48%</text>
-  <rect class="second" x="371.5" y="40" width="207.5" height="28" rx="4"/>
-  <text class="on-second" x="381.5" y="59">48%</text>
-  <rect class="newcomer" x="581" y="40" width="21.0" height="28" rx="4"/>
-  <text x="610" y="59">5%</text>
-  <text class="name" x="24" y="121">Mulo</text>
+  <text class="name" x="24" y="59">Without credit</text>
+  <rect class="first" x="162" y="40" width="145.3" height="28" rx="4"/>
+  <text class="on-first" x="172" y="59">33%</text>
+  <rect class="second" x="309.3" y="40" width="145.4" height="28" rx="4"/>
+  <text class="on-second" x="319.3" y="59">33%</text>
+  <rect class="newcomer" x="456.7" y="40" width="145.3" height="28" rx="4"/>
+  <text x="466.7" y="59">33%</text>
+  <text class="name" x="24" y="121">With credit</text>
   <rect class="first" x="162" y="102" width="304.1" height="28" rx="4"/>
   <text class="on-first" x="172" y="121">70%</text>
   <rect class="second" x="468.1" y="102" width="112.8" height="28" rx="4"/>

@@ -66,10 +66,14 @@ struct TestNode {
 }
 
 impl TestNode {
+    /// Starts a node that lends the whole machine. If it is a small one, half of
+    /// it is not enough for the examples.
     async fn start() -> TestNode {
         let folder = tempfile::tempdir().unwrap();
         let alone = NetworkOptions { port: 0, discover: false, ..Default::default() };
         let node = Node::start(&folder.path().join("node"), &alone).await.unwrap();
+        let (cpus, memory) = (Some(node.machine.cpus), Some(node.machine.memory));
+        node.share(&Changes { cpus, memory, ..Default::default() }).unwrap();
         TestNode { folder, node }
     }
 

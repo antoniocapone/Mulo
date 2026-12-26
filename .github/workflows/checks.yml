@@ -1,7 +1,4 @@
-# Looks at every change: its form, common mistakes, and all the fast tests.
-#
-# The tests with real containers are not here, because they need the image that
-# jobs run in. Before publishing a version, run them on your machine.
+# Looks at every change: its form, common mistakes, and all the tests.
 name: Checks
 
 on:
@@ -34,3 +31,11 @@ jobs:
           key: ${{ steps.rust.outputs.version }} ${{ hashFiles('Cargo.toml', 'Cargo.lock') }}
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      # What a unit is not allowed to do can only be tried in a real container,
+      # so this builds the image that jobs run in.
+      - run: cargo run --locked -- prepare
+      - run: cargo test --locked --test local -- --ignored
+      # Two nodes in networks of their own, which Ubuntu only lets us make after
+      # the first of these commands.
+      - run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - run: scripts/check-discovery.sh

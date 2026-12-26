@@ -406,9 +406,8 @@ Some of them measure time, which means nothing on a computer that stops in the
 meantime. If that happens they start again, thanks to
 [steady.rs](../tests/simulated/steady.rs).
 
-GitHub runs the first three at every push, as
-[checks.yml](../.github/workflows/checks.yml) says. The others need Docker with
-the image, or a network of their own, so they are up to you.
+GitHub runs all of them at every push, as
+[checks.yml](../.github/workflows/checks.yml) says.
 
 ## Publishing a version
 

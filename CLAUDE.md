@@ -48,7 +48,7 @@ If a part would need explaining, rewrite it.
 
 ## Checks
 
-GitHub runs the first three at every push. The others are up to you.
+GitHub runs all of them at every push.
 
     cargo fmt --check
     cargo clippy --all-targets -- -D warnings

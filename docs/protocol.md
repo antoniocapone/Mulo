@@ -6,7 +6,7 @@ Nodes connect with QUIC, through the `iroh` library. A node is known by its
 public key, and the connection proves that whoever answers has the secret key
 that goes with it. All traffic is encrypted.
 
-Both must speak the same version of the protocol, which is now `mulo/3`. If they
+Both must speak the same version of the protocol, which is now `mulo/4`. If they
 do not, they cannot connect, and `mulo peers` says to update them.
 
 1. Both nodes call each other, from the same UDP port where they listen (47600
@@ -115,7 +115,7 @@ results.
 A requester signs one for every unit that it accepts. Its text is JSON too:
 
     {"number": 54, "previous": "9c1e…", "requester": "ae58…", "worker": "17f2…",
-     "credits": 6012.5, "date": "2026-12-26"}
+     "credits": 6012.5, "is_total": false, "date": "2026-12-26"}
 
 It is signed with the secret key of the requester, the one that proves its
 identity. Text and signature are kept as they are, so anyone can check them.
@@ -132,6 +132,14 @@ it signs a receipt with negative `credits`, which take back what it still owed.
 
 Friends read a receipt too, so it does not say what the work was about, nor at
 what time of the day it was done.
+
+**After a loss.** A node that comes back from a backup has lost its latest
+receipts, but others may have read them. So it begins with a receipt for each
+worker where `is_total` is true. It says how many credits the worker has ever
+got, and not how many more. Its number is the time in seconds since 1970, which
+is higher than any that was lost. Such a receipt does not have to fit after the
+one before. But whoever reads it keeps the larger of two sums, the one that it
+already knew and this one, so nobody can use it to hide a debt.
 
 ## What is checked
 
@@ -151,9 +159,9 @@ Nobody has to believe the other side:
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine;
 - a receipt must be signed by the node that shows it, and fit after those that
-  it has shown before. Otherwise, neither what this node owes to others nor what
-  they owe to it counts until its receipts make sense again, and `mulo credits`
-  says why;
+  it has shown before, unless it is a total. Otherwise, neither what this node
+  owes to others nor what they owe to it counts until its receipts make sense
+  again, and `mulo credits` says why;
 - the receipts of a node can name 1000 workers at most, and come 100 at a time;
 - a node can only introduce itself, because the connection proves who it is. A
   name has 40 characters at most, and an introduction that makes no sense is

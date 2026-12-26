@@ -42,7 +42,7 @@ pub type NodeId = iroh::PublicKey;
 pub const DEFAULT_PORT: u16 = 47600;
 /// Nodes only connect if this text is the same. Its number has to grow when a
 /// message changes so much that earlier versions would not understand it.
-pub const PROTOCOL: &[u8] = b"mulo/3";
+pub const PROTOCOL: &[u8] = b"mulo/4";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one about its receipts, and one for every unit that

@@ -47,12 +47,9 @@ pub async fn install(node: &Path, port: u16) -> Result<PathBuf> {
     systemctl(&["daemon-reload"])?;
     prepare::build_image_if_missing().await?;
     if owner.join(SERVICE).exists() {
-        systemctl(&["stop", "mulo"])?;
+        stop_node()?;
     }
-    ensure!(
-        !control::node_is_running(node).await,
-        "the node is running in a terminal: stop it there with Ctrl-C, and try again"
-    );
+    check_that_no_terminal_runs(node).await?;
     if program != this {
         copy_program(&this, &program)?;
     }
@@ -110,6 +107,20 @@ fn copy_program(from: &Path, to: &Path) -> Result<()> {
 pub fn is_installed(node: &Path) -> bool {
     let service = owner_folder().and_then(|owner| Ok(fs::read_to_string(owner.join(SERVICE))?));
     service.is_ok_and(|text| text.contains(&format!("\"{}\"", node.display())))
+}
+
+/// Fails if this node runs in a terminal, where only its owner can stop it.
+pub async fn check_that_no_terminal_runs(node: &Path) -> Result<()> {
+    ensure!(
+        !control::node_is_running(node).await,
+        "the node is running in a terminal: stop it there with Ctrl-C, and try again"
+    );
+    Ok(())
+}
+
+/// Stops the node that is installed, until someone starts it again.
+pub fn stop_node() -> Result<()> {
+    systemctl(&["stop", "mulo"]).map(drop)
 }
 
 /// Starts the node that is installed, and waits until it is ready.

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
+use mulo::backup;
 use mulo::commands::{self, Request};
 use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
@@ -97,6 +98,13 @@ impl Machine {
 
     pub async fn start(self) -> SimulatedNode {
         self.start_in(tempfile::tempdir().unwrap().into()).await
+    }
+
+    /// Starts a new machine with the node of another one, from its backup.
+    pub async fn start_from(self, backup: &Path) -> SimulatedNode {
+        let folder = tempfile::tempdir().unwrap();
+        backup::restore(backup, folder.path()).unwrap();
+        self.start_in(folder.into()).await
     }
 
     /// Starts a machine that finds in this folder what it had left there.

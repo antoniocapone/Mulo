@@ -202,9 +202,14 @@ impl Settings {
         Availability::at(Local::now(), self.hours, self.stop_at)
     }
 
-    /// The same settings, without a GPU if the machine cannot lend it now.
+    /// The same settings, without what the machine does not have now. It may be
+    /// another one than when its owner chose them.
     pub fn possible_on(mut self, machine: &Machine) -> Settings {
         self.gpu &= machine.gpu.is_ok();
+        self.cpus = self.cpus.min(machine.cpus);
+        if self.memory > machine.memory {
+            self.memory = Size::gigabytes((machine.memory.0 >> 30).max(1));
+        }
         self
     }
 }
@@ -333,6 +338,19 @@ mod tests {
             let error = settings.change(&changes, &machine).unwrap_err();
             assert!(error.to_string().contains("--hours never"), "{changes:?}");
         }
+    }
+
+    #[test]
+    fn a_node_that_moves_to_a_smaller_computer_lends_what_there_is() {
+        let large = Machine { gpu: Ok("RTX 4090".into()), ..machine() };
+        let small = Machine { cpus: 2, memory: Size(7700 << 20), ..machine() };
+        let everything =
+            Changes { cpus: Some(8), memory: Some(large.memory), ..Default::default() };
+        let mut settings = Settings::default_for(&large);
+        settings.change(&everything, &large).unwrap();
+        assert_eq!(settings.clone().possible_on(&large), settings);
+        let lent = settings.possible_on(&small);
+        assert_eq!((lent.cpus, lent.memory, lent.gpu), (2, Size::gigabytes(7), false));
     }
 
     #[test]

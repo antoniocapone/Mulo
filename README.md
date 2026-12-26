@@ -236,6 +236,30 @@ account with each node:
 This tablet has never worked for us. But it has worked for the pc, and we owe
 the pc something, so the tablet gets much more than the mac, which is new.
 
+## Keep what your machine has earned
+
+The others recognise your machine by a secret key, and remember what it did for
+them. If its disk breaks, the key is gone, and the machine starts again as a
+stranger. So save it now and then, for example on a USB stick:
+
+    mulo backup /media/stick/laptop.tar
+
+This file holds the key, your choices, the machines that you trust, and the
+credits, but no jobs. Keep it where only you can read it, because whoever has it
+can pass for your machine. You can use the same name every time.
+
+On a new disk, or on a new computer, unpack Mulo again and then:
+
+    ./mulo restore /media/stick/laptop.tar
+    ./mulo install
+
+Your friends have nothing to do: for them, your machine is back. But it has
+forgotten what theirs did for it after the backup, so a recent one is fairer. If
+you have stopped trusting a machine in the meantime, do it again.
+
+Do not go on with the old computer as well. To the others, two machines with the
+same key would be one.
+
 ## Lend an NVIDIA GPU
 
 You also need the driver of the GPU, and

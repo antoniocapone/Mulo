@@ -5,6 +5,10 @@
 //! notice. So the receipts of a requester are a chain: each has a number, and
 //! the hash of the one before. If one is missing or has changed, those that
 //! come after no longer fit.
+//!
+//! A requester that comes back from a backup has lost its latest receipts, but
+//! others may have read them. So it goes on with totals, which do not have to
+//! fit, and which cannot take back what others know already.
 
 use anyhow::{Context, Result, ensure};
 use iroh::{SecretKey, Signature};
@@ -16,7 +20,8 @@ use crate::net::NodeId;
 /// at what time of the day it was done.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
-    /// The receipts of a requester are numbered from 1.
+    /// The receipts of a requester are numbered from 1. Only a total can leave
+    /// some numbers out.
     pub number: u32,
     /// The hash of the one before, or nothing in the first.
     pub previous: String,
@@ -25,6 +30,10 @@ pub struct Receipt {
     /// Negative if the worker gave a wrong result: this takes back what the
     /// requester owed it until then.
     pub credits: f64,
+    /// Whether these are all the credits that the worker has ever got from the
+    /// requester, and not some more. The oldest receipts do not say it.
+    #[serde(default)]
+    pub is_total: bool,
     /// Such as `2026-12-26`.
     pub date: String,
 }
@@ -41,7 +50,7 @@ pub struct SignedReceipt {
 /// is needed to recognise the next one.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Chain {
-    /// How many there are.
+    /// The number of the last one.
     pub length: u32,
     /// The hash of the last one, or nothing if there is none.
     pub hash: String,
@@ -55,15 +64,38 @@ impl Chain {
         worker: NodeId,
         credits: f64,
     ) -> Result<SignedReceipt> {
-        let receipt = Receipt {
+        let receipt = self.next(key.public(), worker, credits);
+        self.sign(key, &receipt)
+    }
+
+    /// Signs a total, because the receipts that came next were lost.
+    pub fn sign_total(
+        &mut self,
+        key: &SecretKey,
+        worker: NodeId,
+        credits: f64,
+    ) -> Result<SignedReceipt> {
+        // Nobody knows how many were lost, but this number has to be higher than
+        // theirs. There have surely been fewer than seconds since 1970.
+        let now = u32::try_from(chrono::Utc::now().timestamp()).unwrap_or_default();
+        let next = self.next(key.public(), worker, credits);
+        self.sign(key, &Receipt { number: now.max(next.number), is_total: true, ..next })
+    }
+
+    fn next(&self, requester: NodeId, worker: NodeId, credits: f64) -> Receipt {
+        Receipt {
             number: self.length + 1,
             previous: self.hash.clone(),
-            requester: key.public(),
+            requester,
             worker,
             credits,
+            is_total: false,
             date: chrono::Utc::now().date_naive().to_string(),
-        };
-        let text = serde_json::to_string(&receipt)?;
+        }
+    }
+
+    fn sign(&mut self, key: &SecretKey, receipt: &Receipt) -> Result<SignedReceipt> {
+        let text = serde_json::to_string(receipt)?;
         *self = Chain { length: receipt.number, hash: hash_of(&text) };
         Ok(SignedReceipt { signature: key.sign(text.as_bytes()), text })
     }
@@ -82,8 +114,10 @@ impl Chain {
             ensure!(number < length || hash == self.hash, "number {number} has changed");
             return Ok(None);
         }
-        ensure!(number == length + 1, "number {} is missing", length + 1);
-        ensure!(receipt.previous == self.hash, "number {length} has changed");
+        if !receipt.is_total {
+            ensure!(number - 1 == length, "number {} is missing", length + 1);
+            ensure!(receipt.previous == self.hash, "number {length} has changed");
+        }
         *self = Chain { length: number, hash };
         Ok(Some(receipt))
     }
@@ -153,6 +187,30 @@ mod tests {
             let error = read(&mut chain.clone(), shown).unwrap_err();
             assert_eq!(error, "number 2 has changed");
         }
+    }
+
+    /// Number 2 and 3 were lost, but someone has read them.
+    #[test]
+    fn whoever_has_lost_some_receipts_goes_on_with_totals() {
+        let (mut chain, receipts) = (Chain::default(), three_receipts());
+        read(&mut chain, &receipts).unwrap();
+        let mut restored = Chain::default();
+        read(&mut restored, &receipts[..1]).unwrap();
+        let mut newcomer = restored.clone();
+
+        let (key, worker) = (key_of(1), someone(2));
+        let mut shown = [100.0, 50.0].map(|all| restored.sign_total(&key, worker, all).unwrap());
+        assert_eq!(read(&mut chain, &shown).unwrap(), [100.0, 50.0]);
+        assert_eq!(read(&mut newcomer, &shown).unwrap(), [100.0, 50.0]);
+        assert_eq!((&chain, &newcomer), (&restored, &restored));
+
+        // Now they have to fit again.
+        shown[0] = restored.sign_next(&key, worker, 7.0).unwrap();
+        assert_eq!(read(&mut chain, &shown[..1]).unwrap(), [7.0]);
+        restored.sign_next(&key, worker, 7.0).unwrap();
+        let after_a_gap = restored.sign_next(&key, worker, 7.0).unwrap();
+        let error = read(&mut chain, &[after_a_gap]).unwrap_err();
+        assert!(error.ends_with(" is missing"), "{error}");
     }
 
     #[test]

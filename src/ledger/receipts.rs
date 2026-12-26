@@ -30,8 +30,8 @@ pub(super) const TABLES: &str = "
     ) STRICT;
     CREATE TABLE IF NOT EXISTS read (    -- how far we have read those of others
         requester TEXT PRIMARY KEY,
-        length    INTEGER NOT NULL,
-        hash      TEXT NOT NULL,         -- of the last one
+        length    INTEGER NOT NULL,      -- the number of the last one
+        hash      TEXT NOT NULL,
         doubt     TEXT                   -- why we do not believe them, if so
     ) STRICT;
     CREATE TABLE IF NOT EXISTS work (    -- what they say, added up
@@ -62,19 +62,39 @@ impl Ledger {
     }
 
     /// Our receipts after this number, in order, and at most `MOST_AT_ONCE`.
-    pub fn our_receipts(&self, after: u32) -> Result<Vec<SignedReceipt>> {
+    /// Each comes with its own number.
+    pub fn our_receipts(&self, after: u32) -> Result<Vec<(u32, SignedReceipt)>> {
         let database = self.database();
         let mut query = database.prepare(
-            "SELECT text, signature FROM signed WHERE number > ? ORDER BY number LIMIT ?",
+            "SELECT number, text, signature FROM signed WHERE number > ? ORDER BY number LIMIT ?",
         )?;
         let receipts = query.query_map(params![after, MOST_AT_ONCE as u32], |row| {
-            let signature = Signature::from_bytes(&row.get(1)?);
-            Ok(SignedReceipt { text: row.get(0)?, signature })
+            let signature = Signature::from_bytes(&row.get(2)?);
+            Ok((row.get(0)?, SignedReceipt { text: row.get(1)?, signature }))
         })?;
         Ok(receipts.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// How many receipts of another node we have read.
+    /// Goes on after some of our receipts were lost, which others may have read.
+    pub fn sign_totals(&self) -> Result<()> {
+        let mut database = self.database();
+        let changes = database.transaction()?;
+        let mut chain = our_chain(&changes)?;
+        let all = "SELECT node, received FROM history WHERE received > 0";
+        let mut owed: Vec<(String, f64)> = changes
+            .prepare(all)?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Even if nobody has worked for us, there must be something to show.
+        owed.push((self.key.public().to_string(), 0.0));
+        for (worker, credits) in owed {
+            let receipt = chain.sign_total(&self.key, worker.parse()?, credits)?;
+            keep(&changes, &chain, &receipt)?;
+        }
+        Ok(changes.commit()?)
+    }
+
+    /// The number of the last receipt of another node that we have read.
     pub fn receipts_read_from(&self, requester: NodeId) -> Result<u32> {
         Ok(chain_of(&self.database(), requester)?.length)
     }
@@ -89,11 +109,18 @@ impl Ledger {
         let mut chain = chain_of(&changes, requester)?;
         for signed in receipts {
             if let Some(receipt) = chain.read_next(requester, signed)? {
-                // Nobody can lose more than it had, or it would seem to owe.
+                // Nobody can lose more than it had, or it would seem to owe. And
+                // a total takes nothing back, even if it is less than we knew.
                 changes.execute(
                     "INSERT INTO work VALUES (?1, ?2, MAX(0.0, ?3))
-                     ON CONFLICT DO UPDATE SET credits = MAX(0.0, credits + ?3)",
-                    params![requester.to_string(), receipt.worker.to_string(), receipt.credits],
+                     ON CONFLICT DO UPDATE SET credits =
+                         CASE WHEN ?4 THEN MAX(credits, ?3) ELSE MAX(0.0, credits + ?3) END",
+                    params![
+                        requester.to_string(),
+                        receipt.worker.to_string(),
+                        receipt.credits,
+                        receipt.is_total
+                    ],
                 )?;
             }
         }
@@ -172,9 +199,13 @@ pub(super) fn sign_next(
     worker: NodeId,
     credits: f64,
 ) -> Result<()> {
-    let last = "SELECT number, hash FROM signed ORDER BY number DESC LIMIT 1";
-    let mut chain = read_chain(database, last, [])?;
+    let mut chain = our_chain(database)?;
     let receipt = chain.sign_next(key, worker, credits)?;
+    keep(database, &chain, &receipt)
+}
+
+/// Keeps a receipt that we have just signed, the last of this chain.
+fn keep(database: &Connection, chain: &Chain, receipt: &SignedReceipt) -> Result<()> {
     database.execute(
         "INSERT INTO signed (number, hash, text, signature) VALUES (?, ?, ?, ?)",
         params![chain.length, chain.hash, receipt.text, receipt.signature.to_bytes()],
@@ -187,6 +218,11 @@ pub(super) fn forget(database: &Connection, requester: NodeId) -> Result<()> {
     database.execute("DELETE FROM read WHERE requester = ?", [requester.to_string()])?;
     database.execute("DELETE FROM work WHERE requester = ?", [requester.to_string()])?;
     Ok(())
+}
+
+/// How far our own receipts go.
+fn our_chain(database: &Connection) -> Result<Chain> {
+    read_chain(database, "SELECT number, hash FROM signed ORDER BY number DESC LIMIT 1", [])
 }
 
 /// How far we have read the receipts of another node.
@@ -232,12 +268,13 @@ mod tests {
         let requester = shown.key.public();
         let mut after = reader.receipts_read_from(requester)?.saturating_sub(1);
         loop {
-            let receipts = shown.our_receipts(after)?;
+            let (numbers, receipts): (Vec<u32>, Vec<_>) =
+                shown.our_receipts(after)?.into_iter().unzip();
             reader.read_receipts(requester, &receipts)?;
-            after += receipts.len() as u32;
             if receipts.len() < MOST_AT_ONCE {
                 return Ok(());
             }
+            after = *numbers.last().unwrap();
         }
     }
 
@@ -285,6 +322,55 @@ mod tests {
         laptop.record_received(someone(PC), 10.0).unwrap();
         read_all(&us, &laptop).unwrap();
         assert_eq!(debt_of_the_laptop(&us), 10.0, "it can start again");
+    }
+
+    /// What the laptop owes the tablet too, as far as this node knows.
+    fn debts_of_the_laptop(ledger: &Ledger) -> [f64; 2] {
+        [PC, TABLET].map(|worker| ledger.debts().unwrap().of_friends_to(someone(worker)))
+    }
+
+    /// Our friend has read more than the laptop itself remembers.
+    #[test]
+    fn whoever_has_lost_some_receipts_cannot_take_anything_back() {
+        let [us, laptop, restored, pc, tablet] = [US, LAPTOP, LAPTOP, PC, TABLET].map(ledger_of);
+        for ledger in [&pc, &tablet] {
+            read_all(&us, ledger).unwrap();
+        }
+        for ledger in [&laptop, &restored] {
+            ledger.record_received(someone(PC), 100.0).unwrap();
+        }
+        read_all(&us, &laptop).unwrap();
+        // The tablet has worked for the laptop too, but we did not know yet.
+        restored.record_received(someone(TABLET), 20.0).unwrap();
+        for _ in 0..4 {
+            laptop.record_received(someone(PC), 100.0).unwrap();
+        }
+        read_all(&us, &laptop).unwrap();
+        assert_eq!(debts_of_the_laptop(&us), [500.0, 0.0]);
+
+        restored.sign_totals().unwrap();
+        read_all(&us, &restored).unwrap();
+        assert_eq!(debts_of_the_laptop(&us), [500.0, 20.0]);
+        restored.record_received(someone(PC), 7.0).unwrap();
+        read_all(&us, &restored).unwrap();
+        assert_eq!(debts_of_the_laptop(&us), [507.0, 20.0]);
+
+        let newcomer = ledger_of(US);
+        for ledger in [&pc, &tablet, &restored] {
+            read_all(&newcomer, ledger).unwrap();
+        }
+        assert_eq!(debts_of_the_laptop(&newcomer), [107.0, 20.0], "it has seen no more than this");
+    }
+
+    #[test]
+    fn whoever_has_lost_all_its_receipts_still_has_something_to_show() {
+        let restored = ledger_of(LAPTOP);
+        restored.sign_totals().unwrap();
+        let shown = restored.our_receipts(0).unwrap();
+        assert!(!shown.is_empty());
+        let us = ledger_of(US);
+        read_all(&us, &restored).unwrap();
+        assert_eq!(debts_of_the_laptop(&us), [0.0, 0.0]);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! but they only pretend to compute, so these tests are fast and need nothing
 //! installed.
 
+mod backups;
 mod batteries;
 mod cheaters;
 mod choosing;

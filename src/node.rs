@@ -164,7 +164,7 @@ impl Node {
 }
 
 /// Creates a folder that only its owner can look into.
-fn create_private_folder(folder: &Path) -> Result<()> {
+pub fn create_private_folder(folder: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

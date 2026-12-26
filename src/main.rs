@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use mulo::backup::{self, Restored};
 use mulo::commands::Request;
 use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
@@ -101,6 +102,16 @@ enum Command {
     Share(Changes),
     /// Show how much work the other nodes did for this one, and the opposite
     Credits,
+    /// Save the identity of this node, its settings and its credits in a file
+    Backup {
+        /// Where to save them [default: mulo-NAME-DATE.tar, in this folder]
+        file: Option<PathBuf>,
+    },
+    /// Bring back a node from its backup, for example on a new computer
+    Restore {
+        /// The file that "mulo backup" has written
+        file: PathBuf,
+    },
     /// Put Mulo in the menu of programs, and run the node whenever you are
     /// logged in
     Install {
@@ -129,6 +140,8 @@ async fn main() -> Result<()> {
         Command::Open => return open_page(&home).await,
         Command::Install { port } => return install(&home, port).await,
         Command::Uninstall => return uninstall(&home),
+        Command::Backup { file } => return save(&home, file),
+        Command::Restore { file } => return restore(&home, &file).await,
         // The node runs in a folder of its own, so it needs whole paths.
         Command::Submit { manifest, results, on } => Request::Submit {
             manifest: std::path::absolute(manifest)?,
@@ -247,6 +260,47 @@ fn uninstall(home: &Path) -> Result<()> {
     println!("Its identity, settings, credits and jobs are still in {},", home.display());
     println!("and the program is still {}.", program.display());
     Ok(())
+}
+
+fn save(home: &Path, file: Option<PathBuf>) -> Result<()> {
+    let file = file.map_or_else(|| backup::usual_name(home).map(PathBuf::from), Ok)?;
+    let file = std::path::absolute(file)?;
+    backup::save(home, &file)?;
+    println!("Saved in {}.", file.display());
+    println!("Keep it where only you can read it: whoever has it can pass for this machine.");
+    Ok(())
+}
+
+async fn restore(home: &Path, file: &Path) -> Result<()> {
+    let is_installed = install::is_installed(home);
+    if is_installed {
+        install::stop_node()?;
+    }
+    install::check_that_no_terminal_runs(home).await?;
+    let restored = backup::restore(file, home);
+    if let Ok(restored) = &restored {
+        tell_what_came_back(restored);
+    }
+    // Whatever has happened, there is a node to go on with.
+    if is_installed {
+        install::start_node()?;
+        println!("The node is running.");
+    } else if restored.is_ok() {
+        println!("To start it, run \"mulo install\" or \"mulo start\".");
+    }
+    restored.map(drop)
+}
+
+fn tell_what_came_back(node: &Restored) {
+    println!("This machine is now {}, with the fingerprint {}.", node.name, fingerprint(node.id));
+    println!("Do not use the old one any more: to the others, the two would be the same.");
+    if !node.trusted.is_empty() {
+        let names: Vec<&str> = node.trusted.iter().map(|other| other.name.as_str()).collect();
+        println!("As on the day of the backup, it trusts {}.", names.join(", "));
+    }
+    if let Some(earlier) = &node.earlier {
+        println!("The node that was here before is now in {}.", earlier.display());
+    }
 }
 
 /// Returns when the owner presses Ctrl-C, closes the terminal or stops the

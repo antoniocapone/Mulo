@@ -117,6 +117,8 @@ why this version works only between nodes that trust each other.
   it has not spent yet, and `mulo peers` shows how many times it happened.
 - **What an owner interrupts counts for nobody.** The worker earns nothing with
   it, and the requester does not owe anything for it.
+- **A backup cannot hide a debt.** A node that comes back from one says how much
+  it owes in all, and its friends keep the larger of this and what they knew.
 
 eMule's own formula stops growing at ten times the normal priority, so it is
 not proportional. We simulated a machine wanted by three requesters who had

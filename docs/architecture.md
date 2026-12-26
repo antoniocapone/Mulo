@@ -173,6 +173,13 @@ was read is added up in [ledger/receipts.rs](../src/ledger/receipts.rs). In what
 a node did for us, only our own accounts count: a requester that signs for less
 than it got would otherwise keep its credit forever.
 
+**Coming back.** `mulo backup` saves the key, the settings and the ledger of a
+node, and `mulo restore` brings them back, both in
+[backup.rs](../src/backup.rs). After that the node knows less than its friends
+have read in its receipts, which would look like cheating. So `sign_totals` in
+`ledger/receipts.rs` signs for all that it owes, as
+[protocol.md](protocol.md#a-receipt) explains.
+
 What this cannot do: workers say by themselves how fast they are. An
 exaggeration only fails if our own machine runs some units of the same job,
 because then nothing but our own measures counts.
@@ -393,6 +400,7 @@ this folder while it runs, so there is never a second one.
 | `images.json` | What the node has found out about each image: how fast this machine is with it, and which Python it has |
 | `libraries.json` | Which files the libraries of the last jobs consist of. The files are in the store |
 | `control.sock` | Where commands reach the running node |
+| `earlier-…/` | The key, the settings and the ledger that were here before a `mulo restore` |
 
 ## Tests
 

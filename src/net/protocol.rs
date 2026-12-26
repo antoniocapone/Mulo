@@ -277,7 +277,7 @@ mod tests {
         // This is the text inside the last message.
         is_still_written_as::<Receipt>(json!({
             "number": 54, "previous": hash, "requester": someone(1), "worker": someone(2),
-            "credits": 6012.5, "date": "2026-12-26",
+            "credits": 6012.5, "is_total": false, "date": "2026-12-26",
         }));
     }
 

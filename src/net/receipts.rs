@@ -17,9 +17,10 @@ pub async fn show_ours(node: &Node, mut after: u32, mut conversation: Conversati
     let mut news = node.ledger.news();
     loop {
         news.mark_unchanged();
-        let receipts = node.ledger.our_receipts(after)?;
+        let (numbers, receipts): (Vec<u32>, Vec<_>) =
+            node.ledger.our_receipts(after)?.into_iter().unzip();
         let are_all = receipts.len() < MOST_AT_ONCE;
-        after += receipts.len() as u32;
+        after = numbers.last().copied().unwrap_or(after);
         conversation.say(&Message::Receipts(receipts)).await?;
         if are_all {
             tokio::select! {
@@ -38,15 +39,15 @@ pub async fn read_theirs(node: &Node, connection: &Connection) -> Result<()> {
     let mut conversation = Conversation::new(from, to, node.network.traffic_with(other));
     // We ask for the last one again, to see whether it is still the same.
     let known = node.ledger.receipts_read_from(other)?;
-    let mut shown = known.saturating_sub(1);
-    conversation.say(&Message::ShowReceipts { after: shown }).await?;
+    conversation.say(&Message::ShowReceipts { after: known.saturating_sub(1) }).await?;
+    let mut may_be_empty = known == 0;
     while let Message::Receipts(receipts) = conversation.hear().await? {
-        shown += receipts.len() as u32;
-        let read = if shown < known {
+        let read = if receipts.is_empty() && !may_be_empty {
             Err(anyhow!("there are fewer than before"))
         } else {
             node.ledger.read_receipts(other, &receipts)
         };
+        may_be_empty = true;
         if let Err(error) = read {
             let why = format!("{error:#}");
             warn!("the receipts of {} make no sense: {why}", node.name_of(other));

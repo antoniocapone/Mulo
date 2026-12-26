@@ -46,6 +46,9 @@ pub struct Machine {
     /// Steps of the fake training that it does in a second.
     pub speed: f64,
     pub behaviour: Behaviour,
+    /// Whoever says nothing for this long is considered gone. The usual time is
+    /// the real one, because the computer that runs the tests may be slow.
+    pub longest_silence: Duration,
 }
 
 pub struct SimulatedNode {
@@ -75,8 +78,21 @@ pub struct FinishedJob {
 
 impl Machine {
     pub fn named(name: &'static str) -> Machine {
-        let behaviour = Behaviour::Honest;
-        Machine { name, kind: "laptop", python: "python-3", cpus: 4, speed: 2000.0, behaviour }
+        Machine {
+            name,
+            kind: "laptop",
+            python: "python-3",
+            cpus: 4,
+            speed: 2000.0,
+            behaviour: Behaviour::Honest,
+            longest_silence: NetworkOptions::default().longest_silence,
+        }
+    }
+
+    /// A machine that is going to lose its power. The others notice it within a
+    /// second, so that its test does not take long.
+    pub fn doomed(name: &'static str) -> Machine {
+        Machine { longest_silence: Duration::from_secs(1), ..Machine::named(name) }
     }
 
     pub async fn start(self) -> SimulatedNode {
@@ -140,7 +156,7 @@ impl Machine {
         let (id, access) = (key.public(), Access::new(&key));
         let name = watch::Sender::new(settings.name.clone());
         let options =
-            NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
+            NetworkOptions { port: 0, discover: false, longest_silence: self.longest_silence };
         let ledger = Ledger::open(&folder.join("ledger.sqlite"), key.clone()).unwrap();
         let ledger = Arc::new(ledger);
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();

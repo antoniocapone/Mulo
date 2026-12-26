@@ -3,13 +3,15 @@
 use std::time::Duration;
 
 use mulo::net::protocol::{Conversation, Message};
+use mulo::progress::End;
 use mulo::requester::{self, Answer};
 use mulo::runner::Outcome;
 use mulo::runner::fake::Behaviour;
 use mulo::settings::Changes;
 
 use crate::cheaters::TRAINING;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, your_turn};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until, your_turn};
+use crate::steady::on_a_steady_computer;
 
 /// Work for everybody: any machine can run its units.
 pub const SMALL: Job = Job {
@@ -62,30 +64,36 @@ pub async fn compete(machines: &[SimulatedNode; 3], time: Duration) {
 
 #[tokio::test]
 async fn whoever_works_three_times_as_much_gets_three_times_as_much() {
-    let [generous, modest, new] = earn_and_spend(Duration::from_secs(1)).await;
-    let ((earned, spent), (less, spent_less)) = (generous, modest);
-    let (contribution, reward) = (earned / less, spent / spent_less);
-    assert!((2.0..4.5).contains(&contribution), "it worked {contribution} times as much");
-    assert!((0.6..1.4).contains(&(reward / contribution)), "but got {reward} times as much");
-    assert!(new.0 == 0.0 && new.1 > 0.0, "the newcomer got nothing");
+    on_a_steady_computer(|| async {
+        let [generous, modest, new] = earn_and_spend(Duration::from_secs(1)).await;
+        let ((earned, spent), (less, spent_less)) = (generous, modest);
+        let (contribution, reward) = (earned / less, spent / spent_less);
+        assert!((2.0..4.5).contains(&contribution), "it worked {contribution} times as much");
+        assert!((0.6..1.4).contains(&(reward / contribution)), "but got {reward} times as much");
+        assert!(new.0 == 0.0 && new.1 > 0.0, "the newcomer got nothing");
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn both_sides_agree_on_what_was_earned() {
-    let laptop = Machine::named("laptop").start().await;
-    let pc = Machine::named("pc").start().await;
-    introduce(&laptop, &pc).await;
+    on_a_steady_computer(|| async {
+        let laptop = Machine::named("laptop").start().await;
+        let pc = Machine::named("pc").start().await;
+        introduce(&laptop, &pc).await;
 
-    let job = laptop.submit(SMALL).await.unwrap();
-    let earned = laptop.history_with(&pc).received;
-    assert!(earned > 0.0 && earned % 240.0 == 0.0, "a unit takes 240 steps: {earned}");
-    assert!(job.has_shown(&format!("for {earned:.0} credits")), "{:?}", job.lines);
+        let job = laptop.submit(SMALL).await.unwrap();
+        let earned = laptop.history_with(&pc).received;
+        assert!(earned > 0.0 && earned % 240.0 == 0.0, "a unit takes 240 steps: {earned}");
+        assert!(job.has_shown(&format!("for {earned:.0} credits")), "{:?}", job.lines);
 
-    // The last receipts may still be on their way.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(pc.node.ledger.signed_for_by(laptop.node.id).unwrap(), earned);
-    let measured = pc.history_with(&laptop).given;
-    assert!((0.9..2.0).contains(&(measured / earned)), "{measured} instead of {earned}");
+        // The last receipts may still be on their way.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(pc.node.ledger.signed_for_by(laptop.node.id).unwrap(), earned);
+        let measured = pc.history_with(&laptop).given;
+        assert!((0.9..2.0).contains(&(measured / earned)), "{measured} instead of {earned}");
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -122,9 +130,10 @@ async fn work_is_paid_even_if_the_job_is_cancelled() {
     let pc = Machine::named("pc").start().await;
     introduce(&laptop, &pc).await;
 
-    let endless = Job { work: "kind = \"map\"\nunits = 1000", ..SMALL };
-    laptop.submit_for(Duration::from_secs(1), endless).await;
-    assert!(laptop.history_with(&pc).received > 0.0);
+    let job = laptop.start_job(Job { work: "kind = \"map\"\nunits = 1000", ..SMALL });
+    wait_until("the pc to be paid", || laptop.history_with(&pc).received > 0.0).await;
+    job.cancel();
+    assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
 }
 
 #[tokio::test]

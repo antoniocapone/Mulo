@@ -402,6 +402,10 @@ this folder while it runs, so there is never a second one.
 The simulated tests also use the page as a browser would, but they do not look
 at it. After changing something in `page/`, run `mulo open` and look.
 
+Some of them measure time, which means nothing on a computer that stops in the
+meantime. If that happens they start again, thanks to
+[steady.rs](../tests/simulated/steady.rs).
+
 GitHub runs the first three at every push, as
 [checks.yml](../.github/workflows/checks.yml) says. The others need Docker with
 the image, or a network of their own, so they are up to you.

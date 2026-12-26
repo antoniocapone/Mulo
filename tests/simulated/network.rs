@@ -49,7 +49,7 @@ async fn machines_of_similar_speed_train_together() {
 #[tokio::test]
 async fn a_job_survives_a_machine_that_loses_power() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = Machine::named("pc").start().await;
+    let pc = Machine::doomed("pc").start().await;
     introduce(&laptop, &pc).await;
 
     let accident = async {
@@ -69,7 +69,7 @@ async fn a_job_survives_a_machine_that_loses_power() {
 #[tokio::test]
 async fn a_unit_that_someone_is_repeating_does_not_start_again_when_its_machine_leaves() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = Machine { speed: 4000.0, ..Machine::named("pc") }.start().await;
+    let pc = Machine { speed: 4000.0, ..Machine::doomed("pc") }.start().await;
     introduce(&laptop, &pc).await;
 
     // It takes three seconds on the laptop, which repeats whatever a newcomer
@@ -101,7 +101,8 @@ async fn a_job_waits_until_a_machine_large_enough_arrives() {
     let job = job.unwrap();
     assert!(job.has_shown("not using laptop: it lends 4 CPUs, but the job needs 16"));
     assert!(job.has_shown("waiting for a node that can run this job"));
-    assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (0, 8));
+    let started = (job.units_started_on("laptop"), job.units_started_on("pc"));
+    assert_eq!(started, (0, 8), "{:?}", job.lines);
 }
 
 /// Otherwise the queue could be told one thing, and the container another.
@@ -139,12 +140,14 @@ async fn cancelling_a_job_frees_the_machines_it_was_using() {
     let pc = Machine { cpus: 16, ..Machine::named("pc") }.start().await;
     introduce(&laptop, &pc).await;
 
+    // Each of its units takes eight minutes.
     let endless = Job { run: r#"["train", "1000000"]"#, limits: "cpus = 16", ..LONG_JOB };
-    let moment = Duration::from_millis(500);
-    laptop.submit_for(moment, endless).await;
+    let job = laptop.start_job(endless);
+    wait_until("the pc to be busy", || !pc.node.queue.units_of_others().is_empty()).await;
+    job.cancel();
 
     let quick = Job { run: r#"["infer"]"#, limits: "cpus = 16", ..LONG_JOB };
-    let job = tokio::time::timeout(moment, pc.submit(quick)).await;
+    let job = tokio::time::timeout(Duration::from_secs(10), pc.submit(quick)).await;
     assert!(job.expect("the machine is still busy").is_ok());
 }
 

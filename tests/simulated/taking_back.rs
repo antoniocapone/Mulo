@@ -14,6 +14,7 @@ use mulo::settings::Changes;
 use crate::names::{connect_again, connect_to, hear, say};
 use crate::notices::wait_to_be_asked;
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until, your_turn};
+use crate::steady::on_a_steady_computer;
 
 /// A unit takes two seconds, and a machine runs two of them at a time.
 const LONG_UNITS: Job = Job {
@@ -47,19 +48,22 @@ async fn laptop_and_busy_pc() -> (SimulatedNode, SimulatedNode, u32) {
 
 #[tokio::test]
 async fn units_of_others_stop_when_the_owner_takes_the_machine_back() {
-    let (laptop, pc, job) = laptop_and_busy_pc().await;
-    let start = Instant::now();
-    let answer = take_back(&pc, "1s").await;
-    assert!(answer.contains("  hours      always, but only until "), "{answer}");
+    on_a_steady_computer(|| async {
+        let (laptop, pc, job) = laptop_and_busy_pc().await;
+        let start = Instant::now();
+        let answer = take_back(&pc, "1s").await;
+        assert!(answer.contains("  hours      always, but only until "), "{answer}");
 
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(pc.node.queue.units_of_others().len(), 2, "they have half a second more");
-    wait_until("the pc to stop", || pc.node.queue.units_of_others().is_empty()).await;
-    assert!(start.elapsed() < Duration::from_millis(1300), "{:?}", start.elapsed());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(pc.node.queue.units_of_others().len(), 2, "they have half a second more");
+        wait_until("the pc to stop", || pc.node.queue.units_of_others().is_empty()).await;
+        assert!(start.elapsed() < Duration::from_millis(1300), "{:?}", start.elapsed());
 
-    let job = laptop.wait_for(job).await.unwrap();
-    assert_eq!(job.times_shown("pc has stopped unit"), 2, "{:?}", job.lines);
-    assert!(job.results.join("unit-3").exists(), "others have done its units");
+        let job = laptop.wait_for(job).await.unwrap();
+        assert_eq!(job.times_shown("pc has stopped unit"), 2, "{:?}", job.lines);
+        assert!(job.results.join("unit-3").exists(), "others have done its units");
+    })
+    .await;
 }
 
 #[tokio::test]

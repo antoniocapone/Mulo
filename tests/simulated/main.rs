@@ -17,5 +17,6 @@ mod restarts;
 mod resuming;
 mod simulation;
 mod speed;
+mod steady;
 mod taking_back;
 mod waiting;

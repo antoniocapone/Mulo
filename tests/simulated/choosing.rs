@@ -72,7 +72,7 @@ async fn a_job_waits_for_the_machine_that_was_chosen() {
 
 #[tokio::test]
 async fn the_choice_survives_a_crash_and_a_resume() {
-    let laptop = Machine::named("laptop").start().await;
+    let laptop = Machine::doomed("laptop").start().await;
     let pc = Machine::named("pc").start().await;
     introduce(&laptop, &pc).await;
     let job = laptop.start_job_on(&["pc"], UNITS).await;

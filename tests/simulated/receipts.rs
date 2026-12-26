@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use crate::credits::{SMALL, compete};
 use crate::names::{connect_again, connect_to};
 use crate::simulation::{Machine, SimulatedNode, introduce, wait_until};
+use crate::steady::on_a_steady_computer;
 
 /// What the friends of a machine owe to another one, as far as it knows.
 fn owed_by_friends_of(machine: &SimulatedNode, worker: &SimulatedNode) -> f64 {
@@ -43,19 +44,22 @@ pub async fn friend_helper_and_newcomer() -> (SimulatedNode, [SimulatedNode; 3])
 
 #[tokio::test]
 async fn whoever_worked_for_a_friend_gets_more_than_a_newcomer() {
-    let (large, others) = friend_helper_and_newcomer().await;
-    let shown = show_credits(&large).await;
-    let expected = "
+    on_a_steady_computer(|| async {
+        let (large, others) = friend_helper_and_newcomer().await;
+        let shown = show_credits(&large).await;
+        let expected = "
 friend                      14400            0            0            0     62%
 helper                          0            0            0        14400     33%
 new                             0            0            0            0      4%
 ";
-    assert!(shown.contains(expected), "{shown}");
+        assert!(shown.contains(expected), "{shown}");
 
-    compete(&others, Duration::from_secs(1)).await;
-    let [friend, helper, new] = others.each_ref().map(|other| large.history_with(other).given);
-    let all = format!("the friend got {friend}, the helper {helper}, and the newcomer {new}");
-    assert!(friend > 1.3 * helper && helper > 3.0 * new && new > 0.0, "{all}");
+        compete(&others, Duration::from_secs(1)).await;
+        let [friend, helper, new] = others.each_ref().map(|other| large.history_with(other).given);
+        let all = format!("the friend got {friend}, the helper {helper}, and the newcomer {new}");
+        assert!(friend > 1.3 * helper && helper > 3.0 * new && new > 0.0, "{all}");
+    })
+    .await;
 }
 
 #[tokio::test]

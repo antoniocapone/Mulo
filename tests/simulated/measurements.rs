@@ -1,5 +1,5 @@
 //! Measures how well things work. These are not tests, because there is no
-//! right answer: they print the tables in docs/plan.md.
+//! right answer: they print the tables in docs/measurements.md.
 //!
 //!     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 

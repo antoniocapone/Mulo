@@ -2,7 +2,8 @@
 
 Mulo lets machines on a local network share computing power for neural
 networks. Read `docs/architecture.md` first: it follows one job through the
-code. `docs/plan.md` explains what we are building and why.
+code. `docs/ideas.md` explains what we are building, and `docs/decisions.md`
+why it is built this way.
 
 ## Language
 
@@ -55,3 +56,4 @@ GitHub runs all of them at every push.
     cargo test                              # fast, needs nothing installed
     cargo test --test local -- --ignored    # needs Docker, torch image, PyPI
     scripts/check-discovery.sh              # needs the first two, and a build
+    python3 scripts/site.py                 # every link in the documents works

@@ -3,7 +3,8 @@
 This page follows one job through the code, from the command that sends it to
 its results. Read it with the source next to you: every step names the file to
 open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
-[plan.md](plan.md) explains why things are done this way.
+[The idea](ideas.md) and the pages after it explain what the code is for, and
+[Decisions](decisions.md) why it is done this way.
 
 ## The words
 
@@ -104,7 +105,8 @@ whoever runs them.
 ## Checking the others
 
 A worker could return anything, by mistake or to save effort. Our own machine
-is the only one we take at its word.
+is the only one we take at its word. [Checking results](checking.md) explains the
+idea, and this is where it is in the code.
 
 **Second opinions.** When the scheduler gives a unit to another worker, it
 decides in secret whether someone else will run it too.
@@ -137,7 +139,7 @@ and what a liar did in the earlier rounds of a training stays there.
 
 Every node keeps an account with each of the others, in its own
 [ledger](../src/ledger/mod.rs). Nobody else can write there, so nobody can give
-itself credit.
+itself credit. [Merit](merit.md) explains the rules, with an example.
 
 **Earning.** Once nobody is going to repeat a unit any more, `pay` in
 `scheduler.rs` adds its price to what we owe the worker, and signs a receipt for
@@ -425,6 +427,20 @@ meantime. If that happens they start again, thanks to
 
 GitHub runs all of them at every push, as
 [checks.yml](../.github/workflows/checks.yml) says.
+
+## The site
+
+These pages are also a site, which GitHub publishes whenever one of them changes.
+Nobody writes anything twice: [site.py](../scripts/site.py) puts the pages
+together, and sends the links to the source code to GitHub. If a link leads
+nowhere, it says so and stops. Then [mdBook](https://rust-lang.github.io/mdBook/)
+turns the pages into a site. The folder [site](../site) has their order and how
+they look, and [site.yml](../.github/workflows/site.yml) says how it is all done.
+
+To see the site on your own computer, install mdBook and run:
+
+    python3 scripts/site.py
+    mdbook serve --open target/site
 
 ## Publishing a version
 

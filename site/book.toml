@@ -1,0 +1,19 @@
+# How mdBook makes the site. scripts/site.py puts the pages next to this file.
+
+[book]
+title = "Mulo"
+description = "Share computing power for neural networks with the machines around you"
+authors = ["Antonio Capone"]
+language = "en"
+
+[build]
+# Every page that SUMMARY.md names must be there already.
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+no-section-label = true
+additional-css = ["look.css"]
+git-repository-url = "https://github.com/antoniocapone/Mulo"
+site-url = "/Mulo/"

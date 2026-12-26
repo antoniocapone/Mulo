@@ -1,0 +1,155 @@
+# Share with other machines
+
+[The first page](../README.md#use-more-machines) shows how two machines begin to
+trust each other. This one says what comes after: which machine does what, who can
+see what, how much you lend, and what you get back.
+
+## See what the others are doing
+
+`mulo peers` shows who is there, until when each machine is lent, and how fast
+files travel to it and from it:
+
+    pc                   17f2-81f4-11e8-6651  trusted, connected, lent until 23:30, 11 MB/s to it
+
+A job with large files to send says how it is going:
+
+    unit 0 on pc: sending files, 330 MB left, at 11 MB/s
+
+## Give your machine a name
+
+A machine is called like the computer, unless you choose another name. Click on
+the one that its page shows, or run this on it:
+
+    mulo rename "office pc"
+
+The others see the new name at once, or when they are back.
+
+## Choose who does the work
+
+A job goes to all the machines that are free. If you would rather choose, name the
+machine that it goes to. The page has a button for each of them:
+
+    mulo submit examples/unet/train.toml --on pc
+
+The job waits for that machine if it is not around. If you change your mind,
+cancel the job and resume it elsewhere:
+
+    mulo cancel 3
+    mulo resume 3 --on laptop
+
+## If the machines do not find each other
+
+There is no port to open. A firewall only has to let mDNS through, as `ufw`
+does by default. Where that is not possible, `mulo peers` explains how to
+connect by hand.
+
+## Who can see what
+
+What two machines say to each other is encrypted, and each proves who it is.
+Anyone else on the network can see the name, the address and the public key of a
+machine, because this is how machines find each other. They cannot see what it
+is working on.
+
+**Whoever lends you a machine can read what you send to it**, scripts and data
+alike. It stays on their disk after the job too, until other jobs need the room.
+So send private data only to machines whose owners may see them: name those
+machines with `--on`.
+
+**The machines that you trust see how much each of them did for you**, and on
+which day, but not what the work was about. They need this to reward whoever
+helps their friends.
+
+**Whoever you lend your machine to runs programs on it.** They run in closed
+containers, which cannot reach the network or your files, and cannot take more
+than you lend. But a container is not a perfect barrier, above all when it uses
+a GPU, so trust only people that you know. If you change your mind, this cuts
+the other machine off at once, and so does a button on the page:
+
+    mulo distrust 17f2-81f4-11e8-6651
+
+## Choose how much to lend
+
+A node lends half of the machine, unless its owner decides otherwise:
+
+    mulo share --cpus 4 --memory 8GB --hours 22-8
+
+Changes take effect at once, and `mulo share` alone shows what is lent. Your own
+jobs on this machine have the same limits, but they run at any hour. With
+`--hours never`, only they do.
+
+When you need the machine for yourself, take it back. Some notice helps the
+others:
+
+    mulo share --stop-in 10m
+
+They see at once until when it is lent, and only give it work that should be
+done by then. When the time comes, whatever they still run there stops, and
+starts again on another machine. Nobody gains or loses credit for it. The
+machine is then yours, even after a restart, until you lend it again:
+
+    mulo share --hours always
+
+The page has buttons for both. The work of others stops in the same way when the
+hours that you have chosen end, and when you stop the node.
+
+A laptop is lent only while it is plugged in. When you unplug it, the work of
+others goes on for two minutes, in case you are only moving to another room, and
+then stops too. To lend it even while it runs on its battery:
+
+    mulo share --on-battery
+
+`mulo share --only-plugged-in` takes this back.
+
+A work unit, such as one round of a training, may take an hour at most. If a job
+needs more, raise this limit on the machines that should run it, your own
+included:
+
+    mulo share --longest 6h
+
+The jobs of others may bring only the libraries that you allow:
+
+    mulo share --allow timm einops
+
+You do not have to guess which ones: `mulo share` and the page show who would
+like to bring what. `--forbid` takes back what you have allowed, and
+`mulo share --help` lists all that you can choose.
+
+## What you get back
+
+What you lend comes back. When several nodes want the same machine, it is shared
+in proportion to the work they did for its owner. What they did for the machines
+that the owner trusts counts too, but half as much. `mulo credits` shows the
+account with each node:
+
+    $ mulo credits
+                           did for us    used here   signed for  friends owe   share
+    mac                             0           59           53            0      4%
+    pc                           1035            0            0            0     71%
+    tablet                          0          406          359         1047     25%
+
+This tablet has never worked for us. But it has worked for the pc, and we owe
+the pc something, so the tablet gets much more than the mac, which is new.
+
+## Keep what your machine has earned
+
+The others recognise your machine by a secret key, and remember what it did for
+them. If its disk breaks, the key is gone, and the machine starts again as a
+stranger. So save it now and then, for example on a USB stick:
+
+    mulo backup /media/stick/laptop.tar
+
+This file holds the key, your choices, the machines that you trust, and the
+credits, but no jobs. Keep it where only you can read it, because whoever has it
+can pass for your machine. You can use the same name every time.
+
+On a new disk, or on a new computer, unpack Mulo again and then:
+
+    ./mulo restore /media/stick/laptop.tar
+    ./mulo install
+
+Your friends have nothing to do: for them, your machine is back. But it has
+forgotten what theirs did for it after the backup, so a recent one is fairer. If
+you have stopped trusting a machine in the meantime, do it again.
+
+Do not go on with the old computer as well. To the others, two machines with the
+same key would be one.

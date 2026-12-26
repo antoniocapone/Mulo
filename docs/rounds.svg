@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="330" viewBox="0 0 660 330" role="img" aria-label="Three units start from the same state. Each learns from different data. The average of the states that they arrive at is the state from which the next round starts.">
+  <style>
+    text { font: 15px system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #161d1d; }
+    .name { font-weight: 600; }
+    .soft { fill: #3f4948; font-size: 14px; }
+    .ground { fill: #f4fbfa; }
+    .card { fill: #ffffff; stroke: #a9b8b7; }
+    .state { fill: #cce8e7; }
+    .way { fill: none; stroke: #006a6a; stroke-width: 2; }
+    .again { stroke-dasharray: 6 5; }
+    .head { fill: #006a6a; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #dde4e3; }
+      .soft { fill: #bec9c8; }
+      .ground { fill: #0e1514; }
+      .card { fill: #1a2323; stroke: #465353; }
+      .state { fill: #324b4b; }
+      .way { stroke: #80d5d4; }
+      .head { fill: #80d5d4; }
+    }
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path class="head" d="M0 0 10 5 0 10z"/>
+    </marker>
+  </defs>
+  <rect class="ground" width="660" height="330" rx="16"/>
+
+  <g class="way" marker-end="url(#head)">
+    <path d="M124 122 C160 122 160 57 204 57"/>
+    <path d="M124 135 H204"/>
+    <path d="M124 148 C160 148 160 213 204 213"/>
+    <path d="M388 57 C430 57 446 76 464 101"/>
+    <path d="M388 135 H446"/>
+    <path d="M388 213 C430 213 446 194 464 169"/>
+    <path d="M532 135 H552"/>
+    <path class="again" d="M598 172 V272 Q598 288 582 288 H88 Q72 288 72 272 V176"/>
+  </g>
+
+  <g text-anchor="middle">
+    <rect class="state" x="20" y="100" width="104" height="70" rx="12"/>
+    <text class="name" x="72" y="140">state</text>
+
+    <rect class="card" x="208" y="24" width="180" height="66" rx="12"/>
+    <text class="name" x="298" y="52">unit 0</text>
+    <text class="soft" x="298" y="73">learns from its data</text>
+    <rect class="card" x="208" y="102" width="180" height="66" rx="12"/>
+    <text class="name" x="298" y="130">unit 1</text>
+    <text class="soft" x="298" y="151">learns from other data</text>
+    <rect class="card" x="208" y="180" width="180" height="66" rx="12"/>
+    <text class="name" x="298" y="208">unit 2</text>
+    <text class="soft" x="298" y="229">learns from other data</text>
+
+    <circle class="card" cx="491" cy="135" r="40"/>
+    <text x="491" y="140">average</text>
+
+    <rect class="state" x="556" y="100" width="84" height="70" rx="12"/>
+    <text class="name" x="598" y="131">next</text>
+    <text class="name" x="598" y="151">state</text>
+
+    <rect class="ground" x="216" y="276" width="228" height="24"/>
+    <text class="soft" x="330" y="293">the next round starts from here</text>
+  </g>
+</svg>

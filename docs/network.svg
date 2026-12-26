@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="330" viewBox="0 0 660 330" role="img" aria-label="The laptop sends work units to the pc and to the tablet, gets back their results, and signs receipts for them.">
+  <style>
+    text { font: 15px system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #161d1d; }
+    .name { font-size: 18px; font-weight: 600; }
+    .soft { fill: #3f4948; font-size: 14px; }
+    .ground { fill: #f4fbfa; }
+    .card { fill: #ffffff; stroke: #a9b8b7; }
+    .unit { fill: #cce8e7; }
+    .way { stroke: #006a6a; stroke-width: 2; }
+    .head { fill: #006a6a; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #dde4e3; }
+      .soft { fill: #bec9c8; }
+      .ground { fill: #0e1514; }
+      .card { fill: #1a2323; stroke: #465353; }
+      .unit { fill: #324b4b; }
+      .way { stroke: #80d5d4; }
+      .head { fill: #80d5d4; }
+    }
+  </style>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0 0 10 5 0 10z"/>
+    </marker>
+  </defs>
+  <rect class="ground" width="660" height="330" rx="16"/>
+
+  <rect class="card" x="24" y="24" width="180" height="282" rx="14"/>
+  <text class="name" x="44" y="58">laptop</text>
+  <text class="soft" x="44" y="80">sends the job</text>
+  <g>
+    <rect class="unit" x="44" y="104" width="140" height="36" rx="8"/><text x="58" y="127">unit 0</text>
+    <rect class="unit" x="44" y="150" width="140" height="36" rx="8"/><text x="58" y="173">unit 1</text>
+    <rect class="unit" x="44" y="196" width="140" height="36" rx="8"/><text x="58" y="219">unit 2</text>
+    <rect class="unit" x="44" y="242" width="140" height="36" rx="8"/><text x="58" y="265">unit 3</text>
+  </g>
+
+  <rect class="card" x="456" y="24" width="180" height="132" rx="14"/>
+  <text class="name" x="476" y="58">pc</text>
+  <text class="soft" x="476" y="80">does two of them</text>
+  <rect class="unit" x="476" y="100" width="66" height="36" rx="8"/><text x="488" y="123">unit 0</text>
+  <rect class="unit" x="550" y="100" width="66" height="36" rx="8"/><text x="562" y="123">unit 2</text>
+
+  <rect class="card" x="456" y="174" width="180" height="132" rx="14"/>
+  <text class="name" x="476" y="208">tablet</text>
+  <text class="soft" x="476" y="230">does the other two</text>
+  <rect class="unit" x="476" y="250" width="66" height="36" rx="8"/><text x="488" y="273">unit 1</text>
+  <rect class="unit" x="550" y="250" width="66" height="36" rx="8"/><text x="562" y="273">unit 3</text>
+
+  <g text-anchor="middle">
+    <line class="way" x1="212" y1="58" x2="448" y2="58" marker-end="url(#head)"/>
+    <text x="330" y="50">a unit, with its files</text>
+    <line class="way" x1="448" y1="98" x2="212" y2="98" marker-end="url(#head)"/>
+    <text x="330" y="90">its results</text>
+    <line class="way" x1="212" y1="138" x2="448" y2="138" marker-end="url(#head)"/>
+    <text x="330" y="130">a signed receipt</text>
+
+    <line class="way" x1="212" y1="208" x2="448" y2="208" marker-end="url(#head)"/>
+    <text x="330" y="200">another unit, with its files</text>
+    <line class="way" x1="448" y1="248" x2="212" y2="248" marker-end="url(#head)"/>
+    <text x="330" y="240">its results</text>
+    <line class="way" x1="212" y1="288" x2="448" y2="288" marker-end="url(#head)"/>
+    <text x="330" y="280">a signed receipt</text>
+  </g>
+</svg>

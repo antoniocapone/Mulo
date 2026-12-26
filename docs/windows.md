@@ -33,8 +33,8 @@ Write these lines there and save them. Then run `wsl --shutdown`.
     [wsl2]
     networkingMode=mirrored
 
-**3. Go on as on Linux.** Open Ubuntu, and follow [the
-README](../README.md#install-it) in its window. Only three things are different:
+**3. Go on as on Linux.** Open Ubuntu, and follow [the first
+page](../README.md#install-it) in its window. Only three things are different:
 
 - You need the [Docker for
   Ubuntu](https://docs.docker.com/engine/install/ubuntu/), installed inside
@@ -70,7 +70,7 @@ README](../README.md#install-it) in its window. Only three things are different:
 ## Lend an NVIDIA GPU
 
 Install the [driver](https://www.nvidia.com/drivers/) in Windows, and none in
-Linux. The rest is as in [the README](../README.md#lend-an-nvidia-gpu).
+Linux. The rest is [the same as on any Linux](install.md#lend-an-nvidia-gpu).
 
 [NVIDIA says](https://docs.nvidia.com/cuda/wsl-user-guide/index.html) that there
 is little "pinned" memory there, so some trainings may fail. If one does, try it

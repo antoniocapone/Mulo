@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="320" viewBox="0 0 660 320" role="img" aria-label="The chance that a unit is done again falls from 100% for a newcomer to 50% after 3 confirmed results, 10% after 27 and 5% after 57.">
+  <style>
+    text { font: 15px system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #161d1d; }
+    .soft text, .soft { fill: #3f4948; font-size: 14px; }
+    .ground { fill: #f4fbfa; }
+    .grid line { stroke: #d5e3e2; }
+    .axis { stroke: #a9b8b7; }
+    .curve { fill: none; stroke: #006a6a; stroke-width: 2; stroke-linejoin: round; }
+    .point { fill: #006a6a; stroke: #f4fbfa; stroke-width: 2; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #dde4e3; }
+      .soft text, .soft { fill: #bec9c8; }
+      .ground { fill: #0e1514; }
+      .grid line { stroke: #283434; }
+      .axis { stroke: #465353; }
+      .curve { stroke: #80d5d4; }
+      .point { fill: #80d5d4; stroke: #0e1514; }
+    }
+  </style>
+  <rect class="ground" width="660" height="320" rx="16"/>
+  <g class="grid">
+    <line x1="64" y1="195" x2="620" y2="195"/>
+    <line x1="64" y1="140" x2="620" y2="140"/>
+    <line x1="64" y1="85" x2="620" y2="85"/>
+    <line x1="64" y1="30" x2="620" y2="30"/>
+  </g>
+  <line class="axis" x1="64" y1="250" x2="620" y2="250"/>
+  <g class="soft" text-anchor="end">
+    <text x="54" y="255">0%</text>
+    <text x="54" y="200">25%</text>
+    <text x="54" y="145">50%</text>
+    <text x="54" y="90">75%</text>
+    <text x="54" y="35">100%</text>
+  </g>
+  <g class="soft" text-anchor="middle">
+    <text x="64" y="272">0</text>
+    <text x="157" y="272">10</text>
+    <text x="249" y="272">20</text>
+    <text x="342" y="272">30</text>
+    <text x="435" y="272">40</text>
+    <text x="527" y="272">50</text>
+    <text x="620" y="272">60</text>
+    <text x="342" y="298">confirmed results of the worker</text>
+  </g>
+
+  <!-- 3 / (3 + confirmed results) -->
+  <path class="curve" d="M64.0 30.0 L68.6 61.4 L73.3 85.0 L77.9 103.3 L82.5 118.0 L87.2 130.0 L91.8 140.0 L96.4 148.5 L101.1 155.7 L105.7 162.0 L110.3 167.5 L115.0 172.4 L119.6 176.7 L124.2 180.5 L128.9 184.0 L133.5 187.1 L138.1 190.0 L142.8 192.6 L147.4 195.0 L152.0 197.2 L156.7 199.2 L161.3 201.1 L165.9 202.9 L170.6 204.5 L175.2 206.0 L179.8 207.4 L184.5 208.8 L189.1 210.0 L193.7 211.2 L198.4 212.3 L203.0 213.3 L207.6 214.3 L212.3 215.3 L216.9 216.2 L221.5 217.0 L226.2 217.8 L230.8 218.6 L235.4 219.3 L240.1 220.0 L244.7 220.7 L249.3 221.3 L254.0 221.9 L258.6 222.5 L263.2 223.1 L267.9 223.6 L272.5 224.1 L277.1 224.6 L281.8 225.1 L286.4 225.6 L291.0 226.0 L295.7 226.4 L300.3 226.8 L304.9 227.2 L309.6 227.6 L314.2 228.0 L318.8 228.4 L323.5 228.7 L328.1 229.0 L332.7 229.4 L337.4 229.7 L342.0 230.0 L346.6 230.3 L351.3 230.6 L355.9 230.9 L360.5 231.1 L365.2 231.4 L369.8 231.7 L374.4 231.9 L379.1 232.2 L383.7 232.4 L388.3 232.6 L393.0 232.9 L397.6 233.1 L402.2 233.3 L406.9 233.5 L411.5 233.7 L416.1 233.9 L420.8 234.1 L425.4 234.3 L430.0 234.5 L434.7 234.7 L439.3 234.8 L443.9 235.0 L448.6 235.2 L453.2 235.3 L457.8 235.5 L462.5 235.7 L467.1 235.8 L471.7 236.0 L476.4 236.1 L481.0 236.2 L485.6 236.4 L490.3 236.5 L494.9 236.7 L499.5 236.8 L504.2 236.9 L508.8 237.1 L513.4 237.2 L518.1 237.3 L522.7 237.4 L527.3 237.5 L532.0 237.7 L536.6 237.8 L541.2 237.9 L545.9 238.0 L550.5 238.1 L555.1 238.2 L559.8 238.3 L564.4 238.4 L569.0 238.5 L573.7 238.6 L578.3 238.7 L582.9 238.8 L587.6 238.9 L592.2 239.0 L596.8 239.1 L601.5 239.2 L606.1 239.3 L610.7 239.4 L615.4 239.4 L620.0 239.5"/>
+  <circle class="point" cx="64.0" cy="30.0" r="5"/>
+  <text x="78" y="52">a newcomer: always</text>
+  <circle class="point" cx="91.8" cy="140.0" r="5"/>
+  <text x="106" y="132">after 3 results: one unit in two</text>
+  <circle class="point" cx="314.2" cy="228.0" r="5"/>
+  <text x="318" y="214">after 27: one in ten</text>
+</svg>

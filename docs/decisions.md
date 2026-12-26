@@ -1,0 +1,55 @@
+# Decisions
+
+What we chose while building Mulo, and why. [The idea](ideas.md) explains what all
+this is for, and [Measurements](measurements.md) has the numbers behind some of
+these choices.
+
+| Decision | Reason |
+|---|---|
+| The node is written in Rust | One fast program with no runtime to install |
+| A job is a set of scripts run in a container | Any network and any library works, not only language models |
+| Training and inference from the start | Both are the same thing: work units that read files and write files |
+| The requester coordinates its own job | No central server, and nobody else has to be trusted with it |
+| `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
+| mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
+| Every machine says its own name to those that it connects with | What is heard on the network proves nothing, so there a stranger could rename a machine that we trust |
+| Every node keeps its own accounts, as in eMule. What its friends say can only add to them | There is no global score to forge, and inventing identities earns nothing, because no friend has worked with them |
+| Every receipt names the one before it | Whoever hides or changes one is noticed. A blockchain would also make everyone agree, but here every node only decides about its own machine. [ConTrib](https://repository.tudelft.nl/record/uuid:8d215977-e879-4697-a545-1192765dcb47), from the university of Delft, is built in a similar way: 86,000 volunteers have created 137 million records with it |
+| A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
+| Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
+| The author of a job says which data to divide, with a pattern such as `pictures/*` | A node does not know what a job computes, so it cannot tell what each unit is going to read |
+| The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
+| After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
+| Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
+| A node says for how long it is still lent, not until what time | Two clocks may disagree |
+| The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
+| The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
+| The page and the terminal give the same commands | Whatever one can do, so can the other |
+| A notification says that a job has failed, but not why | The reason may contain words of another machine, and some desktops read notifications as HTML |
+| On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
+| Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |
+| Only a command of the owner builds the image, never a node by itself | It downloads much from the Internet, which should not happen without anyone knowing |
+| Mulo is under the GNU General Public License, version 3 or later, as eMule is under version 2 | Whoever lends a machine runs the work of others on it, so they must always be able to read the program that does it, even when someone else has changed it |
+| The examples have no conditions at all (MIT-0) | They are there to be copied into scripts of every kind, which stay of those who write them |
+| The program for everybody is built on Ubuntu 22.04 | It then needs no system newer than 2022. Built on a new one, it prints a warning on an old one every time |
+
+## Not in this version
+
+- **The Internet and unknown nodes.** They need stronger isolation, such as
+  gVisor, and more patience with slow lines: files that travel at less than 500
+  KB per second are given up.
+- **One account for all the machines of an owner.** Credit belongs to a machine.
+  What a pc has earned does not help the jobs that its owner sends from a
+  laptop.
+- **Comparing the receipts of a friend with those that others have read.** A
+  node that keeps two lists, and shows each to different friends, is not found
+  out.
+- **macOS, and processors other than those of Intel and AMD.**
+- **Using the page from another device.**
+- **Images brought by jobs, and networks split across machines.**
+- **Saving an interrupted unit halfway.** It starts again from its beginning, so
+  with short units there is less to lose.
+- **Moving a unit in time.** If it turns out that it will not end before its
+  machine is taken back, it goes on until then, and only then starts elsewhere.
+- **Choosing machines by the speed of their line.** First we need numbers from
+  some real networks.

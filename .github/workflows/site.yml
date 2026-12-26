@@ -1,0 +1,51 @@
+# Builds the site with the documentation, and publishes it when a change reaches
+# the main branch. docs/architecture.md says how to see it on your own computer.
+name: Site
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      MDBOOK: https://github.com/rust-lang/mdBook/releases/download/v0.5.4/mdbook-v0.5.4-x86_64-unknown-linux-gnu.tar.gz
+      # Nobody can give us another program in its place.
+      MDBOOK_HASH: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
+    steps:
+      - uses: actions/checkout@v7
+      # This fails if a link leads nowhere.
+      - run: python3 scripts/site.py
+      - name: Get mdBook
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --output mdbook.tar.gz "$MDBOOK"
+          echo "$MDBOOK_HASH  mdbook.tar.gz" | sha256sum --check
+          tar --extract --file mdbook.tar.gz
+      - run: ./mdbook build target/site
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: target/site/book
+
+  publish:
+    needs: build
+    # A private repository has no site, unless its owner pays for it.
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    # If two changes arrive together, the first one is published first.
+    concurrency: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Only this job can change the site, and it runs nothing of ours.
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5

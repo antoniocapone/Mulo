@@ -1,0 +1,17 @@
+/* The colours of the page of Mulo, on top of the usual look of mdBook. */
+.light {
+  --links: #006a6a;
+  --sidebar-bg: #f4fbfa;
+  --sidebar-active: #006a6a;
+  --sidebar-header-border-color: #a9b8b7;
+  --table-header-bg: #cce8e7;
+}
+.navy {
+  --links: #80d5d4;
+  --sidebar-active: #80d5d4;
+  --sidebar-header-border-color: #465353;
+}
+
+.content img { display: block; margin: 1.5em auto; }
+/* Pictures of the page have the same ground as the text around them. */
+.content img[src$=".png"] { border: 1px solid var(--table-border-color); border-radius: 12px; }

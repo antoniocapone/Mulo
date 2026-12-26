@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="212" viewBox="0 0 660 212" role="img" aria-label="With eMule’s formula the first two get 48% each and the newcomer 5%. With Mulo’s they get 70%, 26% and 4%.">
+  <style>
+    text { font: 15px system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif; fill: #161d1d; }
+    .name { font-weight: 600; }
+    .soft { fill: #3f4948; font-size: 14px; }
+    .ground { fill: #f4fbfa; }
+    .first { fill: #0b5a5a; }
+    .second { fill: #37908f; }
+    .newcomer { fill: #79b9b7; }
+    .on-first { fill: #ffffff; }
+    .on-second { fill: #051f1f; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #dde4e3; }
+      .soft { fill: #bec9c8; }
+      .ground { fill: #0e1514; }
+      .first { fill: #9be3e2; }
+      .second { fill: #4aa3a2; }
+      .newcomer { fill: #2a6968; }
+      .on-first, .on-second { fill: #051f1f; }
+    }
+  </style>
+  <rect class="ground" width="660" height="212" rx="16"/>
+  <text class="name" x="24" y="59">eMule’s formula</text>
+  <rect class="first" x="162" y="40" width="207.5" height="28" rx="4"/>
+  <text class="on-first" x="172" y="59">48%</text>
+  <rect class="second" x="371.5" y="40" width="207.5" height="28" rx="4"/>
+  <text class="on-second" x="381.5" y="59">48%</text>
+  <rect class="newcomer" x="581" y="40" width="21.0" height="28" rx="4"/>
+  <text x="610" y="59">5%</text>
+  <text class="name" x="24" y="121">Mulo</text>
+  <rect class="first" x="162" y="102" width="304.1" height="28" rx="4"/>
+  <text class="on-first" x="172" y="121">70%</text>
+  <rect class="second" x="468.1" y="102" width="112.8" height="28" rx="4"/>
+  <text class="on-second" x="478.1" y="121">26%</text>
+  <rect class="newcomer" x="582.9" y="102" width="19.1" height="28" rx="4"/>
+  <text x="610" y="121">4%</text>
+
+  <rect class="first" x="162" y="172" width="14" height="14" rx="4"/><text class="soft" x="184" y="184">gave 300</text>
+  <rect class="second" x="292" y="172" width="14" height="14" rx="4"/><text class="soft" x="314" y="184">gave 100</text>
+  <rect class="newcomer" x="422" y="172" width="14" height="14" rx="4"/><text class="soft" x="444" y="184">newcomer</text>
+</svg>

@@ -329,8 +329,16 @@ mod tests {
 
     use super::*;
 
-    fn read(guide: impl AsRef<Path>) -> String {
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(guide)).unwrap()
+    /// All that people read to learn how to use Mulo.
+    fn guides() -> Vec<String> {
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pages = fs::read_dir(project.join("docs")).unwrap().map(|page| page.unwrap().path());
+        let others = ["README.md", "examples/yolo/README.md"].map(|page| project.join(page));
+        pages
+            .chain(others)
+            .filter(|page| page.extension().is_some_and(|kind| kind == "md"))
+            .map(|page| fs::read_to_string(page).unwrap())
+            .collect()
     }
 
     /// What is wrong with a command, which is not carried out.
@@ -346,14 +354,7 @@ mod tests {
 
     #[test]
     fn the_commands_in_the_guides_are_right() {
-        let guides = [
-            "README.md",
-            "docs/architecture.md",
-            "docs/manifest.md",
-            "docs/windows.md",
-            "examples/yolo/README.md",
-        ];
-        for guide in guides.map(read) {
+        for guide in guides() {
             // This is how to call a program that was just unpacked.
             let guide = guide.replace("./mulo ", "mulo ");
             // Some are on a line of their own, ready to be copied.
@@ -371,11 +372,11 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_mentions_every_command() {
-        let readme = read("README.md");
+    fn the_guides_mention_every_command() {
+        let guides = guides().concat();
         for command in Arguments::command().get_subcommands() {
             let command = format!("mulo {}", command.get_name());
-            assert!(readme.contains(&command), "{command}");
+            assert!(guides.contains(&command), "{command}");
         }
     }
 }

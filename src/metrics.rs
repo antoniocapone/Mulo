@@ -171,8 +171,7 @@ impl Row {
 }
 
 impl Value {
-    /// Four digits are enough to compare. The page does the same, in
-    /// page/metrics.js.
+    /// Four digits are enough to compare. The page does the same, in page/draw.js.
     fn write(&self) -> String {
         let number = match self {
             Value::Text(text) => return text.clone(),

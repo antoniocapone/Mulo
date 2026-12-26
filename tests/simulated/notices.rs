@@ -123,13 +123,17 @@ async fn a_machine_that_is_lent_again_is_used_at_once() {
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
-/// Waits until a machine asks us for a turn.
+/// Waits until a machine asks us for a turn. It has other questions too, but we
+/// do not answer them.
 pub async fn wait_to_be_asked(connection: &Connection) -> Conversation {
     let listen = async {
-        let (to, from) = connection.accept_bi().await.unwrap();
-        let mut conversation = Conversation::new(from, to, Arc::default());
-        assert!(matches!(conversation.hear().await.unwrap(), Message::AskForTurn(_)));
-        conversation
+        loop {
+            let (to, from) = connection.accept_bi().await.unwrap();
+            let mut conversation = Conversation::new(from, to, Arc::default());
+            if let Message::AskForTurn(_) = conversation.hear().await.unwrap() {
+                return conversation;
+            }
+        }
     };
     timeout(Duration::from_secs(10), listen).await.expect("nobody asks for a turn")
 }

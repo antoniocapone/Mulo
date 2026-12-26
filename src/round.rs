@@ -187,6 +187,8 @@ impl Progress {
 
 #[cfg(test)]
 pub mod tests {
+    use iroh::SecretKey;
+
     use super::*;
     use crate::job::{Limits, Needs};
     use crate::quantity::Size;
@@ -210,7 +212,11 @@ pub mod tests {
     }
 
     pub fn someone(number: u8) -> NodeId {
-        iroh::SecretKey::from_bytes(&[number; 32]).public()
+        key_of(number).public()
+    }
+
+    pub fn key_of(number: u8) -> SecretKey {
+        SecretKey::from_bytes(&[number; 32])
     }
 
     fn round_of(units: u32) -> Round {

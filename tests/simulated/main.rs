@@ -12,6 +12,7 @@ mod names;
 mod network;
 mod notices;
 mod page;
+mod receipts;
 mod restarts;
 mod resuming;
 mod simulation;

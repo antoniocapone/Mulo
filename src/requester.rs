@@ -13,7 +13,6 @@ use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
-use crate::payment::SignedReceipt;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome, printable};
 use crate::store::{Reservation, Store};
@@ -130,8 +129,8 @@ impl GrantedTurn {
     }
 
     /// Tells the worker that its results are good.
-    pub async fn pay(mut self, receipt: SignedReceipt) -> Result<()> {
-        self.conversation.say(&Message::Receipt(receipt)).await
+    pub async fn accept(mut self, credits: f64) -> Result<()> {
+        self.conversation.say(&Message::Accept { credits }).await
     }
 
     /// Tells the worker that its results are wrong. An honest owner will want

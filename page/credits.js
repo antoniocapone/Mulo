@@ -19,7 +19,7 @@ export function showCredits({ peers }) {
 }
 
 /** Compares two numbers of credits, with bars that are full at `most`. */
-function account({ name, received, given, signed }, most) {
+function account({ name, received, given, signed, owed_by_friends, doubt }, most) {
   const bar = (title, credits) => [
     make("span", {}, title),
     make("progress", { max: most, value: credits }),
@@ -30,7 +30,11 @@ function account({ name, received, given, signed }, most) {
     make("div", { class: "bars" },
       ...bar("It did for you", received),
       ...bar("You did for it", given)),
-    given > 0 && make("p", { class: "soft" }, `It has accepted ${write(signed)} of your work.`));
+    given > 0 && make("p", { class: "soft" }, `It has accepted ${write(signed)} of your work.`),
+    owed_by_friends > 0 && make("p", { class: "soft" },
+      `Others that you trust owe it ${write(owed_by_friends)}. Part of this counts here too.`),
+    doubt && make("p", { class: "bad" }, `Its receipts make no sense: ${doubt}. If there is a `
+      + "good reason, such as an old copy of its folder, stop trusting it and trust it again."));
 }
 
 function write(credits) {

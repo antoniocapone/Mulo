@@ -350,31 +350,45 @@ fn list<'a>(names: impl IntoIterator<Item = &'a LibraryName>, separator: &str) -
     names.into_iter().map(ToString::to_string).collect::<Vec<_>>().join(separator)
 }
 
+const ABOUT_CREDITS: &str = "
+The numbers are credits: one is the work of a billion multiplications.
+used here:   what this machine did for the node
+signed for:  how much of it the node has accepted
+friends owe: what the others that you trust still owe it. Half of this counts
+             here too, up to half of what this machine owes them
+share:       its part of this machine when all of them want it";
+
 fn show_credits(node: &Node) -> Result<Vec<String>> {
-    let titles = ["did for us", "used here", "signed for", "share"];
+    let titles = ["did for us", "used here", "signed for", "friends owe", "share"];
     let mut lines = vec![format!(
-        "{:<20} {:>12} {:>12} {:>12} {:>7}",
-        "", titles[0], titles[1], titles[2], titles[3]
+        "{:<20} {:>12} {:>12} {:>12} {:>12} {:>7}",
+        "", titles[0], titles[1], titles[2], titles[3], titles[4]
     )];
-    let peers = status::peers(node)?.into_iter();
-    for peer in peers.filter(|peer| peer.is_trusted) {
+    let mut doubts = Vec::new();
+    for peer in status::peers(node)?.into_iter().filter(|peer| peer.is_trusted) {
         lines.push(format!(
-            "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
+            "{:<20} {:>12.0} {:>12.0} {:>12.0} {:>12.0} {:>6.0}%",
             peer.name,
             peer.received,
             peer.given,
             peer.signed,
+            peer.owed_by_friends,
             100.0 * peer.share
         ));
+        doubts.extend(peer.doubt.map(|why| describe_doubt(&peer.name, &peer.fingerprint, &why)));
     }
-    lines.push(
-        "\nThe numbers are credits: one is the work of a billion multiplications.\n\
-         used here:  what this machine did for the node\n\
-         signed for: how much of it the node has accepted\n\
-         share:      its part of this machine when all of them want it"
-            .into(),
-    );
+    lines.push(ABOUT_CREDITS.into());
+    lines.extend(doubts);
     Ok(lines)
+}
+
+fn describe_doubt(name: &str, code: &str, why: &str) -> String {
+    format!(
+        "\nThe receipts of {name} make no sense: {why}. Until they do, its work for the others \
+         that you trust does not count here, and neither does theirs for it. If there is a good \
+         reason, such as an old copy of its folder, run \"mulo distrust {code}\" and then \
+         \"mulo trust {code}\" to start again."
+    )
 }
 
 #[cfg(test)]

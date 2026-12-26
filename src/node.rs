@@ -16,14 +16,13 @@ use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::machine::Machine;
 use crate::net::protocol::Conversation;
-use crate::net::{Network, NetworkOptions, NodeId, fingerprint, names};
+use crate::net::{self, Network, NetworkOptions, NodeId, fingerprint, names};
 use crate::page::access::Access;
 use crate::queue::Queue;
 use crate::runner::Runner;
 use crate::runner::docker::DockerRunner;
 use crate::settings::{Changes, Settings};
 use crate::store::Store;
-use crate::worker;
 
 pub struct Node {
     pub id: NodeId,
@@ -63,7 +62,7 @@ impl Node {
         let name = watch::Sender::new(names::clean(&settings.name, id));
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
-        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"))?);
+        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"), key.clone())?);
         let jobs = Jobs::open(&folder.join("jobs.sqlite"))?;
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
@@ -156,7 +155,7 @@ impl Node {
         let (ours, theirs) = Conversation::within_this_node();
         let node = self.clone();
         tokio::spawn(async move {
-            if let Err(error) = worker::serve(&node, node.id, theirs).await {
+            if let Err(error) = net::answer(&node, node.id, theirs).await {
                 info!("could not run a unit of our own: {error:#}");
             }
         });

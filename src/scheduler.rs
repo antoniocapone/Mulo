@@ -17,7 +17,7 @@ use crate::job::{Work, WorkUnit};
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
-use crate::payment::{Price, Receipt};
+use crate::price::Price;
 use crate::quantity::count;
 use crate::requester::{Delivery, Failure, GrantedTurn, News};
 use crate::round::Round;
@@ -391,12 +391,11 @@ impl Scheduler {
     async fn pay(&mut self, workers: Vec<Unpaid>) -> Result<()> {
         workers.iter().for_each(|unpaid| self.price.learn(unpaid.work, false));
         let credits = self.price.now();
-        for Unpaid { turn, unit, .. } in workers {
+        for Unpaid { turn, .. } in workers {
             self.node.ledger.record_received(turn.worker, credits)?;
             self.helpers.entry(turn.worker).or_default().credits += credits;
-            let receipt = Receipt::new(self.node.id, turn.worker, &unit, credits);
-            // What we owe is in our ledger, even if the worker is gone.
-            let _ = turn.pay(self.node.network.sign(&receipt)?).await;
+            // If the worker is gone, it will read our receipt another time.
+            let _ = turn.accept(credits).await;
         }
         Ok(())
     }

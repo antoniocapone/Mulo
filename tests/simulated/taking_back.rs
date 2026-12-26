@@ -7,9 +7,9 @@ use iroh::endpoint::Connection;
 use mulo::availability::Availability;
 use mulo::commands::Request;
 use mulo::job::UnitFile;
+use mulo::net;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::settings::Changes;
-use mulo::worker;
 
 use crate::names::{connect_again, connect_to, hear, say};
 use crate::notices::wait_to_be_asked;
@@ -154,7 +154,7 @@ async fn a_unit_stops_even_if_its_files_are_still_arriving() {
         take_back(&pc, "0s").await;
         assert!(matches!(ours.hear().await.unwrap(), Message::TakenBack));
     };
-    let serving = worker::serve(&pc.node, laptop.node.id, theirs);
+    let serving = net::answer(&pc.node, laptop.node.id, theirs);
     let (served, ()) = tokio::join!(serving, send_no_files);
     served.unwrap();
 }

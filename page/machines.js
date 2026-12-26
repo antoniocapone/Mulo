@@ -67,7 +67,7 @@ async function trust({ name, fingerprint }) {
   const agrees = await askOwner({
     title: `Trust ${name}?`,
     text: "Look at the other machine: it must show this same code. You will run jobs on each "
-      + "other, in closed containers without network.",
+      + "other, in closed containers without network, and see how much others did for each of you.",
     code: fingerprint,
     yes: "It is the same",
   });

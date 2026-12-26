@@ -15,15 +15,14 @@ use std::time::{Duration, Instant};
 use mulo::job::{Manifest, UnitFile, WorkUnit};
 use mulo::jobs;
 use mulo::machine::Device;
-use mulo::net::NetworkOptions;
 use mulo::net::protocol::{Conversation, Message};
+use mulo::net::{self, NetworkOptions};
 use mulo::node::Node;
 use mulo::progress::End;
 use mulo::quantity::TimeSpan;
 use mulo::runner::Outcome;
 use mulo::settings::Changes;
 use mulo::store::Store;
-use mulo::worker;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
 use tokio::process::Child;
@@ -104,7 +103,7 @@ impl TestNode {
 
         let (mut ours, theirs) = Conversation::within_this_node();
         let (node, stranger) = (self.node.clone(), iroh::SecretKey::generate().public());
-        tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
+        tokio::spawn(async move { net::answer(&node, stranger, theirs).await });
         ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
         assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
         ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();

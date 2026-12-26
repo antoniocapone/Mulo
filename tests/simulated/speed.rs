@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use mulo::commands::Request;
 use mulo::job::UnitFile;
+use mulo::net;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::quantity::Size;
 use mulo::requester::{self, Answer, News};
 use mulo::runner::Outcome;
 use mulo::store::Store;
-use mulo::worker;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::time::{Instant, sleep, sleep_until};
@@ -100,7 +100,7 @@ async fn whoever_sends_large_files_sees_how_they_travel() {
     let (_folder, store, file) = file_of(100);
     let known = UnitFile { path: "known.json".into(), ..file_of(10).2 };
     pc.node.store.add(&*vec![7; 10 * MEGABYTE]).unwrap();
-    let on_the_pc = |theirs| worker::serve(&pc.node, stranger, theirs);
+    let on_the_pc = |theirs| net::answer(&pc.node, stranger, theirs);
     let expected = [
         (5, "sending files, 89 MB left, at 2 MB/s"),
         (35, "sending files, 29 MB left, at 2 MB/s"),
@@ -115,7 +115,7 @@ async fn files_that_travel_in_a_moment_go_unnoticed() {
     let pc = Machine::named("pc").start_alone().await;
     let stranger = iroh::SecretKey::generate().public();
     let (_folder, store, file) = file_of(8);
-    let on_the_pc = |theirs| worker::serve(&pc.node, stranger, theirs);
+    let on_the_pc = |theirs| net::answer(&pc.node, stranger, theirs);
     let expected = [(4, "started"), (4, "infer: 0 steps")];
     assert_eq!(news_of_a_unit(&[file], &store, on_the_pc).await, news(&expected));
 }

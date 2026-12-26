@@ -1,4 +1,5 @@
-//! What a requester and a worker say to each other about one work unit.
+//! What nodes say to each other: mostly a requester and a worker, about one work
+//! unit.
 //!
 //! `docs/protocol.md` shows a whole conversation. A message is JSON preceded by
 //! its length. Files follow the message that asks for them, as they are.
@@ -17,7 +18,7 @@ use tokio_util::io::InspectReader;
 
 use super::speed::Traffic;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
-use crate::payment::SignedReceipt;
+use crate::receipt::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome, printable};
 use crate::store::{FileHash, Store};
 
@@ -51,8 +52,13 @@ pub enum Message {
     Ended(Outcome),
     /// Worker: my owner has taken this machine back, so I have stopped.
     TakenBack,
-    /// Requester: your results are good.
-    Receipt(SignedReceipt),
+    /// Requester: your results are good, and this is what they are worth.
+    Accept { credits: f64 },
+    /// Whoever wants to know what others did for us: show me your receipts after
+    /// this number, and then the new ones.
+    ShowReceipts { after: u32 },
+    /// The answer, as often as there are more.
+    Receipts(Vec<SignedReceipt>),
 }
 
 /// The error of a requester whose unit was stopped by the owner of the worker.
@@ -217,8 +223,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::payment::Receipt;
     use crate::quantity::Size;
+    use crate::receipt::Receipt;
     use crate::round::tests::someone;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -262,13 +268,15 @@ mod tests {
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
             json!("TakenBack"),
-            json!({"Receipt": {"text": "{}", "signature": vec![0; 64]}}),
+            json!({"Accept": {"credits": 6012.5}}),
+            json!({"ShowReceipts": {"after": 53}}),
+            json!({"Receipts": [{"text": "{}", "signature": vec![0; 64]}]}),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
         // This is the text inside the last message.
         is_still_written_as::<Receipt>(json!({
-            "requester": someone(1), "worker": someone(2), "job": "unet-train-5d1c9a02",
-            "round": 3, "unit": 0, "credits": 6012.5, "date": "2026-12-24T21:15:08+00:00",
+            "number": 54, "previous": hash, "requester": someone(1), "worker": someone(2),
+            "credits": 6012.5, "date": "2026-12-26",
         }));
     }
 

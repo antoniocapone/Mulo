@@ -94,6 +94,10 @@ pub struct Peer {
     pub given: f64,
     /// How much of what we did for it the other node has accepted.
     pub signed: f64,
+    /// What the others that we trust owe it.
+    pub owed_by_friends: f64,
+    /// Why we do not believe its receipts, if so.
+    pub doubt: Option<String>,
     /// Its part of this machine, if everyone we trust wanted it now.
     pub share: f64,
 }
@@ -237,9 +241,9 @@ pub fn peers(node: &Node) -> Result<Vec<Peer>> {
 }
 
 fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
-    let histories = trusted.iter().map(|other| Ok((other.id, node.ledger.history(other.id)?)));
-    let histories: BTreeMap<_, _> = histories.collect::<Result<_>>()?;
-    let shares = merit::shares(&histories.iter().map(|(id, known)| (*id, known.debt())).collect());
+    let debts = node.ledger.debts()?;
+    let all = trusted.iter().map(|other| other.id).collect();
+    let shares = merit::shares(&debts.split_among(&all));
     let connected = node.network.connected();
     let neighbours = node.network.neighbours.list();
     let describe = |other: TrustedNode| {
@@ -251,7 +255,7 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
             Some(Problem::Other(why)) if may_be_reached => PeerState::Unreachable { why },
             _ => PeerState::Away,
         };
-        let history = histories[&other.id];
+        let history = node.ledger.history(other.id)?;
         let traffic = node.network.traffic_with(other.id);
         let speed = |meter: &Meter| meter.speed().filter(|_| connected.contains(&other.id));
         Ok(Peer {
@@ -265,6 +269,8 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
             received: history.received,
             given: history.given,
             signed: node.ledger.signed_for_by(other.id)?,
+            owed_by_friends: debts.of_friends_to(other.id),
+            doubt: node.ledger.doubt_about(other.id)?,
             share: shares[&other.id],
         })
     };
@@ -298,6 +304,8 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
         received: 0.0,
         given: 0.0,
         signed: 0.0,
+        owed_by_friends: 0.0,
+        doubt: None,
         share: 0.0,
     };
     names.into_iter().map(describe).collect()

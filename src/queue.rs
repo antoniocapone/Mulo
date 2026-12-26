@@ -355,8 +355,8 @@ impl Queue {
         let mut guard = self.state.lock().unwrap();
         let State { claims, road, .. } = &mut *guard;
         let others = claims.iter().map(|claim| claim.requester).filter(|node| *node != self.us);
-        let debt = |node| self.ledger.history(node).unwrap_or_default().debt();
-        let shares = merit::shares(&others.map(|node| (node, debt(node))).collect());
+        let debts = self.ledger.debts().unwrap_or_default();
+        let shares = merit::shares(&debts.split_among(&others.collect()));
 
         let now = Instant::now();
         for claim in claims {
@@ -411,7 +411,7 @@ mod tests {
     use super::*;
     use crate::libraries::Libraries;
     use crate::quantity::TimeSpan;
-    use crate::round::tests::someone;
+    use crate::round::tests::{key_of, someone};
 
     fn settings() -> Settings {
         Settings {
@@ -430,7 +430,7 @@ mod tests {
 
     /// A machine with 4 CPUs that belongs to number 0.
     fn queue() -> Arc<Queue> {
-        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let ledger = Ledger::open(Path::new(":memory:"), key_of(0)).unwrap();
         Queue::new(someone(0), Arc::new(ledger), settings())
     }
 

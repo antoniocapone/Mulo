@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use tokio::sync::{MutexGuard, mpsc};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -24,9 +24,14 @@ use crate::store::Reservation;
 /// without an answer its requester would give up.
 const TIME_TO_WAIT_FOR_FILES: Duration = Duration::from_secs(45);
 
-/// Serves one unit, from the request for a turn to its results.
-pub async fn serve(node: &Node, requester: NodeId, mut conversation: Conversation) -> Result<()> {
-    let result = serve_one_unit(node, requester, &mut conversation).await;
+/// Serves one unit that needs this, from the wait for a turn to its results.
+pub async fn serve(
+    node: &Node,
+    requester: NodeId,
+    needs: Needs,
+    mut conversation: Conversation,
+) -> Result<()> {
+    let result = serve_one_unit(node, requester, &needs, &mut conversation).await;
     if let Err(error) = &result {
         // The requester may be gone already, and then there is nobody to tell.
         let _ = conversation.say(&Message::Refuse { reason: format!("{error:#}") }).await;
@@ -37,13 +42,11 @@ pub async fn serve(node: &Node, requester: NodeId, mut conversation: Conversatio
 async fn serve_one_unit(
     node: &Node,
     requester: NodeId,
+    needs: &Needs,
     conversation: &mut Conversation,
 ) -> Result<()> {
-    let Message::AskForTurn(needs) = conversation.hear().await? else {
-        bail!("it expected to be asked for a turn");
-    };
     let answer = tokio::select! {
-        answer = give_turn(node, requester, &needs) => answer,
+        answer = give_turn(node, requester, needs) => answer,
         () = conversation.other_side_left() => return Ok(()),
     };
     let (machine, turn) = match answer {
@@ -56,7 +59,7 @@ async fn serve_one_unit(
     let done = tokio::select! {
         // What has just ended is not thrown away.
         biased;
-        done = use_turn(node, requester, (machine, turn), &needs, conversation) => done?,
+        done = use_turn(node, requester, (machine, turn), needs, conversation) => done?,
         () = node.queue.wait_until_taken_back_from(requester) => {
             info!("stopped a unit of {}: this machine is no longer lent", node.name_of(requester));
             return conversation.say(&Message::TakenBack).await;
@@ -68,7 +71,7 @@ async fn serve_one_unit(
     if let Outcome::Finished { results, .. } = &outcome {
         conversation.hand_over(results, &node.store).await?;
         if requester != node.id {
-            receive_payment(node, requester, &unit, conversation).await?;
+            hear_verdict(node, requester, &unit, conversation).await;
         }
     }
     Ok(())
@@ -164,26 +167,23 @@ async fn run_while_requested(
 
 /// Waits until the requester says whether the results are good. It takes a
 /// while if it asks another machine for a second opinion.
-async fn receive_payment(
+async fn hear_verdict(
     node: &Node,
     requester: NodeId,
     unit: &WorkUnit,
     conversation: &mut Conversation,
-) -> Result<()> {
-    let (unit_name, requester_name) = (name_of(unit), node.name_of(requester));
+) {
+    let (unit, requester) = (name_of(unit), node.name_of(requester));
     match conversation.hear().await {
-        Ok(Message::Receipt(signed)) => {
-            let receipt = signed.read()?;
-            ensure!(receipt.is_for(requester, node.id, unit), "the receipt is about another unit");
-            node.ledger.keep_receipt(requester, receipt.credits, &signed)?;
-            info!("{requester_name} accepted {unit_name}: {:.0} credits", receipt.credits);
+        // What counts is the receipt, which `net/receipts.rs` reads.
+        Ok(Message::Accept { credits }) => {
+            info!("{requester} accepted {unit}: {credits:.0} credits")
         }
         Ok(Message::Refuse { reason }) => {
-            warn!("{requester_name} refused {unit_name}: {}", printable(&reason));
+            warn!("{requester} refused {unit}: {}", printable(&reason));
         }
-        _ => info!("{requester_name} left without a receipt for {unit_name}"),
+        _ => info!("{requester} left without a word about {unit}"),
     }
-    Ok(())
 }
 
 fn name_of(unit: &WorkUnit) -> String {

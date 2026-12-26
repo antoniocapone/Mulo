@@ -13,8 +13,8 @@ use crate::net::NodeId;
 /// newcomers would wait forever, because we owe them nothing yet.
 const NEWCOMER_WEIGHT: f64 = 0.05;
 
-/// The part of the machine that each requester deserves when all of them want
-/// it. `debts` says how much work we owe them.
+/// The part of the machine that each requester gets when all of them want it.
+/// `debts` says how much work we owe them, as `debts.rs` works it out.
 pub fn shares(debts: &BTreeMap<NodeId, f64>) -> BTreeMap<NodeId, f64> {
     let total: f64 = debts.values().sum();
     let part_of_debt = |debt: f64| if total > 0.0 { debt / total } else { 0.0 };

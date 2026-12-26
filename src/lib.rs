@@ -11,6 +11,7 @@ pub mod store;
 // Lending this machine.
 pub mod asking;
 pub mod availability;
+pub mod debts;
 pub mod machine;
 pub mod merit;
 pub mod queue;
@@ -21,8 +22,9 @@ pub mod worker;
 // Using other machines.
 pub mod diary;
 pub mod jobs;
-pub mod payment;
+pub mod price;
 pub mod progress;
+pub mod receipt;
 pub mod reduce;
 pub mod requester;
 pub mod round;

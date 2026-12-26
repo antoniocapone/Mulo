@@ -2,20 +2,17 @@
 
 use std::time::Duration;
 
-use mulo::job::WorkUnit;
 use mulo::net::protocol::{Conversation, Message};
-use mulo::payment::Receipt;
 use mulo::requester::{self, Answer};
 use mulo::runner::Outcome;
 use mulo::runner::fake::Behaviour;
 use mulo::settings::Changes;
-use mulo::worker;
 
 use crate::cheaters::TRAINING;
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, your_turn};
 
 /// Work for everybody: any machine can run its units.
-const SMALL: Job = Job {
+pub const SMALL: Job = Job {
     run: r#"["train", "240"]"#,
     work: "kind = \"map\"\nunits = 60",
     limits: "cpus = 1",
@@ -48,14 +45,19 @@ pub async fn earn_and_spend(time: Duration) -> [(f64, f64); 3] {
     wanted.submit(SMALL).await.unwrap();
 
     introduce(&wanted, &others[2]).await;
-    let use_it = |node| SimulatedNode::submit_for(node, time, LARGE);
-    tokio::join!(use_it(&others[0]), use_it(&others[1]), use_it(&others[2]));
-    // The last units end when the machine notices that nobody wants them.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    compete(&others, time).await;
     others.each_ref().map(|other| {
         let history = wanted.history_with(other);
         (history.received, history.given)
     })
+}
+
+/// Lets all these machines ask a large one for more than it can do.
+pub async fn compete(machines: &[SimulatedNode; 3], time: Duration) {
+    let use_it = |node| SimulatedNode::submit_for(node, time, LARGE);
+    tokio::join!(use_it(&machines[0]), use_it(&machines[1]), use_it(&machines[2]));
+    // The last units end when the large one notices that nobody wants them.
+    tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
 #[tokio::test]
@@ -165,34 +167,6 @@ async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
     let job = laptop.submit(many).await.unwrap();
     let units = job.units_started_on("pc");
     assert!(units > 150, "the pc only did {units} units of 300");
-}
-
-#[tokio::test]
-async fn a_receipt_is_kept_only_if_it_is_genuine_and_about_the_unit() {
-    let pc = Machine::named("pc").start().await;
-    let (key, someone_else) = (iroh::SecretKey::generate(), iroh::SecretKey::generate());
-    let unit = unit_with(&[]);
-    let receipt_for = |unit| Receipt::new(key.public(), pc.node.id, unit, 100.0);
-    let another = WorkUnit { unit: 1, ..unit.clone() };
-    let receipts = [
-        (receipt_for(&unit).sign(&key), 100.0),
-        (receipt_for(&another).sign(&key), 0.0),
-        (receipt_for(&unit).sign(&someone_else), 0.0),
-    ];
-
-    for (receipt, expected) in receipts {
-        let before = pc.node.ledger.signed_for_by(key.public()).unwrap();
-        let (ours, theirs) = Conversation::within_this_node();
-        let using = async {
-            let turn = requester::ask_for_turn(pc.node.id, ours, &unit.needs).await;
-            let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused") };
-            turn.run(&unit, &pc.node.store, |_| {}).await.unwrap();
-            turn.pay(receipt.unwrap()).await.unwrap();
-        };
-        let _ = tokio::join!(worker::serve(&pc.node, key.public(), theirs), using);
-        let after = pc.node.ledger.signed_for_by(key.public()).unwrap();
-        assert_eq!(after - before, expected);
-    }
 }
 
 #[tokio::test]

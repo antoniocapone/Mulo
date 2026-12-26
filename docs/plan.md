@@ -32,7 +32,8 @@ spreading work that is independent.
 | `iroh` for connections | Every node is a cryptographic key, and all traffic is encrypted |
 | mDNS to find nodes | Firewalls usually let it through. We tested a multicast group of our own and LocalSend's: `ufw` drops both |
 | Every machine says its own name to those that it connects with | What is heard on the network proves nothing, so there a stranger could rename a machine that we trust |
-| Credit is kept between pairs of nodes, as in eMule | There is no global score to forge, and inventing identities earns nothing |
+| Every node keeps its own accounts, as in eMule. What its friends say can only add to them | There is no global score to forge, and inventing identities earns nothing, because no friend has worked with them |
+| Every receipt names the one before it | Whoever hides or changes one is noticed. A blockchain would also make everyone agree, but here every node only decides about its own machine. [ConTrib](https://repository.tudelft.nl/record/uuid:8d215977-e879-4697-a545-1192765dcb47), from the university of Delft, is built in a similar way: 86,000 volunteers have created 137 million records with it |
 | A job can bring libraries, and its own node gets them | Otherwise every library would need a new image on every machine. This way units still have no network, and all machines use the same files |
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
@@ -92,8 +93,14 @@ why this version works only between nodes that trust each other.
 
 ## Merit
 
-- **Credit for verified work only.** The requester records what it received and
-  gives the worker a signed receipt.
+- **Credit for verified work only.** The requester records what it received, and
+  signs a receipt for it.
+- **Work for a friend counts too, but half as much.** If we owe the laptop, and
+  the laptop owes the pc, then the pc gets more of our machine, as if we owed it
+  half of that. All those that the laptop owes together get at most half of what
+  we owe the laptop, and once they have used it, it is gone.
+- **Nobody can spoil the credit of others.** What a node has earned with us
+  counts in full, whatever others say.
 - **Work is paid, not time.** All units of a job are worth the same: the median
   of their duration multiplied by the speed of the machine. Being slow does not
   pay more. Workers say by themselves how fast they are, so once the requester
@@ -196,7 +203,21 @@ both of them and a newcomer send it more jobs than it can run:
 
 Once the debts are paid back, all three get the same.
 
-To repeat these three measurements:
+**Whoever helps a friend is not a newcomer.** A simulated machine owes something
+to a friend, and the friend owes as much to a helper. Then both of them and a
+newcomer send the machine more jobs than it can run:
+
+| Node | Credit between two nodes only | Work for friends counts half |
+|---|---|---|
+| Friend | 91% | 63% |
+| Helper | 4% | 32% |
+| Newcomer | 4% | 4% |
+
+The first column is what the old rule gives by calculation, and the second one
+is measured. That work for friends counts half is a choice of ours: whoever
+works for us should come first.
+
+To repeat these four measurements:
 
     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 
@@ -240,12 +261,12 @@ epochs on 480 pictures, in different ways. `mAP50` goes from 0 to 1:
 
 Every round starts PyTorch again, prepares the pictures and measures the
 network, which takes 3 seconds here. The last two lines show how little a small
-training gains from a second machine: averaging two networks helps much less than
-doing twice as many steps. Both nodes ran on this laptop, so the time is that of
-one of them by itself.
+training gains from a second machine: averaging two networks helps much less
+than doing twice as many steps. Both nodes ran on this laptop, so the time is
+that of one of them by itself.
 
-In an honest training, mAP50 can also fall for a while: here by up to 0.22 in one
-epoch. So the check of this example accepts 0.3.
+In an honest training, mAP50 can also fall for a while: here by up to 0.22 in
+one epoch. So the check of this example accepts 0.3.
 
 **A machine is free again when its owner said.** Two real nodes work on the same
 job, and the owner of one of them wants the machine back:
@@ -319,7 +340,12 @@ these are the first things to look at:
 - **The Internet and unknown nodes.** They need stronger isolation, such as
   gVisor, and more patience with slow lines: files that travel at less than 500
   KB per second are given up.
-- **Credit shared between more than two nodes.**
+- **One account for all the machines of an owner.** Credit belongs to a machine.
+  What a pc has earned does not help the jobs that its owner sends from a
+  laptop.
+- **Comparing the receipts of a friend with those that others have read.** A
+  node that keeps two lists, and shows each to different friends, is not found
+  out.
 - **macOS.**
 - **Using the page from another device.**
 - **Images brought by jobs, and networks split across machines.**

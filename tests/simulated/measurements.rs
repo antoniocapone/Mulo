@@ -9,7 +9,8 @@ use mulo::runner::fake::Behaviour;
 use tokio::task::JoinSet;
 
 use crate::cheaters::{CHEATERS, INFERENCE, TRAINING};
-use crate::credits::earn_and_spend;
+use crate::credits::{compete, earn_and_spend};
+use crate::receipts::friend_helper_and_newcomer;
 use crate::simulation::{Job, Machine, introduce};
 
 const JOBS: usize = 20;
@@ -80,5 +81,23 @@ async fn measure_how_a_machine_is_shared() {
     for (name, (earned, spent)) in ["generous", "modest", "newcomer"].iter().zip(totals) {
         let (before, after) = (100.0 * earned / all_earned, 100.0 * spent / all_spent);
         println!("| {name} | {before:.0}% | {after:.0}% |");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it measures, so it cannot fail"]
+async fn measure_what_work_for_a_friend_is_worth() {
+    println!("\n| Machine | Part of the large machine it gets |\n|---|---|");
+    let mut totals = [0.0; 3];
+    for _ in 0..5 {
+        let (large, others) = friend_helper_and_newcomer().await;
+        compete(&others, Duration::from_secs(2)).await;
+        for (total, other) in totals.iter_mut().zip(&others) {
+            *total += large.history_with(other).given;
+        }
+    }
+    let all: f64 = totals.iter().sum();
+    for (name, given) in ["friend", "helper", "newcomer"].iter().zip(totals) {
+        println!("| {name} | {:.0}% |", 100.0 * given / all);
     }
 }

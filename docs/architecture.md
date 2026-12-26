@@ -18,8 +18,9 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | state | What one round leaves to the next, such as a network's weights |
 | turn | Permission to run one unit on a worker |
 | credit | The work of a billion multiplications |
-| receipt | A signed text in which a requester accepts the work of a worker |
-| peer | Another node nearby. It is only used if both owners trust each other |
+| receipt | A signed text in which a requester says how much it owes a worker for some work |
+| peer | Another node nearby |
+| friend | A peer whose owner and ours trust each other. No other is ever used |
 
 ## Following a job
 
@@ -124,16 +125,16 @@ and what a liar did in the earlier rounds of a training stays there.
 
 ## Keeping credit
 
-Every node keeps an account with each of the others, in its own ledger
-([ledger.rs](../src/ledger.rs)). Nobody else can write there, so nobody can give
+Every node keeps an account with each of the others, in its own
+[ledger](../src/ledger/mod.rs). Nobody else can write there, so nobody can give
 itself credit.
 
 **Earning.** Once nobody is going to repeat a unit any more, `pay` in
-`scheduler.rs` adds its price to what we owe the worker, and sends the worker a
-receipt. [payment.rs](../src/payment.rs) finds the price: all units of a job are
-worth the same, so a slow machine does not earn more than a fast one. Work is
-speed multiplied by time, and every node measures its own speed with a small
-training, [speed_test.py](../src/runner/speed_test.py).
+`scheduler.rs` adds its price to what we owe the worker, and signs a receipt for
+it. [price.rs](../src/price.rs) finds the price: all units of a job are worth
+the same, so a slow machine does not earn more than a fast one. Work is speed
+multiplied by time, and every node measures its own speed with a small training,
+[speed_test.py](../src/runner/speed_test.py).
 
 **Spending.** When that worker sends us a job of its own, it waits in our queue
 like anyone else, but it gets more turns than those to whom we owe less.
@@ -147,13 +148,23 @@ is the difference:
 |---|---|---|
 | `received` | Work that the other node did for us | We did, when we accepted it |
 | `given` | Work that we did for the other node | Our own queue |
-| receipts | What the other node says about that work | The other node |
+| `work` | Work that others did for that node | That node, in its receipts |
 
-We never use receipts to decide who is next: a requester that signs for less
-than it got would keep its credit forever. They are a proof to show to others,
-for the day when credit is shared between more than two nodes.
+A node that gives a wrong result loses all that we owe it, and all that others
+owe it because of us.
 
-A node that gives a wrong result loses all that we owe it.
+**Working for our friends.** Say that we owe something to the laptop, and the
+laptop to the pc. Then the pc can use some of the credit that the laptop has
+with us. [debts.rs](../src/debts.rs) works out how much, and `queue.rs` gives
+turns accordingly. The credit of a friend is the most that it can give away, so
+inventing debts gains little, and inventing nodes gains nothing.
+
+To know about these debts, nodes show each other their receipts, in
+[net/receipts.rs](../src/net/receipts.rs). Each receipt names the one before, so
+[receipt.rs](../src/receipt.rs) notices if one is missing or has changed. What
+was read is added up in [ledger/receipts.rs](../src/ledger/receipts.rs). In what
+a node did for us, only our own accounts count: a requester that signs for less
+than it got would otherwise keep its credit forever.
 
 What this cannot do: workers say by themselves how fast they are. An
 exaggeration only fails if our own machine runs some units of the same job,
@@ -195,10 +206,11 @@ network and listens for others. It starts again when the network changes, as
 happens to laptops. What it hears proves nothing, so it is only used to know
 where to call.
 
-[net/mod.rs](../src/net/mod.rs) keeps a connection open with every node that
-our owner trusts, as recorded in [ledger.rs](../src/ledger.rs). The connection
+[net/mod.rs](../src/net/mod.rs) keeps a connection open with every node that our
+owner trusts, as recorded in the [ledger](../src/ledger/mod.rs). The connection
 proves who is on the other side. `serve` then waits for the other node to start
-conversations, and hands each one to `worker.rs`.
+conversations. Those about a unit go to `worker.rs`, and the one about our
+receipts to `net/receipts.rs`.
 
 The two nodes also introduce themselves to each other, and again whenever
 something changes: what they are called, and for how long their machine is still
@@ -333,6 +345,7 @@ them. Our owner may also choose other machines.
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | Nobody can run the job | It waits for another node to arrive |
 | Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |
+| A friend shows receipts that do not fit those it showed before | Its work for our other friends stops counting here, and theirs for it. `mulo credits` says why. Jobs go on as usual |
 | The machine chosen for the job is away | It waits for that machine, until our owner cancels the job and resumes it elsewhere |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15
@@ -347,7 +360,7 @@ this folder while it runs, so there is never a second one.
 |---|---|
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
-| `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, and the credit of each |
+| `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, the credit of each, and the receipts that this node has signed |
 | `jobs.sqlite` | The diary: the last 50 jobs, and how far each of them has got |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |

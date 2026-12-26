@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use mulo::job::{Limits, UnitFile};
+use mulo::net;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::quantity::Size;
 use mulo::settings::Changes;
 use mulo::store::Store;
-use mulo::worker;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
@@ -50,7 +50,7 @@ async fn whoever_gets_a_turn_and_does_not_use_it_loses_it() {
     let laptop = Machine::named("laptop").start_alone().await;
     let stranger = iroh::SecretKey::generate().public();
     let (mut ours, theirs) = Conversation::within_this_node();
-    let serving = worker::serve(&laptop.node, stranger, theirs);
+    let serving = net::answer(&laptop.node, stranger, theirs);
     let hogging = async {
         let mut needs = unit_with(&[]).needs;
         needs.limits = Limits { cpus: 4, ..Default::default() };
@@ -83,7 +83,7 @@ fn large_file() -> UnitFile {
 async fn send_unit_with(file: &UnitFile, machine: &SimulatedNode) -> Conversation {
     let (mut ours, theirs) = Conversation::within_this_node();
     let (node, stranger) = (machine.node.clone(), iroh::SecretKey::generate().public());
-    tokio::spawn(async move { worker::serve(&node, stranger, theirs).await });
+    tokio::spawn(async move { net::answer(&node, stranger, theirs).await });
     let unit = unit_with(std::slice::from_ref(file));
     ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
     assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));

@@ -23,16 +23,16 @@ use crate::asking::Asking;
 use crate::availability::Availability;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
-use crate::payment::{Receipt, SignedReceipt};
 use crate::worker;
 use discovery::Neighbours;
-use protocol::Conversation;
+use protocol::{Conversation, Message};
 use speed::Traffic;
 
 pub mod discovery;
 mod introductions;
 pub mod names;
 pub mod protocol;
+mod receipts;
 pub mod speed;
 
 /// The public key of a node. Nobody can pretend to be this node without the
@@ -42,11 +42,11 @@ pub type NodeId = iroh::PublicKey;
 pub const DEFAULT_PORT: u16 = 47600;
 /// Nodes only connect if this text is the same. Its number has to grow when a
 /// message changes so much that earlier versions would not understand it.
-pub const PROTOCOL: &[u8] = b"mulo/2";
+pub const PROTOCOL: &[u8] = b"mulo/3";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
-/// With each node. There is one for every unit that waits for its turn, runs, or
-/// waits to be paid.
+/// With each node. There is one about its receipts, and one for every unit that
+/// waits for its turn, runs, or waits to be paid.
 const MOST_CONVERSATIONS: u32 = 64;
 /// Why a connection was closed.
 const NOT_TRUSTED: VarInt = VarInt::from_u32(1);
@@ -153,11 +153,6 @@ impl Network {
         self.endpoint.bound_sockets().first().map_or(0, SocketAddr::port)
     }
 
-    /// Signs a receipt with the key that is our identity.
-    pub fn sign(&self, receipt: &Receipt) -> Result<SignedReceipt> {
-        receipt.sign(self.endpoint.secret_key())
-    }
-
     /// The trusted nodes that can be reached right now.
     pub fn connected(&self) -> BTreeSet<NodeId> {
         self.connections.lock().unwrap().iter().map(|other| other.remote_id()).collect()
@@ -195,7 +190,7 @@ impl Network {
         self.trust_changed.notify_one();
     }
 
-    /// Starts a conversation about one work unit.
+    /// Starts a conversation with a node.
     pub async fn talk_to(&self, node: NodeId) -> Result<Conversation> {
         let connection = {
             let connections = self.connections.lock().unwrap();
@@ -360,25 +355,39 @@ pub fn means_goodbye(error: &anyhow::Error) -> bool {
 async fn serve(node: Arc<Node>, connection: Connection) {
     let other = connection.remote_id();
     node.network.add(connection.clone(), &node.name_of(other));
-    tokio::join!(
+    let (read, ..) = tokio::join!(
+        receipts::read_theirs(&node, &connection),
         introductions::tell_ours(&node, &connection),
         introductions::learn_theirs(&node, &connection),
-        run_units(&node, &connection),
+        answer_all(&node, &connection),
     );
+    if let Err(error) = read {
+        debug!("stopped reading the receipts of {}: {error:#}", node.name_of(other));
+    }
     node.network.remove(&connection, &node.name_of(other));
 }
 
-/// Runs the units that the other node sends, until the connection ends.
-async fn run_units(node: &Arc<Node>, connection: &Connection) {
+/// Answers the conversations that the other node starts, until the connection
+/// ends.
+async fn answer_all(node: &Arc<Node>, connection: &Connection) {
     let other = connection.remote_id();
     while let Ok((to, from)) = connection.accept_bi().await {
         let node = node.clone();
+        let conversation = Conversation::new(from, to, node.network.traffic_with(other));
         tokio::spawn(async move {
-            let conversation = Conversation::new(from, to, node.network.traffic_with(other));
-            if let Err(error) = worker::serve(&node, other, conversation).await {
-                info!("could not run a unit for {}: {error:#}", node.name_of(other));
+            if let Err(error) = answer(&node, other, conversation).await {
+                info!("could not do what {} asked for: {error:#}", node.name_of(other));
             }
         });
+    }
+}
+
+/// Does what the other node asks for in a conversation that it has started.
+pub async fn answer(node: &Node, other: NodeId, mut conversation: Conversation) -> Result<()> {
+    match conversation.hear().await? {
+        Message::AskForTurn(needs) => worker::serve(node, other, needs, conversation).await,
+        Message::ShowReceipts { after } => receipts::show_ours(node, after, conversation).await,
+        _ => bail!("it said something out of place"),
     }
 }
 

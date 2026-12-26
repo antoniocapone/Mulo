@@ -6,7 +6,7 @@ Nodes connect with QUIC, through the `iroh` library. A node is known by its
 public key, and the connection proves that whoever answers has the secret key
 that goes with it. All traffic is encrypted.
 
-Both must speak the same version of the protocol, which is now `mulo/2`. If they
+Both must speak the same version of the protocol, which is now `mulo/3`. If they
 do not, they cannot connect, and `mulo peers` says to update them.
 
 1. Both nodes call each other, from the same UDP port where they listen (47600
@@ -33,8 +33,9 @@ disagree. The code is in [introductions.rs](../src/net/introductions.rs).
 
 ## A whole conversation
 
-A conversation is about one work unit. The requester opens it, and it ends when
-either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
+Most conversations are about one work unit. The requester opens one for each
+unit, and it ends when either side closes it. The code is in
+[protocol.rs](../src/net/protocol.rs).
 
     requester                                 worker
 
@@ -51,7 +52,7 @@ either side closes it. The code is in [protocol.rs](../src/net/protocol.rs).
     SendFiles [the ones it is missing]  ───>
                                 <───────────  the files, one after the other
     checks the results
-    Receipt {text, signature}  ────────────>
+    Accept {credits}  ─────────────────────>
     closes
 
 What a unit needs is an image, the names of the libraries that it brings and the
@@ -60,8 +61,8 @@ Python that they are for, room for its files, and its limits.
 Units that start together mostly need the same files. So a worker receives files
 for one unit at a time, and then the others are missing little or nothing.
 
-The receipt may take a while, if the requester asks another machine to repeat
-the unit. In the meantime the worker is already serving others.
+The last answer may take a while, if the requester asks another machine to
+repeat the unit. In the meantime the worker is already serving others.
 
 Other endings are possible:
 
@@ -73,13 +74,31 @@ Other endings are possible:
   anything wrong;
 - the unit fails: the worker says `Ended {reason}`, and there is nothing to send
   or to pay;
-- the results are wrong: the requester says `Refuse {reason}` instead of sending
-  a receipt.
+- the results are wrong: the requester says `Refuse {reason}` instead of
+  `Accept`.
 
 Either side can also leave at any moment. The other one notices and cleans up:
 a worker stops the container, a requester gives the unit to someone else. A node
 that is stopped says goodbye by closing its connections, so nobody takes it for
 one that has failed.
+
+## Showing receipts
+
+Work for a friend counts too, so every node wants to know what the others owe.
+As soon as two nodes are connected, each of them asks the other for its
+receipts. This conversation goes on for as long as the connection:
+
+    reader                                    requester
+
+    ShowReceipts {after: 52}  ─────────────>
+                                <───────────  Receipts [number 53, number 54]
+                                              signs another one
+                                <───────────  Receipts [number 55]
+
+This reader knew number 53 already. It asks for the last one again to see
+whether it is still the same. The first answer comes at once, even if there is
+nothing to show, and an answer has 100 receipts at most. The code is in
+[net/receipts.rs](../src/net/receipts.rs).
 
 ## How it is written
 
@@ -93,14 +112,26 @@ results.
 
 ## A receipt
 
-The text of a receipt is JSON too:
+A requester signs one for every unit that it accepts. Its text is JSON too:
 
-    {"requester": "ae58…", "worker": "17f2…", "job": "unet-train-5d1c9a02",
-     "round": 3, "unit": 0, "credits": 6012.5, "date": "2026-12-24T21:15:08+00:00"}
+    {"number": 54, "previous": "9c1e…", "requester": "ae58…", "worker": "17f2…",
+     "credits": 6012.5, "date": "2026-12-26"}
 
 It is signed with the secret key of the requester, the one that proves its
-identity. Text and signature are kept as they are, so anyone can check them
-later.
+identity. Text and signature are kept as they are, so anyone can check them.
+
+Whoever signs a receipt admits a debt, so nobody gains anything by signing too
+many. What others must notice is when one is hidden or changed. So the receipts
+of a requester are numbered from 1, and `previous` is the hash of the text of
+the one before, made with BLAKE3. If one is missing, there is a gap, and if one
+has changed, the next one no longer fits. [receipt.rs](../src/receipt.rs) checks
+this.
+
+If a worker gives a wrong result, the requester no longer owes it anything. Then
+it signs a receipt with negative `credits`, which take back what it still owed.
+
+Friends read a receipt too, so it does not say what the work was about, nor at
+what time of the day it was done.
 
 ## What is checked
 
@@ -117,7 +148,11 @@ Nobody has to believe the other side:
 - `npy` files must not contain Python objects, which can carry code;
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine;
-- a receipt must be signed by the requester, and be about the unit just done;
+- a receipt must be signed by the node that shows it, and fit after those that
+  it has shown before. Otherwise, neither what this node owes to others nor what
+  they owe to it counts until its receipts make sense again, and `mulo credits`
+  says why;
+- the receipts of a node can name 1000 workers at most, and come 100 at a time;
 - a node can only introduce itself, because the connection proves who it is. A
   name has 40 characters at most, and an introduction that makes no sense is
   ignored;
@@ -127,8 +162,8 @@ Nobody has to believe the other side:
 
 Nobody can keep the other side waiting forever either:
 
-- the end of a unit, a turn and a receipt may take long, but everything else
-  must come within a minute;
+- the end of a unit, a turn, the last answer about a unit and new receipts may
+  take long, but everything else must come within a minute;
 - files must travel at 500 KB per second at least;
 - a unit waits for 45 seconds at most while another one receives files;
 - a unit is stopped when it reaches its limits, even if the requester has

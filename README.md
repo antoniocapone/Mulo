@@ -153,6 +153,10 @@ alike. It stays on their disk after the job too, until other jobs need the room.
 So send private data only to machines whose owners may see them: name those
 machines with `--on`.
 
+**The machines that you trust see how much each of them did for you**, and on
+which day, but not what the work was about. They need this to reward whoever
+helps their friends.
+
 **Whoever you lend your machine to runs programs on it.** They run in closed
 containers, which cannot reach the network or your files, and cannot take more
 than you lend. But a container is not a perfect barrier, above all when it uses
@@ -201,14 +205,18 @@ like to bring what. `--forbid` takes back what you have allowed, and
 `mulo share --help` lists all that you can choose.
 
 What you lend comes back. When several nodes want the same machine, it is shared
-in proportion to the work they did for its owner. `mulo credits` shows the
+in proportion to the work they did for its owner. What they did for the machines
+that the owner trusts counts too, but half as much. `mulo credits` shows the
 account with each node:
 
     $ mulo credits
-                           did for us    used here   signed for   share
-    pc                          12300            0            0     88%
-    old-laptop                    900          410          405      8%
-    tablet                          0            0            0      4%
+                           did for us    used here   signed for  friends owe   share
+    mac                             0           59           53            0      4%
+    pc                           1035            0            0            0     71%
+    tablet                          0          406          359         1047     25%
+
+This tablet has never worked for us. But it has worked for the pc, and we owe
+the pc something, so the tablet gets much more than the mac, which is new.
 
 ## Lend an NVIDIA GPU
 

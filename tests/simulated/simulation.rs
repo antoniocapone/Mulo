@@ -29,7 +29,6 @@ use mulo::runner::MachineInfo;
 use mulo::runner::fake::{Behaviour, FakeRunner, STATE, distance_from_target, read_weights};
 use mulo::settings::Settings;
 use mulo::store::Store;
-use mulo::worker;
 use tempfile::TempDir;
 use tokio::runtime::{self, Runtime};
 use tokio::sync::watch;
@@ -142,7 +141,8 @@ impl Machine {
         let name = watch::Sender::new(settings.name.clone());
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: Duration::from_secs(1) };
-        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite")).unwrap());
+        let ledger = Ledger::open(&folder.join("ledger.sqlite"), key.clone()).unwrap();
+        let ledger = Arc::new(ledger);
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,
@@ -267,7 +267,7 @@ impl SimulatedNode {
             let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused a turn") };
             turn.run(unit, &self.node.store, |_| {}).await
         };
-        let (_, result) = tokio::join!(worker::serve(&self.node, stranger, theirs), send);
+        let (_, result) = tokio::join!(net::answer(&self.node, stranger, theirs), send);
         result.map(|_| ()).map_err(|failure| format!("{failure:?}"))
     }
 

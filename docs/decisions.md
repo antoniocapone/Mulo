@@ -25,6 +25,7 @@ these choices.
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
 | A node says for how long it is still lent, not until what time | Two clocks may disagree |
 | A job keeps the computer awake, but not if its owner chooses to suspend it, nor on its battery | Whoever closes the lid wants the job to go on. Whoever suspends the computer, or takes it away in a bag, does not. systemd could also refuse to suspend it, but then a job would decide instead of its owner |
+| A node deletes the files that no job has used for a week, and has no setting for this | Much of what it keeps belongs to others, who should know how long it stays there, whoever the owner is |
 | The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |

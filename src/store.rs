@@ -3,6 +3,9 @@
 //! A file is named after the BLAKE3 hash of its content. When two nodes mention
 //! the same hash they mean exactly the same file, and a file that was damaged
 //! or altered on the way is recognised at once.
+//!
+//! These are only copies, and many of them belong to others. So they are deleted
+//! when there is no room, and in any case when nobody uses them for a week.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -13,15 +16,21 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::time::sleep;
+use tracing::{info, warn};
 
 use crate::job::UnitFile;
-use crate::quantity::Size;
+use crate::quantity::{Size, count};
+
+/// Whoever sends a file for a job does not want to leave it here for ever.
+const TIME_TO_FORGET: Duration = Duration::from_secs(7 * 24 * 3600);
+const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10 * 60);
 
 /// The name of a file: a fingerprint of its content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -47,11 +56,32 @@ pub struct Reservation {
     reserved: Arc<Mutex<Reserved>>,
 }
 
+/// A file that nobody is using. Those that have waited for longest come first.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct UnusedFile {
+    last_use: SystemTime,
+    size: u64,
+    path: PathBuf,
+}
+
 /// The files in use would take more than our owner allows.
 #[derive(Debug)]
 pub struct OverTheLimit {
     in_use: u64,
     limit: Size,
+}
+
+/// Deletes what nobody uses any more, for as long as the node runs.
+pub async fn watch(store: &Store) {
+    loop {
+        // When the node starts, its jobs need a moment to find their files again.
+        sleep(TIME_BETWEEN_LOOKS).await;
+        match store.delete_forgotten() {
+            Ok(0) => {}
+            Ok(files) => info!("deleted {} that nobody has used for a week", count(files, "file")),
+            Err(error) => warn!("cannot delete the files that nobody uses: {error:#}"),
+        }
+    }
 }
 
 impl Store {
@@ -212,34 +242,58 @@ impl Store {
         let size_in_use = in_use.iter().fold(0, |sum: u64, (_, size)| sum.saturating_add(*size));
         self.check_room_for(size_in_use)?;
 
-        let protected: HashSet<_> = in_use.iter().map(|(hash, _)| *hash).collect();
-        let mut deletable = Vec::new();
+        let unused = self.files_except(in_use)?;
+        let limit = *self.limit.lock().unwrap();
+        let mut total = size_in_use + unused.iter().map(|file| file.size).sum::<u64>();
+        for file in unused {
+            if total <= limit.0 {
+                break;
+            }
+            fs::remove_file(file.path)?;
+            total -= file.size;
+        }
+        Ok(())
+    }
+
+    /// Deletes the files that nobody has used for a week. Returns how many they
+    /// were.
+    fn delete_forgotten(&self) -> Result<u32> {
+        // Nobody can begin to use one of them until this is over.
+        let reserved = self.reserved.lock().unwrap();
+        let mut deleted = 0;
+        for file in self.files_except(&reserved.keys().copied().collect())? {
+            // If someone has set the clock back, a file seems to come from the future.
+            if file.last_use.elapsed().is_ok_and(|time| time > TIME_TO_FORGET) {
+                fs::remove_file(file.path)?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// Returns all files that are not `in_use`, in the order in which they can be
+    /// deleted.
+    fn files_except(&self, in_use: &HashSet<(FileHash, u64)>) -> Result<Vec<UnusedFile>> {
+        let in_use: HashSet<_> = in_use.iter().map(|(hash, _)| *hash).collect();
+        let mut unused = Vec::new();
         for entry in fs::read_dir(&self.folder)? {
             let entry = entry?;
             // Files still being written have other names: leave them alone.
             let Ok(hash) = entry.file_name().to_string_lossy().parse::<FileHash>() else {
                 continue;
             };
-            if !protected.contains(&hash) {
+            if !in_use.contains(&hash) {
                 let details = entry.metadata()?;
-                deletable.push((details.modified()?, details.len(), entry.path()));
+                let (last_use, size) = (details.modified()?, details.len());
+                unused.push(UnusedFile { last_use, size, path: entry.path() });
             }
         }
-        let limit = *self.limit.lock().unwrap();
-        let mut total = size_in_use + deletable.iter().map(|(_, size, _)| size).sum::<u64>();
-        deletable.sort();
-        for (_, size, path) in deletable {
-            if total <= limit.0 {
-                break;
-            }
-            fs::remove_file(path)?;
-            total -= size;
-        }
-        Ok(())
+        unused.sort();
+        Ok(unused)
     }
 
     fn mark_as_used(&self, hash: FileHash) {
-        // Only the order of deletion depends on this, so a failure is harmless.
+        // If this fails, the file is deleted too early at worst, and has to come again.
         if let Ok(file) = File::open(self.path(hash)) {
             let _ = file.set_modified(SystemTime::now());
         }
@@ -310,7 +364,11 @@ impl fmt::Debug for FileHash {
 
 #[cfg(test)]
 mod tests {
+    use tokio::time::timeout;
+
     use super::*;
+
+    const DAY: Duration = Duration::from_secs(24 * 3600);
 
     fn store_of(limit: u64) -> (tempfile::TempDir, Store) {
         let folder = tempfile::tempdir().unwrap();
@@ -328,6 +386,10 @@ mod tests {
         let file = file(content);
         assert_eq!(store.add(content.as_bytes()).unwrap(), (file.hash, file.size));
         file
+    }
+
+    fn pretend_last_use(store: &Store, file: &UnitFile, time: SystemTime) {
+        File::open(store.path(file.hash)).unwrap().set_modified(time).unwrap();
     }
 
     #[test]
@@ -420,6 +482,38 @@ mod tests {
         assert!(store.reserve(std::slice::from_ref(&too_much)).is_err());
         drop(reservation);
         assert!(store.reserve(&[too_much]).is_ok());
+    }
+
+    #[test]
+    fn the_files_used_least_recently_make_room_for_others() {
+        let (_folder, store) = store_of(15);
+        let files = ["12345", "67890", "abcde"].map(|content| add(&store, content));
+        for (file, days) in files.iter().zip([2, 3, 1]) {
+            pretend_last_use(&store, file, SystemTime::now() - days * DAY);
+        }
+        let _arriving = store.reserve(&[file("a new")]).unwrap();
+        assert_eq!(files.map(|file| store.has(&file)), [true, false, true]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn files_that_nobody_has_used_for_a_week_are_deleted() {
+        let (_folder, store) = store_of(1000);
+        let names = ["old", "recent", "in use", "used again", "from the future"];
+        let files = names.map(|name| add(&store, name));
+        let [old, recent, in_use, used_again, from_the_future] = &files;
+        let _kept = store.reserve(std::slice::from_ref(in_use)).unwrap();
+        for file in [old, in_use, used_again] {
+            pretend_last_use(&store, file, SystemTime::now() - 8 * DAY);
+        }
+        pretend_last_use(&store, recent, SystemTime::now() - 6 * DAY);
+        pretend_last_use(&store, from_the_future, SystemTime::now() + 8 * DAY);
+
+        let run_for = |seconds| timeout(Duration::from_secs(seconds), watch(&store));
+        run_for(60).await.unwrap_err();
+        assert!(store.has(old), "a job that goes on may still ask for it");
+        drop(store.reserve(std::slice::from_ref(used_again)).unwrap());
+        run_for(3600).await.unwrap_err();
+        assert_eq!(files.each_ref().map(|file| store.has(file)), [false, true, true, true, true]);
     }
 
     /// All of them have to delete older files, and none may fail because another

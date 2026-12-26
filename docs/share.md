@@ -51,9 +51,10 @@ machine, because this is how machines find each other. They cannot see what it
 is working on.
 
 **Whoever lends you a machine can read what you send to it**, scripts and data
-alike. It stays on their disk after the job too, until other jobs need the room.
-So send private data only to machines whose owners may see them: name those
-machines with `--on`.
+alike. Their node deletes it once no job has used it for a week, or earlier if
+other jobs need the room, but nothing keeps them from making a copy. So send
+private data only to machines whose owners may see them: name those machines
+with `--on`.
 
 **The machines that you trust see how much each of them did for you**, and on
 which day, but not what the work was about. They need this to reward whoever

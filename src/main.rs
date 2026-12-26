@@ -13,7 +13,7 @@ use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
-use mulo::{awake, control, desktop, install, jobs, new_job, notifications, power, prepare};
+use mulo::{awake, control, desktop, install, jobs, new_job, notifications, power, prepare, store};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::info;
 use tracing_subscriber::filter::Targets;
@@ -219,6 +219,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
         result = notifications::show(ended_jobs) => result,
         () = power::watch(&node.queue) => Ok(()),
         () = awake::watch(&node) => Ok(()),
+        () = store::watch(&node.store) => Ok(()),
         result = wait_until_asked_to_stop() => result,
     };
     info!("closing");

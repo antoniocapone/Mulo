@@ -438,7 +438,7 @@ this folder while it runs, so there is never a second one.
 | `settings.toml` | What the owner lends |
 | `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, the credit of each, and the receipts that this node has signed |
 | `jobs.sqlite` | The diary: the last 50 jobs, how far each of them has got, and the last that it said |
-| `files/` | The store. The files used least recently are deleted when it is full |
+| `files/` | The store. What nobody has used for a week is deleted, and when it is full, the files used least recently |
 | `units/` | The inputs of the units that are running |
 | `images.json` | What the node has found out about each image: how fast this machine is with it, and which Python it has |
 | `libraries.json` | Which files the libraries of the last jobs consist of. The files are in the store |

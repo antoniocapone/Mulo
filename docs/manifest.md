@@ -52,8 +52,9 @@ whole unit fails when it ends, so use `/tmp` for what is not a result.
 Formats that can carry programs, such as pickle, are refused. `torch.save`
 writes pickle too, so save the weights of a network with
 [`save_file`](https://huggingface.co/docs/safetensors/api/torch), as
-[checkpoint.py](../examples/unet/code/checkpoint.py) does. `npy` files are
-refused only if they hold Python objects.
+[checkpoint.py](../examples/unet/code/checkpoint.py) does. An `npy` file can
+hold an array of numbers or text, but no Python objects and no fields with
+names.
 
 ## Its data
 

@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use bollard::errors::Error as DockerError;
 use bollard::models::{
     ContainerCreateBody, DeviceRequest, HostConfig, HostConfigLogConfig, Mount, MountType,
+    ResourcesUlimits,
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, DataUsageOptions, DownloadFromContainerOptionsBuilder,
@@ -29,16 +30,18 @@ use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::io::{StreamReader, SyncIoBridge};
 use tracing::{info, warn};
 
+use super::disk::Disk;
 use super::image::Image;
 use super::shelf::Shelf;
 use super::unpack::unpack;
-use super::{MachineInfo, Outcome, Runner, printable};
+use super::{MachineInfo, Outcome, Runner};
 use crate::job::{Limits, Needs, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
 use crate::results;
 use crate::settings::Settings;
 use crate::store::Store;
+use crate::text::printable;
 
 /// Marks our containers, to find those that a crash has left behind.
 const OWNER_LABEL: &str = "mulo.node";
@@ -61,6 +64,7 @@ pub struct DockerRunner {
     pub(super) store: Arc<Store>,
     /// Where the inputs of running units are laid out.
     pub(super) folder: PathBuf,
+    disk: Disk,
     images: HashMap<(String, Device), Image>,
     pub(super) shelf: Mutex<Shelf>,
     /// Once this is true, no container starts.
@@ -86,9 +90,10 @@ impl DockerRunner {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
 
+        let disk = Disk::new(docker.info().await?.docker_root_dir, node_folder);
         let (images, closing) = (HashMap::new(), Arc::default());
         let shelf = Mutex::new(Shelf::open(node_folder.join("libraries.json")));
-        let mut runner = DockerRunner { docker, store, folder, images, shelf, closing };
+        let mut runner = DockerRunner { docker, store, folder, disk, images, shelf, closing };
         // Some may be left from a crash.
         runner.remove_containers().await?;
         for (name, image) in &settings.images {
@@ -181,6 +186,10 @@ impl DockerRunner {
             result = container.wait_until_it_writes(limits.results) => {
                 result?;
                 Some(format!("it was stopped because it wrote more than {}", limits.results))
+            }
+            full = self.disk.wait_until_almost_full() => {
+                full?;
+                bail!("the disk of this machine is almost full");
             }
         };
         if let Some(reason) = problem {
@@ -317,12 +326,17 @@ pub(super) fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> Hos
         capabilities: Some(vec![vec!["gpu".into()]]),
         ..Default::default()
     };
+    // A program that crashes leaves a copy of its memory. The system writes it on
+    // the disk of our owner, outside of every other limit.
+    let no_copy_of_its_memory =
+        ResourcesUlimits { name: Some("core".into()), soft: Some(0), hard: Some(0) };
     HostConfig {
         network_mode: Some("none".into()),
         readonly_rootfs: Some(true),
         cap_drop: Some(vec!["ALL".into()]),
         security_opt: Some(vec!["no-new-privileges".into()]),
         pids_limit: Some(MOST_PROCESSES),
+        ulimits: Some(vec![no_copy_of_its_memory]),
         nano_cpus: Some(i64::from(cpus) * 1_000_000_000),
         memory,
         // The same as the memory: a unit cannot use swap on top of it.
@@ -499,6 +513,10 @@ mod tests {
         assert_eq!(config.cap_drop, Some(vec!["ALL".to_owned()]));
         assert_eq!(config.security_opt, Some(vec!["no-new-privileges".to_owned()]));
         assert_eq!(config.pids_limit, Some(512));
+        let ulimits = config.ulimits.unwrap();
+        assert!(ulimits.iter().any(|limit| {
+            limit.name.as_deref() == Some("core") && (limit.soft, limit.hard) == (Some(0), Some(0))
+        }));
         assert_eq!(config.nano_cpus, Some(3_000_000_000));
         assert_eq!((config.memory, config.memory_swap), (Some(2 << 30), Some(2 << 30)));
         assert_ne!(config.privileged, Some(true));

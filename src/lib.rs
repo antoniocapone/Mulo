@@ -36,6 +36,7 @@ pub mod team;
 // Checking what they did.
 pub mod audit;
 pub mod compare;
+pub mod text;
 pub mod verify;
 
 // Putting it all together.

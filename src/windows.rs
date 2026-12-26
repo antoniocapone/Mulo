@@ -50,7 +50,7 @@ mod tests {
     fn the_name_of_the_kernel_says_whether_there_is_windows() {
         let inside = ["6.6.87.2-microsoft-standard-WSL2", "4.4.0-19041-Microsoft"];
         assert!(inside.into_iter().all(is_made_for_windows));
-        let elsewhere = ["6.8.0-51-generic", "7.3.9-1-cachyos", "6.12.9-amd64"];
+        let elsewhere = ["6.8.0-51-generic", "6.18.2-arch1-1", "6.12.9-amd64"];
         assert!(!elsewhere.into_iter().any(is_made_for_windows));
     }
 

@@ -2003,6 +2003,7 @@ dependencies = [
  "png",
  "rand",
  "rusqlite",
+ "rustix",
  "safetensors",
  "serde",
  "serde_json",

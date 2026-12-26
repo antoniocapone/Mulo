@@ -18,6 +18,7 @@ use tracing::warn;
 
 use crate::commands::{self, Request};
 use crate::node::Node;
+use crate::text::for_the_terminal;
 
 const LINES_WAITING: usize = 100;
 
@@ -111,13 +112,13 @@ pub async fn ask(
     let mut replies = BufReader::new(from).lines();
     while let Some(reply) = replies.next_line().await? {
         match serde_json::from_str(&reply)? {
-            Reply::Line(line) => match show(line) {
+            Reply::Line(line) => match show(for_the_terminal(&line)) {
                 // Whoever was reading has seen enough, as in "mulo jobs | head".
                 Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
                 shown => shown.context("cannot write the answer")?,
             },
             Reply::Done => return Ok(()),
-            Reply::Failed(reason) => bail!(reason),
+            Reply::Failed(reason) => bail!(for_the_terminal(&reason)),
         }
     }
     bail!("the node has stopped. Its jobs go on when it starts again")
@@ -125,4 +126,31 @@ pub async fn ask(
 
 fn socket_path(folder: &Path) -> PathBuf {
     folder.join("control.sock")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reply may quote what another machine has said.
+    #[tokio::test]
+    async fn a_reply_cannot_take_control_of_the_terminal() {
+        let folder = tempfile::tempdir().unwrap();
+        let node = listen(folder.path()).unwrap();
+        let answer = async {
+            let (stream, _) = node.accept().await.unwrap();
+            let (from, mut to) = stream.into_split();
+            BufReader::new(from).read_line(&mut String::new()).await.unwrap();
+            send(&mut to, Reply::Line("pc\x1b[2J is away".into())).await.unwrap();
+            send(&mut to, Reply::Failed("no\x07 luck".into())).await.unwrap();
+        };
+        let mut shown = Vec::new();
+        let show = |line| {
+            shown.push(line);
+            Ok(())
+        };
+        let (error, ()) = tokio::join!(ask(folder.path(), Request::ShowPeers, show), answer);
+        assert_eq!(error.unwrap_err().to_string(), "no luck");
+        assert_eq!(shown, ["pc[2J is away"]);
+    }
 }

@@ -7,7 +7,7 @@
 use anyhow::{Result, ensure};
 
 use super::{NodeId, fingerprint};
-use crate::runner::printable;
+use crate::text::printable;
 
 const LONGEST_NAME: usize = 40;
 

@@ -76,7 +76,9 @@ Nodes run other people's code, so:
 - **Only trusted nodes.** Everyone is refused until the owner decides to trust
   them, after comparing fingerprints.
 - **A closed container.** No network, read-only files, no root, no
-  capabilities, and limits on processors, memory, processes, time and disk.
+  capabilities, and limits on processors, memory, processes, time and disk. If
+  the disk is almost full, everything stops. When a program crashes, the system
+  must not keep a copy of its memory, which would be outside of these limits.
 - **Only images the owner has approved.** A job cannot bring its own.
 - **Only libraries the owner has allowed.** The container that gets them is the
   only one with a network, and it runs nothing but pip. Allowing is an

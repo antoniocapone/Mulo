@@ -19,8 +19,9 @@ use tokio_util::io::InspectReader;
 use super::speed::Traffic;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
 use crate::receipt::SignedReceipt;
-use crate::runner::{MachineInfo, Outcome, printable};
+use crate::runner::{MachineInfo, Outcome};
 use crate::store::{FileHash, Store};
+use crate::text::printable;
 
 /// Enough for a unit with a hundred thousand files.
 const LONGEST_MESSAGE: usize = 16 << 20;

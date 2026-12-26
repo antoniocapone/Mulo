@@ -143,9 +143,11 @@ Nobody has to believe the other side:
   missing or larger than what the worker lends;
 - a unit cannot bring libraries that were not announced, because the worker's
   owner decides which ones may come;
-- the paths of inputs and results cannot lead out of their folder;
+- the paths of inputs and results cannot lead out of their folder, must be
+  written in their simplest form, and cannot be in each other's place;
 - results must be of an accepted format, and not larger than the job allows;
-- `npy` files must not contain Python objects, which can carry code;
+- `npy` files must hold numbers or text, and say so in the same words as numpy.
+  Python objects can carry code, and Python has many ways to describe them;
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine;
 - a receipt must be signed by the node that shows it, and fit after those that
@@ -158,7 +160,8 @@ Nobody has to believe the other side:
   ignored;
 - a worker that stops a unit gets no other for a minute, whatever it says about
   itself, so one that stops them all cannot keep a job busy;
-- whatever is shown to a person has its control characters removed.
+- whatever is shown to a person loses the characters that could take control of
+  a terminal or turn a line around, and is cut if it is too long.
 
 Nobody can keep the other side waiting forever either:
 

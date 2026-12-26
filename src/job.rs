@@ -250,8 +250,11 @@ impl UnitFile {
     /// from other nodes, so they cannot be trusted.
     pub fn safe_path(&self) -> Result<&Path> {
         let path = Path::new(&self.path);
-        let is_safe = path.components().all(|part| matches!(part, Component::Normal(_)));
-        ensure!(is_safe && !self.path.is_empty(), "\"{}\" is not a safe path", self.path);
+        let is_inside = path.components().all(|part| matches!(part, Component::Normal(_)));
+        // "a//b" and "a/b/" are "a/b" too, but whoever compares the texts would
+        // not notice.
+        let is_simple = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str();
+        ensure!(is_inside && is_simple && !self.path.is_empty(), "{path:?} is not a safe path");
         Ok(path)
     }
 }

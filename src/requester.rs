@@ -14,8 +14,9 @@ use crate::net::protocol::{Conversation, Message, TakenBack, instead_of_an_answe
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
 use crate::results;
-use crate::runner::{MachineInfo, Outcome, printable};
+use crate::runner::{MachineInfo, Outcome};
 use crate::store::{Reservation, Store};
+use crate::text::{printable, printable_lines};
 
 /// How much longer than its limit a unit may seem to take, because of the time
 /// to start it and to hear from it.
@@ -115,7 +116,9 @@ impl GrantedTurn {
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
         let (results, seconds) = match outcome {
             Outcome::Finished { results, seconds } => (results, seconds),
-            Outcome::Failed { reason } => return Err(Failure::Unit(reason)),
+            Outcome::Failed { reason } => {
+                return Err(Failure::Unit(printable_lines(&reason)));
+            }
         };
 
         results::check(&results, limits.results)?;

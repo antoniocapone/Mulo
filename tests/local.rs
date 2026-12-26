@@ -329,7 +329,7 @@ async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
 async fn a_unit_is_locked_in() {
     let test = TestNode::start().await;
     let script = r#"
-import json, os, pathlib, socket
+import json, os, pathlib, resource, socket
 
 def can(action):
     try:
@@ -348,6 +348,7 @@ json.dump({
     "see Docker": os.path.exists("/var/run/docker.sock"),
     "see Windows": os.path.exists("/run/WSL"),
     "be the owner": os.getuid() == 0,
+    "leave a copy of its memory": resource.getrlimit(resource.RLIMIT_CORE) != (0, 0),
 }, open("/out/allowed.json", "w"))
 "#;
     let results = test.run_script("locked", script, "").await.unwrap();

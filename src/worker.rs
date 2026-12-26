@@ -17,8 +17,9 @@ use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
 use crate::node::Node;
 use crate::queue::Turn;
-use crate::runner::{MachineInfo, Outcome, printable};
+use crate::runner::{MachineInfo, Outcome};
 use crate::store::Reservation;
+use crate::text::printable;
 
 /// How long a unit waits for others that are receiving files. After a minute
 /// without an answer its requester would give up.
@@ -69,7 +70,11 @@ async fn serve_one_unit(
 
     conversation.say(&Message::Ended(outcome.clone())).await?;
     if let Outcome::Finished { results, .. } = &outcome {
+        // Older files make room for them, and no other unit deletes them before
+        // they are sent. If there is no room even so, they are sent all the same.
+        let kept = node.store.reserve(results);
         conversation.hand_over(results, &node.store).await?;
+        drop(kept);
         if requester != node.id {
             hear_verdict(node, requester, &unit, conversation).await;
         }

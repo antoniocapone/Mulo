@@ -207,14 +207,6 @@ impl SimulatedNode {
         Ok(FinishedJob { results: job.results.clone(), lines })
     }
 
-    /// Sends a job from this node, and cancels it after this time.
-    pub async fn submit_for(&self, time: Duration, job: Job<'_>) {
-        let job = self.start_job(job);
-        tokio::time::sleep(time).await;
-        job.cancel();
-        job.progress.wait_for_the_end().await;
-    }
-
     fn go_on_with_old_jobs(&self) {
         let _runtime = self.handle.enter();
         jobs::go_on(&self.node);

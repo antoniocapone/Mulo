@@ -3,8 +3,6 @@
 //!
 //!     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 
-use std::time::Duration;
-
 use mulo::runner::fake::Behaviour;
 use tokio::task::JoinSet;
 
@@ -70,7 +68,7 @@ async fn measure_how_a_machine_is_shared() {
     println!("|---|---|---|");
     let mut totals = [(0.0, 0.0); 3];
     for _ in 0..5 {
-        let results = earn_and_spend(Duration::from_secs(3)).await;
+        let results = earn_and_spend(200).await;
         for ((earned, spent), result) in totals.iter_mut().zip(results) {
             *earned += result.0;
             *spent += result.1;
@@ -91,7 +89,7 @@ async fn measure_what_work_for_a_friend_is_worth() {
     let mut totals = [0.0; 3];
     for _ in 0..5 {
         let (large, others) = friend_helper_and_newcomer().await;
-        compete(&others, Duration::from_secs(2)).await;
+        compete(&others, 150).await;
         for (total, other) in totals.iter_mut().zip(&others) {
             *total += large.history_with(other).given;
         }

@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use mulo::jobs;
 use mulo::net::protocol::{Conversation, Message};
-use mulo::progress::End;
+use mulo::progress::{End, UnitState};
 use mulo::requester::{self, Answer};
 use mulo::runner::Outcome;
 use mulo::runner::fake::Behaviour;
@@ -32,8 +33,8 @@ const LARGE: Job = Job {
 
 /// Lets one machine work three times as much as another for a large one that
 /// they all want to use. Then it lets both of them and a newcomer use it for
-/// some time. Returns how many credits each of the three earned and spent.
-pub async fn earn_and_spend(time: Duration) -> [(f64, f64); 3] {
+/// some units. Returns how many credits each of the three earned and spent.
+pub async fn earn_and_spend(units: usize) -> [(f64, f64); 3] {
     let wanted = Machine::named("wanted").start().await;
     let small = |name, speed| Machine { cpus: 1, speed, ..Machine::named(name) }.start();
     let others = [
@@ -44,28 +45,41 @@ pub async fn earn_and_spend(time: Duration) -> [(f64, f64); 3] {
 
     introduce(&wanted, &others[0]).await;
     introduce(&wanted, &others[1]).await;
-    wanted.submit(SMALL).await.unwrap();
+    // With short units, a slow computer would make all machines look equally fast.
+    let (run, work) = (r#"["train", "1000"]"#, "kind = \"map\"\nunits = 30");
+    wanted.submit(Job { run, work, ..SMALL }).await.unwrap();
 
     introduce(&wanted, &others[2]).await;
-    compete(&others, time).await;
+    compete(&others, units).await;
     others.each_ref().map(|other| {
         let history = wanted.history_with(other);
         (history.received, history.given)
     })
 }
 
-/// Lets all these machines ask a large one for more than it can do.
-pub async fn compete(machines: &[SimulatedNode; 3], time: Duration) {
-    let use_it = |node| SimulatedNode::submit_for(node, time, LARGE);
-    tokio::join!(use_it(&machines[0]), use_it(&machines[1]), use_it(&machines[2]));
+/// Lets all these machines ask a large one for more than it can do, until it has
+/// done this many units for them. A slow computer only takes longer.
+pub async fn compete(machines: &[SimulatedNode; 3], units: usize) {
+    let jobs = machines.each_ref().map(|machine| machine.start_job(LARGE));
+    let is_enough = || jobs.iter().map(|job| units_done(job)).sum::<usize>() >= units;
+    wait_until("the large machine to work for the others", is_enough).await;
+    jobs.iter().for_each(|job| job.cancel());
+    for job in &jobs {
+        job.progress.wait_for_the_end().await;
+    }
     // The last units end when the large one notices that nobody wants them.
     tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+fn units_done(job: &jobs::Job) -> usize {
+    let is_done = |unit: &&UnitState| matches!(unit, UnitState::DoneBy(_));
+    job.progress.report().rounds.iter().flatten().filter(is_done).count()
 }
 
 #[tokio::test]
 async fn whoever_works_three_times_as_much_gets_three_times_as_much() {
     on_a_steady_computer(|| async {
-        let [generous, modest, new] = earn_and_spend(Duration::from_secs(1)).await;
+        let [generous, modest, new] = earn_and_spend(60).await;
         let ((earned, spent), (less, spent_less)) = (generous, modest);
         let (contribution, reward) = (earned / less, spent / spent_less);
         assert!((2.0..4.5).contains(&contribution), "it worked {contribution} times as much");
@@ -82,9 +96,12 @@ async fn both_sides_agree_on_what_was_earned() {
         let pc = Machine::named("pc").start().await;
         introduce(&laptop, &pc).await;
 
-        let job = laptop.submit(SMALL).await.unwrap();
+        // The pc also counts the moments before and after a unit, which are longer on a
+        // slow computer. Next to units of a whole second they matter little.
+        let (run, work) = (r#"["train", "2000"]"#, "kind = \"map\"\nunits = 8");
+        let job = laptop.submit(Job { run, work, ..SMALL }).await.unwrap();
         let earned = laptop.history_with(&pc).received;
-        assert!(earned > 0.0 && earned % 240.0 == 0.0, "a unit takes 240 steps: {earned}");
+        assert!(earned > 0.0 && earned % 2000.0 == 0.0, "a unit takes 2000 steps: {earned}");
         assert!(job.has_shown(&format!("for {earned:.0} credits")), "{:?}", job.lines);
 
         // The last receipts may still be on their way.

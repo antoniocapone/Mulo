@@ -54,7 +54,7 @@ new                             0            0            0            0      4%
 ";
         assert!(shown.contains(expected), "{shown}");
 
-        compete(&others, Duration::from_secs(1)).await;
+        compete(&others, 60).await;
         let [friend, helper, new] = others.each_ref().map(|other| large.history_with(other).given);
         let all = format!("the friend got {friend}, the helper {helper}, and the newcomer {new}");
         assert!(friend > 1.3 * helper && helper > 3.0 * new && new > 0.0, "{all}");

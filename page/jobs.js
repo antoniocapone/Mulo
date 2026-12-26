@@ -36,11 +36,17 @@ function card(job, status) {
         make("p", { class: job.has_failed ? "bad" : "soft" }, title)),
       mainButton),
     grid(job),
-    opened === job.number
-      ? make("pre", {}, job.lines.join("\n"))
-      : make("p", {}, job.last_line),
+    ...(opened === job.number ? lastLines(job) : [make("p", {}, job.last_line)]),
     metricsOf(job),
     make("div", { class: "others" }, ...otherButtons));
+}
+
+/** What a job has said, or only the end of it if it has said a lot. */
+function lastLines({ lines, log }) {
+  return [
+    make("pre", {}, lines.join("\n")),
+    log && make("p", {}, `All that it has said is in ${log}`),
+  ];
 }
 
 /** What our owner can do with a job. What matters most comes first. */

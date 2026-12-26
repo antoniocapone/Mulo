@@ -18,6 +18,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::diary::Diary;
 use crate::job::{Manifest, Work};
+use crate::log::Log;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::{End, Progress, UnitState};
@@ -83,8 +84,7 @@ pub fn start(
     create_folder(node, &results)?;
     let job = node.jobs.add(path, manifest, &results, only_on);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&results))?;
-    let work = submit::run_job(node.clone(), job.clone());
-    tokio::spawn(carry_through(node.clone(), job.clone(), work));
+    set_off(node, &job, submit::run_job(node.clone(), job.clone()));
     Ok(job)
 }
 
@@ -120,16 +120,14 @@ pub fn resume(
     only_on: Option<BTreeSet<NodeId>>,
 ) -> Result<Arc<Job>> {
     let job = node.jobs.take_up(number, only_on)?;
-    let work = submit::run_job(node.clone(), job.clone());
-    tokio::spawn(carry_through(node.clone(), job.clone(), work));
+    set_off(node, &job, submit::run_job(node.clone(), job.clone()));
     Ok(job)
 }
 
 /// Goes on with the jobs that were interrupted when the node stopped.
 pub fn go_on(node: &Arc<Node>) {
-    for job in node.jobs.list().into_iter().filter(|job| !job.has_ended()) {
-        let work = do_the_rest(node.clone(), job.clone());
-        tokio::spawn(carry_through(node.clone(), job, work));
+    for job in node.jobs.list().iter().filter(|job| !job.has_ended()) {
+        set_off(node, job, do_the_rest(node.clone(), job.clone()));
     }
 }
 
@@ -155,6 +153,22 @@ async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     submit::run_job(node.clone(), job).await
 }
 
+/// Lets a job go on by itself from here on, and writes down what it says.
+fn set_off(
+    node: &Arc<Node>,
+    job: &Arc<Job>,
+    work: impl Future<Output = Result<()>> + Send + 'static,
+) {
+    let title = format!("job {}, from {}", job.number, job.path.display());
+    match Log::open(&job.results, &title) {
+        Ok(log) => job.progress.write_down_in(log),
+        Err(error) => {
+            job.progress.tell(format!("cannot write down what this job says: {error:#}"));
+        }
+    }
+    tokio::spawn(carry_through(node.clone(), job.clone(), work));
+}
+
 /// Follows the work of a job until it ends, for whatever reason.
 async fn carry_through(
     node: Arc<Node>,
@@ -170,7 +184,8 @@ async fn carry_through(
     tasks.shutdown().await;
     if end != End::Interrupted {
         saving::delete_folder_if_empty(&job.results);
-        if let Err(error) = node.jobs.diary.job_has_ended(job.number, &end) {
+        let last_lines = job.progress.report().lines.clone();
+        if let Err(error) = node.jobs.diary.job_has_ended(job.number, &end, &last_lines) {
             job.progress.tell(format!(
                 "cannot write down that this job has ended, so it will go on when the node starts \
                  again: {error:#}"
@@ -345,10 +360,7 @@ impl Job {
         let report = self.progress.report();
         let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
         match (&report.end, &self.manifest.work) {
-            (Some(End::Done), _) => "done".into(),
-            (Some(End::Failed(reason)), _) => format!("failed: {reason}"),
-            (Some(End::Cancelled), _) => "cancelled".into(),
-            (Some(End::Interrupted), _) => "interrupted until the node starts again".into(),
+            (Some(end), _) => end.to_string(),
             (None, Work::Map { units, .. }) => {
                 let done = report.rounds.iter().flatten().filter(|unit| is_done(unit)).count();
                 format!("{done} of {} done", count(*units, "unit"))

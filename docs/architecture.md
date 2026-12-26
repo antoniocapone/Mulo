@@ -37,7 +37,9 @@ asks for the same things, as explained [below](#the-page).
 From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) keeps it
 going even if you close the terminal, or if the node stops and
 [starts again](#going-on-after-a-stop). The job writes how it is going in a
-report, [progress.rs](../src/progress.rs), and the terminal reads it there.
+report, [progress.rs](../src/progress.rs), and the terminal reads it there. The
+report only has the last lines, but [log.rs](../src/log.rs) writes all of them to
+a file next to the results.
 
 **2. The manifest becomes files.** Whoever has none begins with a copy of
 [examples/new](../examples/new), which [new_job.rs](../src/new_job.rs) makes.
@@ -431,7 +433,7 @@ this folder while it runs, so there is never a second one.
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
 | `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, the credit of each, and the receipts that this node has signed |
-| `jobs.sqlite` | The diary: the last 50 jobs, and how far each of them has got |
+| `jobs.sqlite` | The diary: the last 50 jobs, how far each of them has got, and the last that it said |
 | `files/` | The store. The files used least recently are deleted when it is full |
 | `units/` | The inputs of the units that are running |
 | `images.json` | What the node has found out about each image: how fast this machine is with it, and which Python it has |

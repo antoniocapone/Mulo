@@ -4,7 +4,7 @@
 //! again, its jobs go on from what this diary says. It is a small SQLite
 //! database, `jobs.sqlite` in the node's folder.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -27,7 +27,8 @@ const TABLES: &str = "
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
-        ended    TEXT            -- how, or nothing if the job has to go on
+        ended    TEXT,           -- how, or nothing if the job has to go on
+        lines    TEXT            -- the last that it said before it ended
     ) STRICT;
     CREATE TABLE IF NOT EXISTS done (
         job    INTEGER NOT NULL,
@@ -48,7 +49,7 @@ impl Diary {
             Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
         database.execute_batch(TABLES)?;
         // The first diaries did not have these columns.
-        for column in ["only_on", "divided"] {
+        for column in ["only_on", "divided", "lines"] {
             if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {
                 database.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"))?;
             }
@@ -80,6 +81,9 @@ impl Diary {
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
         }
+        let lines: Option<Vec<String>> =
+            self.read("SELECT lines FROM jobs WHERE number = ?", number)?;
+        lines.into_iter().flatten().for_each(|line| job.progress.tell(line));
         if let Some(end) = ended {
             job.progress.end(serde_json::from_str(&end)?);
         }
@@ -115,17 +119,18 @@ impl Diary {
         only_on: &BTreeSet<NodeId>,
     ) -> Result<()> {
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, only_on = ?, ended = NULL WHERE number = ?",
+            "UPDATE jobs SET manifest = ?, only_on = ?, ended = NULL, lines = NULL
+             WHERE number = ?",
             params![serde_json::to_string(manifest)?, serde_json::to_string(only_on)?, job],
         )?;
         Ok(())
     }
 
     /// Without its files too: if the job goes on one day, it reads them again.
-    pub fn job_has_ended(&self, job: u32, end: &End) -> Result<()> {
+    pub fn job_has_ended(&self, job: u32, end: &End, lines: &VecDeque<String>) -> Result<()> {
         self.database().execute(
-            "UPDATE jobs SET files = NULL, ended = ? WHERE number = ?",
-            params![serde_json::to_string(end)?, job],
+            "UPDATE jobs SET files = NULL, ended = ?, lines = ? WHERE number = ?",
+            params![serde_json::to_string(end)?, serde_json::to_string(lines)?, job],
         )?;
         Ok(())
     }
@@ -298,12 +303,17 @@ mod tests {
         let (job, end) = (add(&diary, TRAINING), End::Failed("no luck".into()));
         diary.remember_files(job, &[file("job/train.py")]).unwrap();
         diary.round_is_over(job, 0, &[someone(1); 2], &file("state")).unwrap();
-        diary.job_has_ended(job, &end).unwrap();
-        assert_eq!(diary.job(job).unwrap().progress.report().end, Some(end));
+        let lines = ["round 0 is done, 2 to go", "waiting for pc"].map(String::from).into();
+        diary.job_has_ended(job, &end, &lines).unwrap();
+        let ended = diary.job(job).unwrap();
+        assert_eq!(ended.progress.report().end, Some(end));
+        assert_eq!(ended.progress.report().lines, lines);
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
         diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new()).unwrap();
-        assert_eq!(diary.job(job).unwrap().describe(), "1 of 5 rounds done");
+        let again = diary.job(job).unwrap();
+        assert_eq!(again.describe(), "1 of 5 rounds done");
+        assert!(again.progress.report().lines.is_empty(), "they are about the time before");
         assert_eq!(diary.files_of(job).unwrap(), None);
     }
 
@@ -326,7 +336,7 @@ mod tests {
         let path = folder.path().join("jobs.sqlite");
         let job = add(&Diary::open(&path).unwrap(), TRAINING);
         let earlier = Connection::open(&path).unwrap();
-        for column in ["only_on", "divided"] {
+        for column in ["only_on", "divided", "lines"] {
             earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
         }
         for _ in 0..2 {

@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use mulo::jobs;
 use mulo::progress::End;
@@ -96,10 +95,11 @@ async fn a_job_that_goes_on_after_a_restart_was_not_sent_just_now() {
 }
 
 #[tokio::test]
-async fn a_job_that_has_ended_does_not_start_again() {
+async fn a_job_that_has_ended_is_still_there_but_does_not_start_again() {
     let laptop = Machine::named("laptop").start().await;
     let done = laptop.submit(TRAINING).await.unwrap();
     let cancelled = laptop.start_job(UNITS);
+    wait_until("the first result", || cancelled.describe() == "1 of 6 units done").await;
     cancelled.cancel();
     cancelled.progress.wait_for_the_end().await;
 
@@ -109,8 +109,9 @@ async fn a_job_that_has_ended_does_not_start_again() {
     let ends: Vec<String> = jobs.iter().map(|job| job.describe()).collect();
     assert_eq!(ends, ["done", "cancelled", "done"]);
     assert_eq!((&jobs[0].results, jobs[0].progress.report().rounds.len()), (&done.results, 4));
-    let has_moved = |job: &Arc<jobs::Job>| !job.progress.report().lines.is_empty();
-    assert!(!has_moved(&jobs[0]) && !has_moved(&jobs[1]) && has_moved(&jobs[2]));
+    let last_words = |job: &jobs::Job| Vec::from(job.progress.report().lines.clone());
+    assert_eq!(last_words(&jobs[0]), done.lines);
+    assert_eq!(last_words(&jobs[1]), last_words(&cancelled));
 }
 
 /// Without a moment of patience, the machine that sent the job would do by

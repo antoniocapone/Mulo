@@ -4,13 +4,15 @@
 //! as the terminal that sent the job, reads at its own pace.
 
 use std::collections::VecDeque;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
+use crate::log::Log;
 use crate::net::NodeId;
 
-/// Older lines are forgotten. This is enough for a reader to catch up.
+/// Older lines are only in the log. This is enough for a reader to catch up.
 const MOST_LINES: usize = 1000;
 
 /// Where a job writes. All copies are the same report.
@@ -26,6 +28,8 @@ pub struct Report {
     pub lines: VecDeque<String>,
     /// How many lines came before these.
     forgotten: usize,
+    /// Where all lines go, as long as the job runs and this is possible.
+    log: Option<Log>,
     /// Missing until the job ends.
     pub end: Option<End>,
 }
@@ -47,14 +51,13 @@ pub enum End {
 }
 
 impl Progress {
+    /// Writes down in this log what the job says from now on, until it ends.
+    pub fn write_down_in(&self, log: Log) {
+        self.0.send_modify(|report| report.log = Some(log));
+    }
+
     pub fn tell(&self, line: String) {
-        self.0.send_modify(|report| {
-            if report.lines.len() == MOST_LINES {
-                report.lines.pop_front();
-                report.forgotten += 1;
-            }
-            report.lines.push_back(line);
-        });
+        self.0.send_modify(|report| report.add(line));
     }
 
     /// Shows what has become of the units of a round.
@@ -77,6 +80,10 @@ impl Progress {
                 if matches!(unit, UnitState::RunningOn(_)) {
                     *unit = UnitState::ToDo;
                 }
+            }
+            if let Some(log) = report.log.take() {
+                // The job is over, so there is nothing to do if this fails.
+                let _ = log.close(&end.to_string());
             }
             report.end = Some(end);
         });
@@ -121,11 +128,39 @@ impl Progress {
     }
 }
 
+impl Report {
+    fn add(&mut self, line: String) {
+        if let Some(log) = &mut self.log
+            && let Err(error) = log.add(&line)
+        {
+            self.log = None;
+            self.add(format!("cannot write down what this job says any more: {error}"));
+        }
+        if self.lines.len() == MOST_LINES {
+            self.lines.pop_front();
+            self.forgotten += 1;
+        }
+        self.lines.push_back(line);
+    }
+}
+
+impl fmt::Display for End {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            End::Done => write!(text, "done"),
+            End::Failed(reason) => write!(text, "failed: {reason}"),
+            End::Cancelled => write!(text, "cancelled"),
+            End::Interrupted => write!(text, "interrupted until the node starts again"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::log::tests::log_on_a_full_disk;
     use crate::round::tests::someone;
 
     /// Follows a job in the background, as a terminal does.
@@ -162,6 +197,19 @@ mod tests {
             assert_eq!(lines.recv().await.unwrap(), number.to_string());
         }
         assert_eq!(lines.recv().await, None);
+    }
+
+    #[test]
+    fn a_job_that_fills_the_disk_says_so_once_and_goes_on_without_a_log() {
+        let progress = Progress::default();
+        progress.write_down_in(log_on_a_full_disk());
+        for line in ["one", "two"] {
+            progress.tell(line.into());
+        }
+        progress.end(End::Done);
+        let lines = &progress.report().lines;
+        assert!(lines[0].contains("No space left on device"), "{lines:?}");
+        assert_eq!(lines.range(1..).collect::<Vec<_>>(), ["one", "two"]);
     }
 
     #[test]

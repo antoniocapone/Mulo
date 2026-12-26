@@ -68,7 +68,8 @@ number, which `mulo jobs` shows:
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
 from its last round. `mulo jobs` shows how they are going, and `mulo cancel`
-stops one.
+stops one. All that a job says stays in a file next to its results, such as
+`unet-train.log`.
 
 You do not have to stay and watch. You can even close the lid of a laptop: while
 it is plugged in, it [stays awake](docs/share.md#keep-the-computer-awake) until

@@ -17,6 +17,7 @@ use crate::job::Manifest;
 use crate::jobs;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
+use crate::log;
 use crate::metrics::{self, Table};
 use crate::net::{self, NodeId, fingerprint};
 use crate::new_job;
@@ -187,6 +188,9 @@ async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) ->
              stops it"
         ))
         .await?;
+    listener
+        .send(format!("what it says is also in {}", log::place(&job.results).display()))
+        .await?;
     let resume = format!("\"mulo resume {number}\" goes on from where it stopped");
     match job.progress.follow(listener).await {
         End::Done => Ok(()),
@@ -207,8 +211,11 @@ fn show_jobs(node: &Node) -> Vec<String> {
         let title = format!("{number:>3}  {name:<20} {}", job.describe());
         let chosen = (!job.only_on.is_empty())
             .then(|| below(format!("only on {}", node.names_of(&job.only_on).join(" and "))));
-        let results = job.results.exists().then(|| below(job.results.display().to_string()));
-        [Some(title), chosen, results].into_iter().flatten()
+        // A job that has left no results may still have said something.
+        let mut places = [job.results.clone(), log::place(&job.results)].into_iter();
+        let place = places.find(|place| place.exists());
+        let place = place.map(|place| below(place.display().to_string()));
+        [Some(title), chosen, place].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
     if jobs.iter().any(|job| job.has_ended() && !job.is_done()) {

@@ -124,6 +124,7 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     let shown = &page.status().await["jobs"][0];
     assert_eq!((&shown["state"], &shown["is_done"]), (&json!("done"), &json!(true)));
     assert_eq!(shown["manifest"], json!(manifest));
+    assert_eq!(shown["log"], json!(format!("{}.log", job.results.display())));
 }
 
 #[tokio::test]

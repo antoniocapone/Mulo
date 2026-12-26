@@ -10,6 +10,7 @@ mod credits;
 mod dividing;
 mod jobs;
 mod libraries;
+mod logs;
 mod measurements;
 mod names;
 mod network;

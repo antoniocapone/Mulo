@@ -63,6 +63,12 @@ writes pickle too, so save the weights of a network with
 hold an array of numbers or text, but no Python objects and no fields with
 names.
 
+**What a unit prints.** You see it at once, in the terminal and in the page. All
+that the job says also goes to `results/NAME.log`, next to the folder with the
+results, and each line there begins with the time. So the day after you can still
+read how a training has gone. If a unit prints faster than its lines can travel,
+some are lost.
+
 ## Its data
 
 Your node sends the inputs to every machine that works on the job. A machine

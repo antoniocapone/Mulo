@@ -13,6 +13,7 @@ use crate::job::Work;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
+use crate::log;
 use crate::machine::Device;
 use crate::merit;
 use crate::metrics;
@@ -157,6 +158,8 @@ pub struct JobStatus {
     pub last_line: Option<String>,
     /// The last things it said, if they were asked for.
     pub lines: Vec<String>,
+    /// Where all that it said is, unless there is no such file.
+    pub log: Option<PathBuf>,
     /// Whether its units have left numbers that say how good they are.
     pub has_metrics: bool,
     pub manifest: PathBuf,
@@ -350,6 +353,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         units: assignments(node, &units),
         last_line,
         lines,
+        log: Some(log::place(&job.results)).filter(|file| file.exists()),
         has_metrics: metrics::are_there(job),
         manifest: job.path.clone(),
         results: Some(job.results.clone()).filter(|folder| folder.exists()),

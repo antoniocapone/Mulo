@@ -287,6 +287,32 @@ and neither side writes anything in its ledger. The worker gets nothing more for
 a minute, because one that stops every unit would otherwise keep the job busy
 forever.
 
+## Staying awake
+
+A computer that falls asleep leaves its work halfway. While there is some, and
+the computer is plugged in, [awake.rs](../src/awake.rs) prevents it. It looks
+once a second at whether a job of our owner is under way, and whether the queue
+is serving others.
+
+Only the desktop and systemd can keep a computer awake, and each has a program
+to ask them. The node runs those that it needs:
+
+| What puts the computer to sleep | Who prevents it | For whose jobs |
+|---|---|---|
+| Nobody touches it | `gnome-session-inhibit` or `kde-inhibit`, whichever the desktop understands | Everybody's |
+| The same, on any other desktop | `systemd-inhibit`, which also keeps the screen on | Only our owner's |
+| The lid is closed | `systemd-inhibit` | Only our owner's |
+| Our owner chooses to suspend it | Nobody | |
+
+**Nothing stays behind.** Each of these programs lasts as long as a command that
+it runs. Ours reads from a pipe that only the node holds open. When the node
+closes it, or ends for whatever reason, the command ends too, and the computer
+may sleep again.
+
+**The screen locks all the same.** Desktops lock it just before the computer
+goes to sleep. If the lid is closed and the computer stays awake, `lock_screen`
+asks for it.
+
 ## The page
 
 `mulo open` shows the node in a browser. The page decides nothing by itself. It

@@ -114,6 +114,31 @@ You do not have to guess which ones: `mulo share` and the page show who would
 like to bring what. `--forbid` takes back what you have allowed, and
 `mulo share --help` lists all that you can choose.
 
+## Keep the computer awake
+
+A computer that is asleep does not work, and nobody can reach it. So as long as
+one of your jobs is under way, yours does not fall asleep, not even if you close
+the lid. It only locks the screen then. A minute after your last job has ended,
+it goes to sleep as usual.
+
+All this is only so while the computer is plugged in. And if you choose to
+suspend it, for example in a menu, it goes to sleep at once.
+
+The jobs of others can ask for less, because you come first. If you close the
+lid, the computer goes to sleep as always, and their work starts again
+elsewhere. If nobody touches it, it finishes that work first.
+
+Not all desktops are alike:
+
+- **KDE** looks after the lid by itself. If your jobs should go on, choose in its
+  settings that closing the lid only locks the screen.
+- **Any other but GNOME**, such as Hyprland, does not lock the screen by itself
+  during your jobs, just as during a film. And the jobs of others do not keep it
+  awake.
+
+If you lend a computer that you do not use, for example at night, tell its
+desktop never to put it to sleep. Asleep, nobody would find it.
+
 ## What you get back
 
 What you lend comes back. When several nodes want the same machine, it is shared

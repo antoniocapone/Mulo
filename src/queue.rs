@@ -240,6 +240,11 @@ impl Queue {
         self.changed.notify_waiters();
     }
 
+    /// Whether the machine runs on its battery now.
+    pub fn is_unplugged(&self) -> bool {
+        self.unplugged_at.lock().unwrap().is_some()
+    }
+
     /// Takes the machine back from the others, because the node is closing.
     pub fn close(&self) {
         self.change_settings(Settings { hours: Hours::Never, ..self.lent() });
@@ -281,6 +286,14 @@ impl Queue {
             })
         };
         of_others.filter_map(show).collect()
+    }
+
+    /// Whether a part of the machine is working for others, or about to: their
+    /// files may still be arriving.
+    pub fn is_used_by_others(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        let of_others = |claim: &Claim| claim.requester != self.us;
+        state.claims.iter().any(|claim| of_others(claim) && claim.usage.is_some())
     }
 
     fn settings(&self) -> MutexGuard<'_, Settings> {
@@ -498,6 +511,20 @@ mod tests {
         assert!(poll!(&mut third).is_pending());
         drop(first);
         assert!(poll!(&mut third).is_ready());
+    }
+
+    #[tokio::test]
+    async fn others_use_the_machine_only_while_it_is_their_turn() {
+        let queue = queue();
+        let ours = wait_for_turn(&queue, 0, 4).await.unwrap();
+        let mut theirs = Box::pin(wait_for_turn(&queue, 1, 4));
+        assert!(poll!(&mut theirs).is_pending());
+        assert!(!queue.is_used_by_others());
+        drop(ours);
+        let theirs = theirs.await.unwrap();
+        assert!(queue.is_used_by_others());
+        drop(theirs);
+        assert!(!queue.is_used_by_others());
     }
 
     #[tokio::test]

@@ -208,6 +208,11 @@ impl Jobs {
         self.list.lock().unwrap().clone()
     }
 
+    /// Whether some of them have not ended yet.
+    pub fn are_under_way(&self) -> bool {
+        self.list().iter().any(|job| !job.has_ended())
+    }
+
     pub fn find(&self, number: u32) -> Result<Arc<Job>> {
         let list = self.list();
         Ok(list[place_of(number, &list)?].clone())

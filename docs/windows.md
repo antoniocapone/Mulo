@@ -62,6 +62,9 @@ page](../README.md#install-it) in its window. Only three things are different:
   of Linux in its File Explorer, and "Open results" on the page takes you there.
 - **Notifications.** Windows does not show those of Linux. To know when a job
   ends, look at the page or at the terminal.
+- **Sleep.** Mulo cannot keep Windows awake. In its settings, choose that the
+  computer never goes to sleep while it is plugged in, and what closing the lid
+  does.
 - **Other people who use the computer.** Linux does not know who started a
   program of Windows, so it cannot turn away the browsers of the others. But
   without the key that `mulo open` gives to yours, the page tells them nothing

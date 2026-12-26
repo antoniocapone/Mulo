@@ -62,9 +62,11 @@ even because the power is cut, its jobs go on when it starts again: a training
 from its last round. `mulo jobs` shows how they are going, and `mulo cancel`
 stops one.
 
-You do not have to stay and watch. If a job takes more than ten seconds, a
-notification on your desktop says when it is done, or that it has failed. This
-needs the program `notify-send`, which most desktops already have.
+You do not have to stay and watch. You can even close the lid of a laptop: while
+it is plugged in, it [stays awake](docs/share.md#keep-the-computer-awake) until
+your jobs are done. If a job takes more than ten seconds, a notification on your
+desktop says when it is done, or that it has failed. This needs the program
+`notify-send`, which most desktops already have.
 
 A job that failed or was cancelled keeps what was ready. Once you have corrected
 what was wrong, `mulo resume` goes on from there. It can also make a training

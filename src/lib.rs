@@ -11,6 +11,7 @@ pub mod store;
 // Lending this machine.
 pub mod asking;
 pub mod availability;
+pub mod awake;
 pub mod backup;
 pub mod debts;
 pub mod machine;

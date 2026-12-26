@@ -329,3 +329,18 @@ update it, run `git pull` and then the same three commands.
 `scripts/package.sh` makes the file that you can give to others. But a program
 only runs well on a Linux that is not older than the one where it was built, so
 the file for everybody [is made by GitHub](.github/workflows/package.yml).
+
+## License
+
+Mulo is free software: you can use, study, change and share it under the
+[GNU General Public License](LICENSE), version 3 or any later one. Whoever gets
+it from you, changed or not, must be able to get its source code too, under the
+same license. Mulo comes without any warranty.
+
+Your scripts, your data and the networks that you train stay yours. The
+[examples](examples) are there to be copied, so they come
+[without conditions](examples/LICENSE). The one for YOLO uses a library with a
+[license of its own](examples/yolo/README.md#go-on-with-it).
+
+Copyright 2026 Antonio Capone. The source code is at
+<https://github.com/antoniocapone/Mulo>.

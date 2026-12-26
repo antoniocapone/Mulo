@@ -79,6 +79,7 @@ ultralytics. On a computer with that library, run this in `examples/yolo/code`:
 
     python -c "from state import load_yolo; load_yolo('../results/yolo-train/state/state.safetensors').save('../trained.pt')"
 
-If you build something with ultralytics, look at
-[its licence](https://www.ultralytics.com/license) first: it is AGPL-3.0, unless
+These scripts come [without conditions](../LICENSE), but the library does not. If
+you build something with ultralytics, look at
+[its license](https://www.ultralytics.com/license) first: it is AGPL-3.0, unless
 you pay for another one.

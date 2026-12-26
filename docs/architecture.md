@@ -430,8 +430,8 @@ GitHub runs all of them at every push, as
 
 Whoever only wants to use Mulo needs a single file, which
 [package.sh](../scripts/package.sh) makes. It holds the program, the guide, the
-examples, and the licenses of the libraries inside the program, which
-[licenses.py](../scripts/licenses.py) collects.
+examples, the [license](../LICENSE) of Mulo, and those of the libraries inside
+the program, which [licenses.py](../scripts/licenses.py) collects.
 
 To publish a version, write its number in `Cargo.toml` and run `cargo build`,
 which copies it to `Cargo.lock`. Commit both, and give the number to a tag too:

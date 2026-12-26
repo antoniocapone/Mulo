@@ -3,6 +3,7 @@ name = "mulo"
 version = "0.1.0"
 edition = "2024"
 description = "Share computing power for neural networks with the machines around you"
+license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1.0.105"

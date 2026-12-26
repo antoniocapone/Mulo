@@ -48,6 +48,8 @@ spreading work that is independent.
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 | Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |
 | Only a command of the owner builds the image, never a node by itself | It downloads much from the Internet, which should not happen without anyone knowing |
+| Mulo is under the GNU General Public License, version 3 or later, as eMule is under version 2 | Whoever lends a machine runs the work of others on it, so they must always be able to read the program that does it, even when someone else has changed it |
+| The examples have no conditions at all (MIT-0) | They are there to be copied into scripts of every kind, which stay of those who write them |
 | The program for everybody is built on Ubuntu 22.04 | It then needs no system newer than 2022. Built on a new one, it prints a warning on an old one every time |
 
 ## One building block: the work unit

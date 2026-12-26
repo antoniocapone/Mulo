@@ -32,7 +32,9 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       # What a unit is not allowed to do can only be tried in a real container,
-      # so this builds the image that jobs run in.
+      # so this builds the image that jobs run in. The Docker that is already here
+      # is too old.
+      - run: curl --fail --silent --show-error --location https://get.docker.com | sudo sh
       - run: cargo run --locked -- prepare
       - run: cargo test --locked --test local -- --ignored
       # Two nodes in networks of their own, which Ubuntu only lets us make after

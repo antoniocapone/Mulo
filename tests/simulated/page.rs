@@ -1,5 +1,6 @@
 //! What our owner can do from the page, and what others cannot.
 
+use mulo::commands::Request;
 use mulo::net::fingerprint;
 use mulo::progress::End;
 use serde_json::{Value, json};
@@ -15,6 +16,13 @@ const JOB: Job = Job {
     work: "kind = \"map\"\nunits = 4",
     limits: "cpus = 4",
     verify: "",
+};
+
+/// Its units say how good their results are.
+const TRAINING: Job = Job {
+    run: r#"["measure", "50"]"#,
+    work: "kind = \"rounds\"\nrounds = 2\nunits = 2\nstate = \"state.safetensors\"",
+    ..JOB
 };
 
 /// What a browser would do.
@@ -74,7 +82,7 @@ async fn the_page_works_only_for_whoever_has_the_key() {
     for key in ["", "0123", &"0".repeat(64)] {
         let stranger = Browser { node: &laptop, key: key.into() };
         assert!(stranger.send("GET", "/", "").await.is_ok());
-        for path in ["/status", "/folder", "/manifest?path=/etc/passwd"] {
+        for path in ["/status", "/metrics?job=1", "/folder", "/manifest?path=/etc/passwd"] {
             assert!(stranger.send("GET", path, "").await.unwrap_err().contains("mulo open"));
         }
         assert!(stranger.command(json!("ShowPeers")).await.is_err());
@@ -116,6 +124,32 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     let shown = &page.status().await["jobs"][0];
     assert_eq!((&shown["state"], &shown["is_done"]), (&json!("done"), &json!(true)));
     assert_eq!(shown["manifest"], json!(manifest));
+}
+
+#[tokio::test]
+async fn our_owner_sees_how_well_a_training_is_going() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    laptop.submit(Job { run: r#"["infer", "10"]"#, ..JOB }).await.unwrap();
+    laptop.submit(TRAINING).await.unwrap();
+    let jobs = &page.status().await["jobs"];
+    assert_eq!((&jobs[0]["number"], &jobs[0]["has_metrics"]), (&json!(2), &json!(true)));
+    assert_eq!((&jobs[1]["number"], &jobs[1]["has_metrics"]), (&json!(1), &json!(false)));
+
+    let metrics = page.ask("/metrics?job=2").await;
+    assert_eq!(metrics["names"], json!(["loss"]));
+    let rows = metrics["rows"].as_array().unwrap();
+    let losses: Vec<f64> = rows.iter().map(|row| row["values"][0].as_f64().unwrap()).collect();
+    let places: Vec<_> = rows.iter().map(|row| (&row["round"], &row["unit"])).collect();
+    let (zero, one) = (&json!(0), &json!(1));
+    assert_eq!(places, [(zero, zero), (zero, one), (one, zero), (one, one)]);
+    assert!(losses[0].max(losses[1]) > losses[2].max(losses[3]), "{losses:?}");
+
+    let shown = laptop.command(Request::ShowMetrics { job: 2 }).await.unwrap();
+    assert_eq!(shown.lines().count(), 5);
+    assert!(shown.starts_with("round  unit "), "{shown}");
+    let advice = laptop.command(Request::ShowMetrics { job: 1 }).await.unwrap_err();
+    assert!(advice.contains("/out/metrics.json"), "{advice}");
 }
 
 #[tokio::test]

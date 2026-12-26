@@ -119,7 +119,7 @@ impl ResultsFolder {
     /// Deletes what an interrupted round may have left. When it starts again, it
     /// may have fewer units than before.
     pub fn discard_round(&self, round: u32) -> Result<()> {
-        delete_folder(&self.folder_of_round(round))
+        delete_folder(&folder_of_round(&self.path, round))
     }
 
     /// Saves the state at the end of a round, in place of the previous one. The
@@ -149,20 +149,23 @@ impl ResultsFolder {
     }
 
     fn folder_of(&self, round: u32, unit: u32) -> PathBuf {
-        let name = format!("unit-{unit}");
-        match self.state {
-            None => self.path.join(name),
-            Some(_) => self.folder_of_round(round).join(name),
-        }
-    }
-
-    fn folder_of_round(&self, round: u32) -> PathBuf {
-        self.path.join(format!("round-{round}"))
+        folder_of(&self.path, self.state.is_some().then_some(round), unit)
     }
 
     fn place_of_state(&self, state: &UnitFile) -> Result<PathBuf> {
         Ok(self.path.join("state").join(state.safe_path()?))
     }
+}
+
+/// Where the results of a unit are, inside the folder of its job. Independent
+/// units have no round.
+pub fn folder_of(results: &Path, round: Option<u32>, unit: u32) -> PathBuf {
+    let folder = round.map_or_else(|| results.to_owned(), |round| folder_of_round(results, round));
+    folder.join(format!("unit-{unit}"))
+}
+
+fn folder_of_round(results: &Path, round: u32) -> PathBuf {
+    results.join(format!("round-{round}"))
 }
 
 /// Deletes a folder and all that is inside, if it exists.

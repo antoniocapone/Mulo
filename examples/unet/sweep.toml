@@ -1,5 +1,6 @@
 # Trains the U-Net with four learning rates, to see which works best. Each
-# unit tries one, and writes how it went to metrics.json.
+# unit tries one, and writes how it went to metrics.json. To compare them, run
+# "mulo metrics" with the number of this job.
 
 [job]
 name = "unet-sweep"

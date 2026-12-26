@@ -16,6 +16,7 @@ use crate::desktop;
 use crate::jobs;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
+use crate::metrics::{self, Table};
 use crate::net::{self, NodeId, fingerprint};
 use crate::node::Node;
 use crate::progress::End;
@@ -52,6 +53,10 @@ pub enum Request {
     },
     /// Show the folder with the results of a job on the screen.
     OpenResults {
+        job: u32,
+    },
+    /// Show how good its results are, as its script says.
+    ShowMetrics {
         job: u32,
     },
     ShowPeers,
@@ -99,6 +104,7 @@ pub async fn carry_out(
             vec![format!("job {} goes on", job.number)]
         }
         Request::OpenResults { job } => open_results(node, job).await?,
+        Request::ShowMetrics { job } => metrics::describe(&metrics_of(node, job).await?)?,
         Request::ShowPeers => show_peers(node)?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
@@ -222,6 +228,13 @@ async fn open_results(node: &Node, job: u32) -> Result<Vec<String>> {
     let answer = format!("the results are in {folder}");
     desktop::open(&folder).await.context(answer.clone())?;
     Ok(vec![answer])
+}
+
+/// The metrics that the units of a job have left so far.
+pub async fn metrics_of(node: &Node, job: u32) -> Result<Table> {
+    let job = node.jobs.find(job)?;
+    // There may be thousands of files to read.
+    Ok(tokio::task::spawn_blocking(move || metrics::read(&job)).await?)
 }
 
 fn show_peers(node: &Node) -> Result<Vec<String>> {

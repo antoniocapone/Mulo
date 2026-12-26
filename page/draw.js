@@ -19,10 +19,17 @@ export function find(id) {
  * are left out.
  */
 export function make(tag, attributes, ...children) {
-  const { onclick = null, ...others } = attributes;
-  const element = document.createElement(tag);
+  return complete(document.createElement(tag), attributes, children);
+}
+
+/** The same, for the parts of a drawing. */
+export function draw(tag, attributes, ...children) {
+  return complete(document.createElementNS(SVG, tag), attributes, children);
+}
+
+function complete(element, { onclick = null, ...attributes }, children) {
   element.onclick = onclick;
-  for (const [name, value] of Object.entries(others)) element.setAttribute(name, value);
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
   element.append(...children.filter((child) => child));
   return element;
 }
@@ -34,16 +41,21 @@ export function button(text, onclick, look = "") {
 
 /** One of the pictures in index.html. */
 export function picture(name) {
-  const [svg, use] = ["svg", "use"].map((tag) => document.createElementNS(SVG, tag));
-  use.setAttribute("href", `#picture-${name}`);
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(use);
-  return svg;
+  return draw("svg", { "aria-hidden": "true" }, draw("use", { href: `#picture-${name}` }));
 }
 
 /** Writes "1 unit", but "3 units". */
 export function count(number, thing) {
   return `${number} ${thing}${number === 1 ? "" : "s"}`;
+}
+
+/** Four digits are enough to compare. src/metrics.rs writes them in the same way. */
+export function writeNumber(number) {
+  const short = Number(number.toPrecision(4));
+  const size = Math.abs(short);
+  if (size !== 0 && (size < 0.0001 || size >= 1e9)) return short.toExponential().replace("+", "");
+  // A large one may count something, so all of it matters.
+  return size >= 1000 ? number.toFixed() : String(short);
 }
 
 /** Shows these children, and nothing else, inside an element of the page. */

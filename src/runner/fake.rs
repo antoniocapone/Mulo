@@ -4,11 +4,17 @@
 //! real one where it matters: a round continues from the previous one, more
 //! steps give a better result, and different kinds of machine disagree.
 //!
-//! The programs are `train STEPS`, `infer STEPS`, `guess STEPS`, which never
-//! gives the same result twice, `stumble UNIT`, which fails at that unit, `list
-//! STEPS`, which tells what it finds in `/in`, and `check 0`, for the results of
-//! `train`. A library may follow, as in `train 9 timm`: without it the program
-//! fails, like a script that cannot import it.
+//! These are the programs:
+//! - `train STEPS`
+//! - `measure STEPS`, which does the same, and says how good the result is
+//! - `infer STEPS`
+//! - `guess STEPS`, which never gives the same result twice
+//! - `stumble UNIT`, which fails at that unit
+//! - `list STEPS`, which tells what it finds in `/in`
+//! - `check 0`, for the results of `train`
+//!
+//! A library may follow, as in `train 9 timm`: without it the program fails,
+//! like a script that cannot import it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,7 +91,7 @@ impl Runner for FakeRunner {
         tokio::time::sleep(time_needed).await;
 
         let result = match program.as_str() {
-            "train" => Ok((STATE, self.train(unit, steps)?)),
+            "train" | "measure" => Ok((STATE, self.train(unit, steps)?)),
             "stumble" if unit.unit == steps => Err("it has stumbled".into()),
             "infer" | "stumble" => Ok(("answers.json", self.infer(unit)?)),
             "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
@@ -97,8 +103,10 @@ impl Runner for FakeRunner {
             Ok(result) => result,
             Err(reason) => return Ok(Outcome::Failed { reason }),
         };
-        let (hash, size) = self.store.add(content.as_slice())?;
-        let results = vec![UnitFile { path: name.into(), hash, size }];
+        let mut results = vec![self.keep(name, &content)?];
+        if program == "measure" {
+            results.push(self.keep("metrics.json", &measure(&content)?)?);
+        }
         Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64() })
     }
 
@@ -136,6 +144,11 @@ impl Runner for FakeRunner {
 }
 
 impl FakeRunner {
+    fn keep(&self, name: &str, content: &[u8]) -> Result<UnitFile> {
+        let (hash, size) = self.store.add(content)?;
+        Ok(UnitFile { path: name.into(), hash, size })
+    }
+
     /// Looks for a library where Python would.
     fn has_library(&self, unit: &WorkUnit, name: &str) -> bool {
         let place = format!("{FOLDER}{}/{name}-", self.python);
@@ -198,6 +211,12 @@ impl FakeRunner {
         let has_helped = distance_from_target(&after) < distance_from_target(&before);
         Ok(has_helped.then_some(()).ok_or("training did not help".into()))
     }
+}
+
+/// Says how good a trained state is, as a real script may do.
+fn measure(state: &[u8]) -> Result<Vec<u8>> {
+    let loss = distance_from_target(&read_weights(state)?);
+    Ok(serde_json::to_vec(&HashMap::from([("loss", loss)]))?)
 }
 
 /// Where the unit finds its inputs.

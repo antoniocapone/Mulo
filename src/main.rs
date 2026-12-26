@@ -58,6 +58,12 @@ enum Command {
     },
     /// Show the jobs that were sent, and how they are going
     Jobs,
+    /// Compare the results of a job by the numbers that its script gives, such as
+    /// a loss
+    Metrics {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
+    },
     /// Stop a job. The results that are ready stay
     Cancel {
         /// Its number, as shown by "mulo jobs"
@@ -150,6 +156,7 @@ async fn main() -> Result<()> {
             follow: true,
         },
         Command::Jobs => Request::ShowJobs,
+        Command::Metrics { job } => Request::ShowMetrics { job },
         Command::Cancel { job } => Request::Cancel { job },
         Command::Resume { job, on, anywhere } => {
             let on = (anywhere || !on.is_empty()).then_some(on);

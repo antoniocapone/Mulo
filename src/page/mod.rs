@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::commands;
+use crate::metrics::Table;
 use crate::node::Node;
 use crate::status::{self, Status};
 use access::OwnerOnly;
@@ -27,7 +28,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 17] = [
+const FILES: [(&str, &str, &str); 19] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -44,6 +45,8 @@ const FILES: [(&str, &str, &str); 17] = [
     ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
     ("/where.js", "text/javascript", include_str!("../../page/where.js")),
     ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),
+    ("/metrics.js", "text/javascript", include_str!("../../page/metrics.js")),
+    ("/chart.js", "text/javascript", include_str!("../../page/chart.js")),
     ("/credits.js", "text/javascript", include_str!("../../page/credits.js")),
 ];
 
@@ -62,6 +65,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
     let only_with_the_key = middleware::from_fn_with_state(node.clone(), ask_for_the_key);
     let app = Router::new()
         .route("/status", get(show_status))
+        .route("/metrics", get(show_metrics))
         .route("/folder", get(chooser::show_folder))
         .route("/manifest", get(chooser::show_manifest))
         .route("/command", post(carry_out))
@@ -115,6 +119,18 @@ async fn show_status(
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Status>, Refusal> {
     status::status(&node, wanted.lines_of).map(Json).map_err(refuse)
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    job: u32,
+}
+
+async fn show_metrics(
+    State(node): State<Arc<Node>>,
+    Query(chosen): Query<Chosen>,
+) -> Result<Json<Table>, Refusal> {
+    commands::metrics_of(&node, chosen.job).await.map(Json).map_err(refuse)
 }
 
 /// Does the same as a command given from the terminal, and returns the same

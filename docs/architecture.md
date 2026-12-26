@@ -88,7 +88,9 @@ are right, and what the worker gets for them.
 **8. The results are saved.** As soon as nobody is going to question a result
 any more, `settle` in `scheduler.rs` saves it in the job's folder, with the help
 of [saving.rs](../src/saving.rs). So a job that is cancelled, or that fails,
-keeps what was ready.
+keeps what was ready. If the units say how good their results are,
+[metrics.rs](../src/metrics.rs) puts it all in one table for our owner. Nothing
+else depends on it.
 
 **9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
@@ -329,7 +331,9 @@ and with nothing to build. [app.js](../page/app.js) asks for the status once a
 second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
 `send.js`, `jobs.js` and `credits.js`. Each of them builds its part of the page
 from the status, as if it were the first time. [draw.js](../page/draw.js) then
-changes only what differs from what is on the screen.
+changes only what differs from what is on the screen. If our owner wants to see
+the metrics of a job, [metrics.js](../page/metrics.js) asks for them too, and
+[chart.js](../page/chart.js) draws those that change.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)

@@ -1,6 +1,7 @@
 // The section with the jobs that our owner has sent.
 
 import { button, find, make, show } from "./draw.js";
+import { metricsOf, showMetrics } from "./metrics.js";
 import { command } from "./node.js";
 import { askForMachines, askOwner } from "./question.js";
 
@@ -38,6 +39,7 @@ function card(job, status) {
     opened === job.number
       ? make("pre", {}, job.lines.join("\n"))
       : make("p", {}, job.last_line),
+    metricsOf(job),
     make("div", { class: "others" }, ...otherButtons));
 }
 
@@ -45,11 +47,12 @@ function card(job, status) {
 function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
-  if (job.is_running) return [button("Cancel", () => cancel(job), "text bad"), showLines(job)];
-  if (job.is_done) return [openResults(), showLines(job), job.rounds && addRounds(job, status)];
+  const details = [showLines(job), showMetrics(job)];
+  if (job.is_running) return [button("Cancel", () => cancel(job), "text bad"), ...details];
+  if (job.is_done) return [openResults(), ...details, job.rounds && addRounds(job, status)];
   return [
     button("Resume", () => resume(job)),
-    showLines(job),
+    ...details,
     openResults("text"),
     button("Resume elsewhere", () => resumeElsewhere(job, status), "text"),
   ];

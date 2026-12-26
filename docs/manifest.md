@@ -133,6 +133,26 @@ What to do in some cases:
   the only way for those that have code of their own for the GPU, such as
   `torch`, and for those that PyPI does not offer ready to use.
 
+## Its metrics
+
+A script can say how good its result is, in a file called `metrics.json`:
+
+    metrics = {"learning_rate": 0.01, "loss": 0.0595, "overlap": 0.913}
+    Path("/out/metrics.json").write_text(json.dumps(metrics))
+
+`mulo metrics`, followed by the number of the job, puts what all units say in
+one table. In the page, the button Metrics shows the same table, which you can
+sort. If the job has rounds, there is also a chart for each number that changes.
+
+- **The names are yours.** A value can be a number or a short text. Lists are
+  left out.
+- **If each unit tries other settings**, write them there too, as
+  [train.py](../examples/unet/code/train.py) does with the learning rate.
+- **Do not write how long it took**, because the same unit must always [give the
+  same result](#how-to-know-that-results-are-right).
+
+Mulo decides nothing from these numbers, and a job can do without them.
+
 ## How to split it
 
 Starting a container takes a second or two, so a unit should last at least half

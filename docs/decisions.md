@@ -26,6 +26,8 @@ these choices.
 | The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
+| A script writes how good its result is in a file, `metrics.json` | Every script prints in its own way, so a node would have to guess what the numbers mean |
+| Nothing but the page and `mulo metrics` depends on these numbers | They may come from the machine of someone else, and a node does not know what a job computes |
 | A notification says that a job has failed, but not why | The reason may contain words of another machine, and some desktops read notifications as HTML |
 | On Windows, Mulo runs in the Linux that Windows can have inside, WSL2 | Containers need a Linux in any case. One program for all is easier to understand than two |
 | Every machine builds the image itself, from a recipe inside the program | A finished image is 1.6 GB, or much more for a GPU. Its parts come from those who make them, so nobody has to pass it on |

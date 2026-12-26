@@ -55,7 +55,15 @@ The results are in `examples/unet/results/`. Look at
 and the network's answer.
 
 `mulo submit examples/unet/sweep.toml` trains with four learning rates. To see
-which works best, compare the `metrics.json` that each of them leaves.
+which works best, ask for its [metrics](docs/manifest.md#its-metrics) with its
+number, which `mulo jobs` shows:
+
+    $ mulo metrics 4
+    unit  learning_rate     loss  overlap
+       0          0.001   0.1809        0
+       1          0.003   0.1209   0.8788
+       2           0.01  0.07595   0.8862
+       3           0.03  0.07143   0.8513
 
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
@@ -81,7 +89,8 @@ programs, or run:
 
 The node opens a page in your browser. There you choose how much to lend, send
 jobs and follow them, and answer the machines that would like to share with
-yours. It only works on this computer, and only for you.
+yours. While a network trains, it draws how its metrics change from round to
+round. It only works on this computer, and only for you.
 
 ![Choosing how much of the laptop to lend](docs/page-lend.png)
 

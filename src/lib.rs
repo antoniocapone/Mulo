@@ -25,6 +25,7 @@ pub mod worker;
 // Using other machines.
 pub mod diary;
 pub mod jobs;
+pub mod metrics;
 pub mod price;
 pub mod progress;
 pub mod receipt;

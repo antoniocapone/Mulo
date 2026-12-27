@@ -5,6 +5,7 @@
 //! takes only packages that are ready to use: to prepare the others, it would
 //! run code that comes with them.
 
+use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -14,13 +15,13 @@ use tokio::sync::mpsc;
 use super::Outcome;
 use super::docker::{DockerRunner, locked_down};
 use super::image::Image;
-use crate::job::{Limits, UnitFile};
+use crate::job::{Limits, Program, UnitFile};
 use crate::libraries::FOLDER;
 use crate::machine::Device;
 
 /// Whatever comes after this is a library, and not an option.
 const PIP: &str = "python -m pip install --user --only-binary :all: --progress-bar off \
-                   --no-warn-script-location --";
+                   --no-warn-script-location --constraint /job/versions.txt --";
 const ENVIRONMENT: [&str; 6] = [
     // This is where "--user" puts the libraries.
     "PYTHONUSERBASE=/out",
@@ -39,21 +40,21 @@ const ENVIRONMENT: [&str; 6] = [
 const MOST_FILES: usize = 50_000;
 
 impl DockerRunner {
-    /// Returns the files of these libraries, and of those that they need, with
-    /// the paths where units look for them.
+    /// Returns the files of the libraries of a job, and of those that they need,
+    /// with the paths where units look for them.
     pub(super) async fn files_of(
         &self,
-        libraries: &[String],
+        job: &Program,
         image: &Image,
         output: mpsc::Sender<String>,
     ) -> Result<Vec<UnitFile>> {
         let python = image.python.as_ref().context("there is no Python in its image")?;
         // If another job is getting some libraries, they may be the same.
         let mut shelf = self.shelf.lock().await;
-        if let Some(files) = shelf.find(&image.id, libraries, &self.store) {
+        if let Some(files) = shelf.find(&image.id, job, &self.store) {
             return Ok(files);
         }
-        let files = match self.run_pip(libraries, image, output).await? {
+        let files = match self.run_pip(job, image, output).await? {
             Outcome::Finished { results, .. } => results,
             Outcome::Failed { reason } => bail!(reason),
         };
@@ -62,19 +63,21 @@ impl DockerRunner {
             UnitFile { path, ..file }
         };
         let files: Vec<UnitFile> = files.into_iter().map(place).collect();
-        shelf.put(&image.id, libraries, files.clone())?;
+        shelf.put(&image.id, job, files.clone())?;
         Ok(files)
     }
 
     async fn run_pip(
         &self,
-        libraries: &[String],
+        job: &Program,
         image: &Image,
         output: mpsc::Sender<String>,
     ) -> Result<Outcome> {
         let limits = Limits { cpus: 1, ..Default::default() };
-        let nothing = self.empty_inputs()?;
-        let body = container_for_pip(libraries, image, &limits, nothing.path());
+        let inputs = self.empty_inputs()?;
+        // The image has such a list too, and pip respects both.
+        fs::write(inputs.path().join("job/versions.txt"), job.versions.join("\n"))?;
+        let body = container_for_pip(&job.libraries, image, &limits, inputs.path());
         let (all_lines, mut lines) = mpsc::channel::<String>(100);
         // The other lines are about how pip chooses the versions.
         let show_downloads = async {

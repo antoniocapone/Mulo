@@ -32,6 +32,7 @@ pub mod metrics;
 pub mod price;
 pub mod progress;
 pub mod receipt;
+pub mod recipe;
 pub mod reduce;
 pub mod requester;
 pub mod round;

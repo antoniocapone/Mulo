@@ -15,7 +15,6 @@ use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::Value as Json;
 
-use crate::job::Work;
 use crate::jobs::Job;
 use crate::progress::{Report, UnitState};
 use crate::saving;
@@ -139,7 +138,7 @@ pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
 /// The round and the number of each of these units. The round is missing if the
 /// units are independent.
 fn units_done(job: &Job, report: &Report) -> impl Iterator<Item = (Option<u32>, u32)> {
-    let has_rounds = matches!(job.manifest.work, Work::Rounds { .. });
+    let has_rounds = job.manifest.has_rounds();
     (0..).zip(&report.rounds).flat_map(move |(round, units)| {
         let done = (0..).zip(units).filter(|(_, state)| matches!(state, UnitState::DoneBy(_)));
         done.map(move |(unit, _)| (has_rounds.then_some(round), unit))

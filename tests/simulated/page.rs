@@ -83,7 +83,13 @@ async fn the_page_works_only_for_whoever_has_the_key() {
     for key in ["", "0123", &"0".repeat(64)] {
         let stranger = Browser { node: &laptop, key: key.into() };
         assert!(stranger.send("GET", "/", "").await.is_ok());
-        for path in ["/status", "/metrics?job=1", "/folder", "/manifest?path=/etc/passwd"] {
+        for path in [
+            "/status",
+            "/metrics?job=1",
+            "/comparison?job=1",
+            "/folder",
+            "/manifest?path=/etc/passwd",
+        ] {
             assert!(stranger.send("GET", path, "").await.unwrap_err().contains("mulo open"));
         }
         assert!(stranger.command(json!("ShowPeers")).await.is_err());
@@ -189,6 +195,21 @@ async fn our_owner_sees_every_round_of_two_jobs_next_to_each_other() {
 
     let error = page.send("GET", "/metrics?job=2&other=9", "").await.unwrap_err();
     assert!(error.contains("there is no job 9"), "{error}");
+}
+
+#[tokio::test]
+async fn the_page_says_what_the_later_of_two_jobs_does_otherwise() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    for work in [TRAINING.work.to_owned(), TRAINING.work.replace("rounds = 2", "rounds = 1")] {
+        laptop.submit(Job { work: &work, ..TRAINING }).await.unwrap();
+    }
+    let title = "What changes from job 1 to job 2:";
+    let expected = json!([{"title": title, "changes": ["rounds: 1 instead of 2"]}]);
+    for address in ["/comparison?job=2&other=1", "/comparison?job=1&other=2"] {
+        assert_eq!(page.ask(address).await, expected);
+    }
+    assert_eq!(page.ask("/comparison?job=2").await, json!([]));
 }
 
 #[tokio::test]

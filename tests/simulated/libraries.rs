@@ -31,7 +31,7 @@ async fn a_library_goes_only_where_the_owner_has_allowed_it() {
 
     let job = laptop.submit(WITH_TIMM).await.unwrap();
     assert!(job.has_shown("Downloading timm"), "{:?}", job.lines);
-    assert!(job.has_shown("this job brings timm 1.0"), "{:?}", job.lines);
+    assert!(job.has_shown("this job brings timm==1.0"), "{:?}", job.lines);
     let advice = "its owner has not allowed timm yet: run \"mulo share --allow timm\" there";
     assert!(job.has_shown(&format!("not using pc: {advice}")), "{:?}", job.lines);
     assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (6, 0));
@@ -42,6 +42,25 @@ async fn a_library_goes_only_where_the_owner_has_allowed_it() {
     assert!(!shown.contains("would like") && shown.contains("timm, if a job"), "{shown}");
     let job = laptop.submit(WITH_TIMM).await.unwrap();
     assert!(job.units_started_on("pc") > 0, "{:?}", job.lines);
+}
+
+/// Whoever has allowed timm does not have to know all that it needs.
+#[tokio::test]
+async fn the_recipe_of_a_job_brings_the_same_versions_wherever_the_job_could_go() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    share(&pc, allow("timm")).await;
+    let run = "[\"train\", \"200\", \"timm\"]\nlibraries = [\"timm\"]\nversions = [\"timm==1.0.31\", \
+               \"needed-by-timm==2.0\"]";
+    let first = laptop.start_job(Job { run, ..WITH_TIMM });
+    let brought = "this job brings timm==1.0.31";
+    assert!(laptop.wait_for(first.number).await.unwrap().has_shown(brought));
+
+    let recipe = first.results.with_file_name("job.recipe").join("job.toml");
+    let again = laptop.start_from(&recipe).unwrap();
+    let again = laptop.wait_for(again.number).await.unwrap();
+    assert!(again.has_shown(brought) && again.units_started_on("pc") > 0, "{:?}", again.lines);
 }
 
 #[tokio::test]

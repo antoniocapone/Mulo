@@ -356,10 +356,17 @@ impl fmt::Display for OverTheLimit {
 impl Error for OverTheLimit {}
 
 /// Reads all of a file. Returns the hash of its content, and its size.
-fn hash_of(path: &Path) -> Result<(FileHash, u64)> {
+pub fn hash_of(path: &Path) -> Result<(FileHash, u64)> {
     let mut hasher = blake3::Hasher::new();
     let size = io::copy(&mut File::open(path)?, &mut hasher)?;
     Ok((FileHash(hasher.finalize()), size))
+}
+
+impl FileHash {
+    /// The name of a file with this content.
+    pub fn of(content: &[u8]) -> FileHash {
+        FileHash(blake3::hash(content))
+    }
 }
 
 impl FromStr for FileHash {
@@ -412,7 +419,7 @@ mod tests {
 
     /// A file with this content, which no store has yet.
     fn file(content: &str) -> UnitFile {
-        let hash = FileHash(blake3::hash(content.as_bytes()));
+        let hash = FileHash::of(content.as_bytes());
         UnitFile { path: format!("in/{content}"), hash, size: content.len() as u64 }
     }
 

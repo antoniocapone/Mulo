@@ -90,7 +90,7 @@ async fn attempts_are_compared_by_what_they_have_arrived_at() {
     assert_eq!(table[0], ["job", "round", "unit", "loss"]);
     let places = table[1..6].iter().map(|line| line[..line.len() - 1].join(" "));
     assert_eq!(places.collect::<Vec<_>>(), ["2 0", "2 1", "2 2", "3 1 0", "3 1 1"]);
-    assert_eq!(table.len(), 8, "it also says which round this is: {table:?}");
+    assert!(table[7].join(" ").starts_with("Of a training, this is the best round"), "{table:?}");
     // Nobody has to explain rounds to those who have none.
     assert_eq!(compare(&[2, 2]).await.unwrap().len(), 7);
 

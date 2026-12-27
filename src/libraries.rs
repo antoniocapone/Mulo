@@ -73,17 +73,30 @@ pub fn name_in(library: &str) -> Result<LibraryName> {
     name.parse()
 }
 
+/// Fails if this does not name a library and one version of it, such as
+/// `timm==1.0.32`.
+pub fn check_version(library: &str) -> Result<()> {
+    let is_in_version = |letter| is_in_names(letter) || "+!".contains(letter);
+    let is_exact = library.split_once("==").is_some_and(|(name, version)| {
+        is_name(name) && !version.is_empty() && version.chars().all(is_in_version)
+    });
+    ensure!(is_exact, "\"{library}\" is not an exact version: write it like \"timm==1.0.32\"");
+    Ok(())
+}
+
 /// Whether there is any library among the files of a unit.
 pub fn are_among(files: &[UnitFile]) -> bool {
     files.iter().any(|file| file.path.starts_with(FOLDER))
 }
 
-/// The libraries among the files of a job, each with its exact version. All of
-/// them have a folder such as `timm-1.0.32.dist-info`.
-pub fn versions(files: &[UnitFile]) -> BTreeSet<String> {
-    let folders = files.iter().filter_map(|file| file.path.split_once(".dist-info/"));
+/// The libraries among the files of a job, each with its exact version, such as
+/// `timm==1.0.32`. All of them have a folder like `timm-1.0.32.dist-info`.
+pub fn versions(files: &[UnitFile]) -> Vec<String> {
+    let paths = files.iter().filter_map(|file| file.path.strip_prefix(FOLDER));
+    let folders = paths.filter_map(|path| path.split_once(".dist-info/"));
     let names = folders.filter_map(|(folder, _)| folder.rsplit('/').next());
-    names.map(|name| name.replacen('-', " ", 1)).collect()
+    let versions: BTreeSet<String> = names.map(|name| name.replacen('-', "==", 1)).collect();
+    versions.into_iter().collect()
 }
 
 fn is_in_names(letter: char) -> bool {
@@ -170,6 +183,26 @@ mod tests {
     }
 
     #[test]
+    fn a_version_is_exact_or_it_is_refused() {
+        for right in ["timm==1.0.32", "huggingface_hub==2.8.0rc1", "torch==2.16.0+cpu"] {
+            assert!(check_version(right).is_ok(), "{right}");
+        }
+        for wrong in [
+            "",
+            "timm",
+            "timm>=1",
+            "timm==",
+            "timm==1.*",
+            "timm==1 --pre",
+            "timm==1\n--index-url=evil",
+            "--pre==1",
+            "timm==http://evil",
+        ] {
+            assert!(check_version(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn an_owner_allows_a_library_whatever_its_version() {
         assert!("timm".parse::<LibraryName>().is_ok());
         let error = "timm==1.0.32".parse::<LibraryName>().unwrap_err().to_string();
@@ -180,9 +213,11 @@ mod tests {
     fn the_files_of_a_job_say_what_it_brings() {
         let timm = format!("{PYTHON}/lib/python3.13/site-packages/timm-1.0.32.dist-info/METADATA");
         let hub = timm.replace("timm-1.0.32", "huggingface_hub-2.8.0");
-        let files = files(&["job/train.py", &timm, &hub, "in/data/a.dist-info.npy"]);
-        let brought = versions(&files).into_iter().collect::<Vec<_>>();
-        assert_eq!(brought, ["huggingface_hub 2.8.0", "timm 1.0.32"]);
+        let data = "in/data/a-1.dist-info/a.npy";
+        let files = files(&["job/train.py", &timm, &hub, data]);
+        let brought = versions(&files);
+        assert_eq!(brought, ["huggingface_hub==2.8.0", "timm==1.0.32"]);
+        brought.iter().for_each(|library| check_version(library).unwrap());
 
         let libraries = Libraries::among(&files, &["Timm>=1".into()]).unwrap().unwrap();
         assert_eq!(libraries.names, ["timm".parse().unwrap()].into());

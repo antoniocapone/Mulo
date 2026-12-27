@@ -188,7 +188,7 @@ fn folder_of_round(results: &Path, round: u32) -> PathBuf {
 }
 
 /// Deletes a folder and all that is inside, if it exists.
-fn delete_folder(folder: &Path) -> Result<()> {
+pub fn delete_folder(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         result => result.with_context(|| format!("cannot delete {}", folder.display())),

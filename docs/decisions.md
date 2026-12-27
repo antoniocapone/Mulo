@@ -21,6 +21,9 @@ these choices.
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | All that a job says goes to a file next to its results, not among them | A folder of results can be what another job works on, and that job would take the file for data |
 | Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
+| Every job leaves a recipe next to its results: the scripts that it has used, and a manifest that sends them again | Scripts change all the time, and soon nobody would know any more how a network was made |
+| A recipe has a checksum of the data, and not the data | They may fill the disk, and they seldom change. But if they do, whoever does the same again should know |
+| A recipe names the exact libraries in `versions`, and not in `libraries` | Owners allow libraries by name. Whoever has allowed timm would have to allow all that it needs as well |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
 | A node whose key or ledger is damaged does not start, and says what to do | It could make a new key and go on, but as a stranger to its friends, and nobody would know why its credit is gone |
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |

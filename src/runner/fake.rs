@@ -27,7 +27,7 @@ use rand::{RngExt, SeedableRng};
 use safetensors::{Dtype, SafeTensors, tensor::TensorView};
 use tokio::sync::mpsc;
 
-use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
 use crate::runner::{MachineInfo, Outcome, Runner};
@@ -119,20 +119,23 @@ impl Runner for FakeRunner {
         Ok(MachineInfo { device, kind: self.kind.clone(), speed })
     }
 
-    /// Makes up a file for each library.
+    /// Makes up a file for each library. Unless the job says otherwise, the
+    /// version of all of them is 1.0.
     async fn get_libraries(
         &self,
-        libraries: &[String],
-        _image: &str,
+        job: &Program,
         output: mpsc::Sender<String>,
     ) -> Result<Vec<UnitFile>> {
         let mut files = Vec::new();
-        for library in libraries {
+        for library in &job.libraries {
             let name = name_in(library)?.to_string();
             ensure!(name != UNKNOWN_LIBRARY, "nobody knows {name}");
             output.send(format!("Downloading {name}")).await?;
-            let path = format!("{FOLDER}{}/{name}-1.0.dist-info/METADATA", self.python);
-            let (hash, size) = self.store.add(name.as_bytes())?;
+            let start = format!("{name}==");
+            let version = job.versions.iter().find_map(|wanted| wanted.strip_prefix(&start));
+            let folder = format!("{name}-{}.dist-info", version.unwrap_or("1.0"));
+            let path = format!("{FOLDER}{}/{folder}/METADATA", self.python);
+            let (hash, size) = self.store.add(folder.as_bytes())?;
             files.push(UnitFile { path, hash, size });
         }
         Ok(files)

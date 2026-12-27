@@ -452,11 +452,12 @@ async fn a_job_brings_a_library_that_its_image_does_not_have() {
     let without = test.run(&path).await.unwrap_err();
     assert!(without.contains("No module named 'einops'"), "{without}");
 
+    // This is not the latest version, so it only comes because the job wants it.
     let manifest = fs::read_to_string(&path).unwrap();
-    let libraries = "libraries = [\"einops==0.8.2\"]\ncode = ";
+    let libraries = "libraries = [\"einops\"]\nversions = [\"einops==0.8.1\"]\ncode = ";
     fs::write(&path, manifest.replace("code = ", libraries)).unwrap();
     let results = test.run(&path).await.unwrap();
-    assert_eq!(fs::read_to_string(results.join("unit-0/v.json")).unwrap(), "\"0.8.2\"");
+    assert_eq!(fs::read_to_string(results.join("unit-0/v.json")).unwrap(), "\"0.8.1\"");
 }
 
 /// This training is too short to learn anything, but it uses every part of the

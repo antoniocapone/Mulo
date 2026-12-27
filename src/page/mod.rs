@@ -22,6 +22,7 @@ use serde::Deserialize;
 use crate::commands;
 use crate::metrics::Table;
 use crate::node::Node;
+use crate::recipe::Comparison;
 use crate::status::{self, Status};
 use access::OwnerOnly;
 
@@ -67,6 +68,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
     let app = Router::new()
         .route("/status", get(show_status))
         .route("/metrics", get(show_metrics))
+        .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
         .route("/manifest", get(chooser::show_manifest))
         .route("/command", post(carry_out))
@@ -135,6 +137,16 @@ async fn show_metrics(
 ) -> Result<Json<Table>, Refusal> {
     let jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
     commands::metrics_of(&node, &jobs).await.map(Json).map_err(refuse)
+}
+
+/// What changes from the earlier of two jobs to the later one.
+async fn compare_recipes(
+    State(node): State<Arc<Node>>,
+    Query(chosen): Query<Chosen>,
+) -> Result<Json<Vec<Comparison>>, Refusal> {
+    let mut jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
+    jobs.sort_unstable();
+    commands::compare_recipes(&node, &jobs).await.map(Json).map_err(refuse)
 }
 
 /// Does the same as a command given from the terminal, and returns the same

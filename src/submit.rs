@@ -18,6 +18,7 @@ use crate::jobs::Job;
 use crate::libraries;
 use crate::node::Node;
 use crate::quantity::count;
+use crate::recipe;
 use crate::reduce;
 use crate::saving::{BEST, ResultsFolder};
 use crate::scheduler::Scheduler;
@@ -34,6 +35,7 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let is_new = job.progress.report().rounds.is_empty();
     let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
     let (files, _kept) = find_files(&node, &job).await?;
+    keep_recipe(&node, &job, &files).await?;
     let division = Division::of(&job.manifest, files.iter().map(|file| file.path.as_str()))?;
     if let Some(line) = division.describe() {
         job.progress.tell(line);
@@ -79,12 +81,35 @@ async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, 
         let (node, job) = (node.clone(), job.clone());
         tokio::task::spawn_blocking(move || job.manifest.collect_files(&node.store)).await??
     };
+    for input in recipe::changed_inputs(&job.manifest, &files)? {
+        job.progress.tell(format!(
+            "in/{input} has changed since this recipe was written, so the results may be different"
+        ));
+    }
     // Getting the libraries takes a while, and other jobs need room too.
     let _kept_so_far = node.store.reserve(&files)?;
     files.extend(get_libraries(node, job).await?);
     let kept = node.store.reserve(&files)?;
     node.jobs.diary.remember_files(job.number, &files)?;
     Ok((files, kept))
+}
+
+/// Leaves the recipe of a job next to its results. If this cannot be done, the job
+/// does without.
+async fn keep_recipe(node: &Arc<Node>, job: &Arc<Job>, files: &[UnitFile]) -> Result<()> {
+    let keep = {
+        let (node, job, files) = (node.clone(), job.clone(), files.to_vec());
+        move || recipe::keep(&job, &files, &node.store)
+    };
+    match tokio::task::spawn_blocking(keep).await? {
+        Ok(None) => {}
+        Ok(Some(place)) => job.progress.tell(format!(
+            "its recipe is in {}: submit the manifest that is there to do the same again",
+            place.display()
+        )),
+        Err(error) => job.progress.tell(format!("cannot keep the recipe of this job: {error:#}")),
+    }
+    Ok(())
 }
 
 /// Gets the libraries that the manifest asks for, with those that they need.
@@ -100,13 +125,11 @@ async fn get_libraries(node: &Node, job: &Job) -> Result<Vec<UnitFile>> {
             job.progress.tell(line);
         }
     };
-    let get = node.runner.get_libraries(&program.libraries, &program.image, output);
+    let get = node.runner.get_libraries(program, output);
     let (files, ()) = tokio::join!(get, show_lines);
     let files = files.context("cannot get the libraries of this job")?;
 
-    // Whoever wants these same versions again can write them in the manifest.
-    let versions: Vec<String> = libraries::versions(&files).into_iter().collect();
-    job.progress.tell(match versions.as_slice() {
+    job.progress.tell(match libraries::versions(&files).as_slice() {
         [] => format!("the image \"{}\" has all of them already", program.image),
         versions => format!("this job brings {}", versions.join(", ")),
     });

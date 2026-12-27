@@ -23,6 +23,7 @@ use crate::net::{self, NodeId, fingerprint};
 use crate::new_job;
 use crate::node::Node;
 use crate::progress::End;
+use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
 use crate::status::{self, PeerState, Wish};
 
@@ -280,7 +281,21 @@ async fn show_metrics(node: &Node, numbers: &[u32]) -> Result<Vec<String>> {
                 .into(),
         );
     }
+    for Comparison { title, changes } in compare_recipes(node, numbers).await? {
+        lines.push(format!("\n{title}"));
+        lines.extend(changes.into_iter().map(|change| format!("  {change}")));
+    }
     Ok(lines)
+}
+
+/// What changes from each of these jobs to the next.
+pub async fn compare_recipes(node: &Node, numbers: &[u32]) -> Result<Vec<Comparison>> {
+    let jobs = find_jobs(node, numbers)?;
+    let compare = move || {
+        let pairs = jobs.array_windows().filter(|[one, other]| one.number != other.number);
+        pairs.map(|[one, other]| recipe::compare(one, other)).collect()
+    };
+    Ok(tokio::task::spawn_blocking(compare).await?)
 }
 
 /// The metrics that all units of these jobs have left so far.
@@ -293,9 +308,13 @@ async fn read_metrics(
     numbers: &[u32],
     read: fn(&[Arc<jobs::Job>]) -> Table,
 ) -> Result<Table> {
-    let jobs = numbers.iter().map(|job| node.jobs.find(*job)).collect::<Result<Vec<_>>>()?;
+    let jobs = find_jobs(node, numbers)?;
     // There may be thousands of files to read.
     Ok(tokio::task::spawn_blocking(move || read(&jobs)).await?)
+}
+
+fn find_jobs(node: &Node, numbers: &[u32]) -> Result<Vec<Arc<jobs::Job>>> {
+    numbers.iter().map(|job| node.jobs.find(*job)).collect()
 }
 
 fn show_peers(node: &Node) -> Result<Vec<String>> {

@@ -22,6 +22,7 @@ mod network;
 mod notices;
 mod page;
 mod receipts;
+mod recipes;
 mod restarts;
 mod resuming;
 mod saboteurs;

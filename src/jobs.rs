@@ -23,6 +23,7 @@ use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::{End, Progress, UnitState};
 use crate::quantity::count;
+use crate::recipe;
 use crate::saving;
 use crate::submit;
 
@@ -60,7 +61,9 @@ pub struct Job {
 /// Where the results go, unless our owner says otherwise: to the first of these
 /// folders that is free. So every attempt has its own.
 fn usual_folders(manifest: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
-    let place = manifest.with_file_name("results");
+    // Those of a recipe go next to the ones that it was for.
+    let around = recipe::results_around(manifest).map(Path::to_owned);
+    let place = around.unwrap_or_else(|| manifest.with_file_name("results"));
     let numbered = (2..).map(move |number: u32| format!("{name}-{number}"));
     iter::once(name.to_owned()).chain(numbered).map(move |folder| place.join(folder))
 }

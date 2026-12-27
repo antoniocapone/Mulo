@@ -149,6 +149,7 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px 14px; }
 .charts p { grid-column: 1 / -1; }
 .metrics .options { align-items: center; }
+.metrics ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
 .legend { display: flex; gap: 18px; }
 .legend span::before { content: ""; display: inline-block; width: 18px; margin-right: 7px; border-top: 2px solid var(--primary); vertical-align: middle; }
 /* All that is about the second of two jobs. */

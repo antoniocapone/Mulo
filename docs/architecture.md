@@ -17,6 +17,7 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | work unit | A piece of a job: one run of its program, in one container |
 | round | A set of units that start from the same state |
 | state | What one round leaves to the next, such as a network's weights |
+| recipe | What a job was made from: its scripts, and a manifest that sends them again |
 | turn | Permission to run one unit on a worker |
 | credit | The work of a billion multiplications |
 | receipt | A signed text in which a requester says how much it owes a worker for some work |
@@ -48,6 +49,10 @@ inputs. They are copied to the store, [store.rs](../src/store.rs), which names
 each file after its content. From here on a file is known by its hash, and
 nobody ever needs the same one twice. If the scripts need libraries that are not
 in the image, the node gets them now, as explained [below](#libraries).
+
+Then [recipe.rs](../src/recipe.rs) leaves the recipe of the job next to its
+results, before its first unit starts. It can also tell what differs between the
+recipes of two jobs, for whoever compares them.
 
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) goes through the job one round after the other.
@@ -219,6 +224,11 @@ Python that they were made for. The node tells the Python of the image to look
 in the folder with its own name, which [image.rs](../src/runner/image.rs) has
 found out. A machine whose image has another Python refuses the unit.
 
+**Getting the same ones again.** A manifest can name exact `versions`, which pip
+takes as a list of constraints: it follows them for what it needs, and gets
+nothing else because of them. Recipes have the versions of all that a job has
+brought.
+
 **Allowing them.** With its first message a requester says what a unit `Needs`,
 which includes the names of the libraries in the manifest. The worker's queue
 refuses those that its owner has not allowed. [asking.rs](../src/asking.rs)
@@ -342,8 +352,8 @@ second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
 from the status, as if it were the first time. [draw.js](../page/draw.js) then
 changes only what differs from what is on the screen. If our owner wants to see
 the metrics of a job, alone or next to those of another,
-[metrics.js](../page/metrics.js) asks for them too, and
-[chart.js](../page/chart.js) draws those that change.
+[metrics.js](../page/metrics.js) asks for them too, and for what differs between
+the two recipes. [chart.js](../page/chart.js) draws the metrics that change.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)

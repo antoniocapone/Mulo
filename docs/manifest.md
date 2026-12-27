@@ -41,6 +41,7 @@ units = 4
 | `code` | The folder with the scripts. Units find it in `/job` | |
 | `run` | The command that every unit runs | |
 | `libraries` | What the scripts import that is not in the image, as [explained below](#its-libraries) | nothing |
+| `versions` | The exact version of some libraries, [also of those that the others need](#its-libraries) | the latest that fit |
 | `seed` | A number that all units receive, for their random choices | `0` |
 | `[inputs]` | Files or folders for the units. Every unit gets all of them, or [a part](#its-data) | nothing |
 
@@ -139,8 +140,10 @@ What to do in some cases:
   Units cannot download anything, so write `from_pretrained("/in/model")` and
   not `from_pretrained("gpt2")`.
 - **To run a program that comes with a library**, start it with `python -m`.
-- **To always have the same versions**, write them in the manifest. The job says
-  which ones it has got.
+- **To always have the same versions**, write them in `versions`, for example
+  `versions = ["timm==1.0.32", "safetensors==0.8.0"]`. It can also name those that
+  your libraries need, and nobody has to allow them for this. The job says which
+  ones it has got, and [its recipe](#its-recipe) has them all.
 - **To have a library in all your jobs**, add it to the image, on all machines.
   [The recipe of the image](../images/torch/Dockerfile) says how. This is also
   the only way for those that have code of their own for the GPU, such as
@@ -159,9 +162,15 @@ sort. If the job has rounds, there is also a chart for each number that changes.
 
 To see whether a change has helped, send the job again and compare the two, for
 example with `mulo metrics 12 13`. Of a training this shows [the best
-round](#its-best-round), or the last if the job does not look for the best. In
-the page, choose the other job next to "Compare with". Its lines then appear in
-the same charts.
+round](#its-best-round), or the last if the job does not look for the best. Then
+it says what you have changed, as far as [their recipes](#its-recipe) tell:
+
+    What changes from job 12 to job 13:
+      seed: 2 instead of 1
+      code/unet.py has changed
+
+In the page, choose the other job next to "Compare with". Its lines then appear
+in the same charts.
 
 - **The names are yours.** A value can be a number or a short text. Lists are
   left out.
@@ -303,10 +312,33 @@ To try the same job with other settings, change them and send it again. It begin
 from the beginning, and nothing of what you have is lost: every attempt has its
 own folder, `results/NAME`, `results/NAME-2`, `results/NAME-3` and so on. You do
 not have to wait until the one before is done. To know which attempt is better,
-compare [their metrics](#its-metrics).
+and what you had changed, compare [their metrics](#its-metrics).
 
 If another job reads what this one leaves, write there which of the folders it
 should use.
+
+## Its recipe
+
+You will go on changing your scripts, and months later you may wonder how you got
+a certain network. So next to `results/NAME` there also is `results/NAME.recipe`.
+It holds the scripts as the units have used them, and a manifest, `job.toml`,
+that says everything else, also what yours had left out. To do the same again,
+submit it:
+
+    mulo submit results/unet-train.recipe/job.toml
+
+The results go next to those of the first time. They are the same to the last
+digit, if your script [allows it](#how-to-know-that-results-are-right) and they
+come from the same kind of machine with the same image.
+
+- **The data are not copied**, because they may be large. The recipe says where
+  they were, and has a checksum for each input, under `[checksums]`. If one of
+  them has changed since, the job says so.
+- **To see how the scripts of two attempts differ**, line by line, compare the two
+  folders, for example with `diff -r unet-train.recipe unet-train-2.recipe`.
+- **If you resume a job with other scripts**, or change anything but the number of
+  rounds, it leaves one more recipe, `results/NAME.recipe-2`. Its first lines say
+  from which round on the job has used it.
 
 ## What it needs
 

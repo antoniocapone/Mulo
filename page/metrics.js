@@ -30,7 +30,9 @@ export async function askForMetrics({ jobs }) {
   // Once the jobs have ended, they do not change any more.
   const isComplete = !job.is_running && !other?.is_running;
   if (isTheSame && isComplete && answer.isComplete) return;
-  answer = { ...(await ask("/metrics", about)), ...about, isComplete };
+  // Scripts do not change while a job runs, so it is enough to ask once.
+  const comparison = isTheSame ? answer.comparison : (await ask("/comparison", about))[0];
+  answer = { ...(await ask("/metrics", about)), ...about, comparison, isComplete };
 }
 
 /** The button that shows them, or hides them. */
@@ -50,10 +52,11 @@ function choose(job, other) {
 
 /** The metrics of a job, if our owner wants to see them. */
 export function metricsOf(job, jobs) {
-  const { names, rows } = answer;
+  const { names, rows, comparison } = answer;
   if (opened !== job.number || answer.job !== opened || !rows.length) return undefined;
   return make("div", { class: "metrics" },
     jobsToCompare(job, jobs),
+    comparison && describeChanges(comparison),
     charts(names, rows),
     table(names, rows),
     rows.length > MOST_ROWS && make("p", { class: "soft" },
@@ -78,6 +81,13 @@ function jobsToCompare(job, jobs) {
   return others.length > 0 && make("div", { class: "options", role: "group" },
     make("span", {}, "Compare with"),
     ...[...attempts, ...rest].filter(isOffered).map(option));
+}
+
+/** What the later of the two jobs has done otherwise. */
+function describeChanges({ title, changes }) {
+  return make("div", {},
+    make("p", {}, title),
+    make("ul", {}, ...changes.map((change) => make("li", {}, change))));
 }
 
 function charts(names, rows) {

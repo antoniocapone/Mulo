@@ -33,6 +33,9 @@ pub struct Manifest {
     /// Files and folders that the units find in `/in`, each under its name.
     #[serde(default)]
     pub inputs: BTreeMap<String, PathBuf>,
+    /// What was in the inputs when this was written, if it is in a recipe.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checksums: BTreeMap<String, FileHash>,
     pub work: Work,
     #[serde(default)]
     pub limits: Limits,
@@ -46,9 +49,13 @@ pub struct Program {
     pub name: String,
     /// One of the images that the workers' owners have approved.
     pub image: String,
-    /// What the scripts use besides what is in the image, such as `timm==1.0.32`.
+    /// What the scripts use besides what is in the image, such as `timm>=1`.
     #[serde(default)]
     pub libraries: Vec<String>,
+    /// Which version to get of these and of those that they need, each like
+    /// `timm==1.0.32`. Without this, it is the latest that fits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<String>,
     /// The folder with the scripts, which the units find in `/job`.
     pub code: PathBuf,
     pub run: Vec<String>,
@@ -203,6 +210,9 @@ impl Manifest {
         for library in &manifest.job.libraries {
             libraries::name_in(library)?;
         }
+        for library in &manifest.job.versions {
+            libraries::check_version(library)?;
+        }
         ensure!(
             (1..=MOST_UNITS).contains(&manifest.units_per_round()),
             "\"units\" must be between 1 and {MOST_UNITS}"
@@ -226,6 +236,11 @@ impl Manifest {
             units::check_pattern(pattern, &manifest)?;
         }
         Ok(manifest)
+    }
+
+    /// Whether its units work in rounds, as in a training.
+    pub fn has_rounds(&self) -> bool {
+        matches!(self.work, Work::Rounds { .. })
     }
 
     pub fn rounds(&self) -> u32 {
@@ -324,7 +339,7 @@ pub fn is_plain_name(name: &str) -> bool {
 
 /// Finds a file, or all files in a folder, and the path that a unit will see
 /// for each of them. `name` takes the place of the folder.
-fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
+pub fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
     if !source.is_dir() {
         // Whoever opens a pipe waits until somebody writes there, maybe forever.
         ensure!(source.is_file() || !source.exists(), "{} is not a file", source.display());
@@ -441,6 +456,10 @@ mod tests {
         assert_eq!(with("timm>=1").unwrap().job.libraries, ["timm>=1"]);
         let error = with("http://evil/timm.whl").unwrap_err();
         assert!(format!("{error:#}").contains("is not a library"), "{error:#}");
+        // Whoever writes an option among the versions could send pip elsewhere.
+        let option = "versions = [\"--index-url=http://evil\"]\ncode =";
+        let error = Manifest::parse(&TRAINING.replace("code =", option)).unwrap_err();
+        assert!(format!("{error:#}").contains("is not an exact version"), "{error:#}");
     }
 
     #[test]

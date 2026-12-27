@@ -35,7 +35,7 @@ use super::image::Image;
 use super::shelf::Shelf;
 use super::unpack::unpack;
 use super::{MachineInfo, Outcome, Runner};
-use crate::job::{Limits, Needs, UnitFile, WorkUnit};
+use crate::job::{Limits, Needs, Program, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
 use crate::results;
@@ -284,15 +284,14 @@ impl Runner for DockerRunner {
 
     async fn get_libraries(
         &self,
-        libraries: &[String],
-        image: &str,
+        job: &Program,
         output: mpsc::Sender<String>,
     ) -> Result<Vec<UnitFile>> {
         // Every image is there for the CPU too, even the one made for GPUs.
-        let image = self
-            .image(image, Device::Cpu)
-            .map_err(|_| anyhow!("this machine needs the image \"{image}\" of the job too"))?;
-        self.files_of(libraries, image, output).await
+        let image = self.image(&job.image, Device::Cpu).map_err(|_| {
+            anyhow!("this machine needs the image \"{}\" of the job too", job.image)
+        })?;
+        self.files_of(job, image, output).await
     }
 
     async fn stop_everything(&self) -> Result<()> {

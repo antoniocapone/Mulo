@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::machine::Device;
 
 mod disk;
@@ -60,13 +60,12 @@ pub trait Runner: Send + Sync {
     /// why it cannot run it.
     fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo>;
 
-    /// Gets libraries from the Internet, for a job of our owner that uses this
-    /// image. Returns the files that its units need to find, which are in the
-    /// store. What there is to say in the meantime goes to `output`.
+    /// Gets from the Internet the libraries of a job of our owner. Returns the
+    /// files that its units need to find, which are in the store. What there is to
+    /// say in the meantime goes to `output`.
     async fn get_libraries(
         &self,
-        libraries: &[String],
-        image: &str,
+        job: &Program,
         output: mpsc::Sender<String>,
     ) -> Result<Vec<UnitFile>>;
 

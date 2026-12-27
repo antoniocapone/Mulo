@@ -9,7 +9,6 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 
 use crate::availability::{Availability, on_the_clock};
-use crate::job::Work;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
@@ -350,7 +349,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         is_running: end.is_none(),
         is_done: end == Some(End::Done),
         has_failed: matches!(end, Some(End::Failed(_))),
-        rounds: matches!(job.manifest.work, Work::Rounds { .. }).then(|| job.manifest.rounds()),
+        rounds: job.manifest.has_rounds().then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
         only_on: job.only_on.iter().map(chosen).collect(),
         units: assignments(node, &units),

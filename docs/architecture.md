@@ -192,6 +192,10 @@ have read in its receipts, which would look like cheating. So `sign_totals` in
 `ledger/receipts.rs` signs for all that it owes, as
 [protocol.md](protocol.md#a-receipt) explains.
 
+With a single wrong bit in its key, a node would come back as another one, and
+its credit would be lost. So a backup begins with the checksums of all that is
+inside, and the ledger says whose it is.
+
 What this cannot do: workers say by themselves how fast they are. An
 exaggeration only fails if our own machine runs some units of the same job,
 because then nothing but our own measures counts.
@@ -396,9 +400,10 @@ because the node may have stopped before it could say so.
 
 **By itself.** When the node starts, `go_on` in `jobs.rs` takes up the jobs that
 have not ended. They use the manifest, the scripts, the inputs and the libraries
-that they were sent with, whatever has happened to those files since. First they
-give the machines that may help half a minute to arrive, because a node that has
-just started has not found them yet.
+that they were sent with, whatever has happened to those files since. Only if
+the disk has lost or damaged the copies in the store are they read again. First
+the jobs give the machines that may help half a minute to arrive, because a node
+that has just started has not found them yet.
 
 **When our owner says so.** `resume` takes up a job that has ended: it failed,
 was cancelled, or is done but could do more rounds. This time the manifest, the
@@ -447,6 +452,10 @@ this folder while it runs, so there is never a second one.
 | `libraries.json` | Which files the libraries of the last jobs consist of. The files are in the store |
 | `control.sock` | Where commands reach the running node |
 | `earlier-…/` | The key, the settings and the ledger that were here before a `mulo restore` |
+
+A node cannot do without the first four, so [files.rs](../src/files.rs) takes
+care of them. A power cut cannot leave half of one. If one is damaged the node
+does not start, and says which one it is and what to do.
 
 ## Tests
 

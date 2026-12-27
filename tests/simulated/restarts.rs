@@ -66,6 +66,24 @@ async fn a_job_goes_on_as_it_was_sent_whatever_happens_to_its_files() {
     laptop.wait_for(job.number).await.unwrap();
 }
 
+/// An old disk can do this. The files are still as long as they should be.
+#[tokio::test]
+async fn a_job_does_not_go_on_with_files_that_were_damaged_in_the_meantime() {
+    let laptop = Machine::named("laptop").start().await;
+    let job = laptop.start_job(UNITS);
+    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    let files = laptop.node.jobs.diary.files_of(job.number).unwrap().unwrap();
+    let script = laptop.node.store.path(files[0].hash);
+    let good = fs::read(&script).unwrap();
+    fs::remove_file(&script).unwrap();
+    fs::write(&script, vec![b'?'; good.len()]).unwrap();
+
+    let laptop = laptop.crash_and_start_again().await;
+    let job = laptop.wait_for(job.number).await.unwrap();
+    assert!(job.has_shown("reading them again"), "{:?}", job.lines);
+    assert_eq!(fs::read(laptop.node.store.path(files[0].hash)).unwrap(), good);
+}
+
 #[tokio::test]
 async fn closing_the_node_only_interrupts_its_jobs() {
     let laptop = Machine::named("laptop").start().await;

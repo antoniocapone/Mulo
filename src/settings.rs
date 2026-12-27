@@ -13,6 +13,7 @@ use clap::Args;
 use serde::{Deserialize, Serialize};
 
 use crate::availability::{Availability, LONGEST_NOTICE};
+use crate::files;
 use crate::libraries::LibraryName;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
@@ -113,14 +114,18 @@ impl Settings {
             settings.save(folder)?;
             return Ok(settings);
         }
-        let text = fs::read_to_string(&path)?;
-        toml::from_str(&text).with_context(|| format!("there is a mistake in {}", path.display()))
+        let read = || anyhow::Ok(toml::from_str(&fs::read_to_string(&path)?)?);
+        read().with_context(|| {
+            format!(
+                "there is a mistake in {}: correct it, or delete it to go back to the usual \
+                 settings",
+                path.display()
+            )
+        })
     }
 
     pub fn save(&self, folder: &Path) -> Result<()> {
-        let path = folder.join("settings.toml");
-        fs::write(&path, toml::to_string_pretty(self)?)
-            .with_context(|| format!("cannot write {}", path.display()))
+        files::write(&folder.join("settings.toml"), toml::to_string_pretty(self)?.as_bytes())
     }
 
     /// Lends half of the machine, so that its owner can keep using it.
@@ -239,6 +244,17 @@ mod tests {
         settings.libraries = ["timm".parse().unwrap()].into();
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_mistake_in_the_settings_says_where_it_is_and_what_to_do() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        for text in [b"cpus = many".as_slice(), b"", b"\xff\xff"] {
+            fs::write(&path, text).unwrap();
+            let error = Settings::load(folder.path()).unwrap_err().to_string();
+            assert!(error.contains("settings.toml: correct it, or delete it"), "{error}");
+        }
     }
 
     fn machine() -> Machine {

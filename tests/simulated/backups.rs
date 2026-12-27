@@ -1,10 +1,15 @@
 //! Machines whose disk breaks. Their nodes come back from a backup, on a new
 //! computer.
 
+use std::fs;
+
 use mulo::backup;
 use mulo::commands::Request;
+use mulo::ledger::Ledger;
+use mulo::node::read_or_create_key;
 
 use crate::credits::SMALL;
+use crate::damage::Damage;
 use crate::simulation::{Machine, introduce, wait_until};
 
 /// The laptop does nothing about it. It has not even been told.
@@ -56,4 +61,38 @@ async fn whoever_comes_back_from_an_old_backup_is_believed() {
     hear(250.0).await;
     let shown = laptop.command(Request::ShowCredits).await.unwrap();
     assert!(!shown.contains("make no sense"), "{shown}");
+}
+
+#[tokio::test]
+async fn a_damaged_backup_brings_back_the_same_node_or_none_at_all() {
+    let pc = Machine::named("pc").start_alone().await;
+    let tablet = Machine::named("tablet").start_alone().await;
+    pc.trust(&tablet);
+    pc.node.ledger.record_received(tablet.node.id, 100.0).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let copy = folder.path().join("pc.tar");
+    backup::save(&pc.node.folder, &copy).unwrap();
+    // The ledger takes most of it. But the rest matters just as much.
+    let good = fs::read(&copy).unwrap();
+    let (start, ledger) = good.split_at(4096);
+
+    let mut times_restored = 0;
+    for case in 0..500 {
+        let (mut damage, mut parts) = (Damage::new(case), [start.to_vec(), ledger.to_vec()]);
+        damage.spoil_bytes(&mut parts[case as usize % 2]);
+        fs::write(&copy, parts.concat()).unwrap();
+        let place = tempfile::tempdir().unwrap();
+        let Ok(restored) = backup::restore(&copy, place.path()) else {
+            assert!(!place.path().join("identity.key").exists(), "case {case}");
+            continue;
+        };
+        times_restored += 1;
+        assert_eq!((restored.id, restored.name.as_str()), (pc.node.id, "pc"), "case {case}");
+        let key = read_or_create_key(place.path()).unwrap();
+        let ledger = Ledger::open(&place.path().join("ledger.sqlite"), key).unwrap();
+        assert_eq!(ledger.trusted_nodes().unwrap(), pc.node.ledger.trusted_nodes().unwrap());
+        assert_eq!(ledger.history(tablet.node.id).unwrap(), pc.history_with(&tablet));
+    }
+    // Some damages change nothing that matters, such as the time of a file.
+    assert!((1..250).contains(&times_restored), "{times_restored} times");
 }

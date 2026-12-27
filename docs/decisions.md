@@ -22,6 +22,7 @@ these choices.
 | All that a job says goes to a file next to its results, not among them | A folder of results can be what another job works on, and that job would take the file for data |
 | Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
 | After a stop, a training goes on from its last whole round | What a round leaves is all that the next one needs, so scripts do not have to know how to save themselves |
+| A node whose key or ledger is damaged does not start, and says what to do | It could make a new key and go on, but as a stranger to its friends, and nobody would know why its credit is gone |
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
 | A node says for how long it is still lent, not until what time | Two clocks may disagree |
 | A job keeps the computer awake, but not if its owner chooses to suspend it, nor on its battery | Whoever closes the lid wants the job to go on. Whoever suspends the computer, or takes it away in a bag, does not. systemd could also refuse to suspend it, but then a job would decide instead of its owner |

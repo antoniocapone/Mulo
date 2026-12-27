@@ -166,7 +166,8 @@ stranger. So save it now and then, for example on a USB stick:
 
 This file holds the key, your choices, the machines that you trust, and the
 credits, but no jobs. Keep it where only you can read it, because whoever has it
-can pass for your machine. You can use the same name every time.
+can pass for your machine. You can use the same name every time. Sticks break as
+well, and Mulo refuses a damaged backup, so keep a second one somewhere else.
 
 On a new disk, or on a new computer, unpack Mulo again and then:
 

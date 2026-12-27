@@ -13,7 +13,7 @@ use mulo::commands::{self, Request};
 use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
 use mulo::jobs::{self, Jobs};
-use mulo::ledger::{History, Ledger, TrustedNode};
+use mulo::ledger::{History, TrustedNode};
 use mulo::machine::{self, Device};
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
@@ -162,13 +162,11 @@ impl Machine {
             python: self.python.into(),
             speed: self.speed,
         };
-        let key = node::read_or_create_key(&folder).unwrap();
-        let (id, access) = (key.public(), Access::new(&key));
+        let (key, ledger) = node::open_identity(&folder).unwrap();
+        let (id, access, ledger) = (key.public(), Access::new(&key), Arc::new(ledger));
         let name = watch::Sender::new(settings.name.clone());
         let options =
             NetworkOptions { port: 0, discover: false, longest_silence: self.longest_silence };
-        let ledger = Ledger::open(&folder.join("ledger.sqlite"), key.clone()).unwrap();
-        let ledger = Arc::new(ledger);
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,

@@ -9,16 +9,20 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use anyhow::{Context, Result};
+use anyhow::{Result, ensure};
 use iroh::SecretKey;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::watch;
 
+use crate::files;
 use crate::net::NodeId;
 
 pub mod receipts;
 
 const TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS identity (
+        node TEXT NOT NULL        -- whose ledger this is
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS trusted (
         node    TEXT PRIMARY KEY,
         name    TEXT NOT NULL,
@@ -71,13 +75,22 @@ impl History {
 }
 
 impl Ledger {
-    /// Opens the ledger of the node that has this key.
+    /// Opens the ledger of the node that has this key. Any 32 bytes are the key of
+    /// some node: if ours were damaged, nothing else would tell us.
     pub fn open(path: &Path, key: SecretKey) -> Result<Ledger> {
-        let database =
-            Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        database.execute_batch(TABLES)?;
+        let database = files::open_database(path, TABLES)?;
         database.execute_batch(receipts::TABLES)?;
-        Ok(Ledger { database: Mutex::new(database), key, news: watch::Sender::new(()) })
+        let us = key.public().to_string();
+        let claim = "INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT * FROM identity)";
+        database.execute(claim, [&us])?;
+        let node: String = database.query_row("SELECT node FROM identity", [], |row| row.get(0))?;
+        ensure!(node == us, "it is the ledger of another node, so the key has changed");
+
+        let ledger = Ledger { database: Mutex::new(database), key, news: watch::Sender::new(()) };
+        // SQLite does not know that some texts are the names of nodes.
+        ledger.trusted_nodes()?;
+        ledger.debts()?;
+        Ok(ledger)
     }
 
     pub fn trust(&self, node: &TrustedNode) -> Result<()> {
@@ -242,6 +255,33 @@ mod tests {
 
         ledger.record_received(node, 10.0).unwrap();
         assert_eq!(ledger.history(node).unwrap().debt(), 10.0, "it can start again");
+    }
+
+    #[test]
+    fn another_node_cannot_use_our_ledger() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |node| Ledger::open(&folder.path().join("ledger.sqlite"), key_of(node));
+        assert!(open(0).is_ok());
+        let error = open(1).err().unwrap().to_string();
+        assert!(error.contains("the ledger of another node"), "{error}");
+        assert!(open(0).is_ok());
+    }
+
+    /// SQLite finds nothing wrong there. But the node would, in the middle of a job.
+    #[test]
+    fn a_ledger_with_a_damaged_name_does_not_open() {
+        let folder = tempfile::tempdir().unwrap();
+        for table in ["trusted", "history"] {
+            let open = || Ledger::open(&folder.path().join(table), key_of(0));
+            let ledger = open().unwrap();
+            let node = TrustedNode { id: someone(1), name: "pc".into(), address: None };
+            ledger.trust(&node).unwrap();
+            ledger.record_received(node.id, 1.0).unwrap();
+            let damage = format!("UPDATE {table} SET node = '?' || substr(node, 2)");
+            assert_eq!(ledger.database().execute(&damage, []).unwrap(), 1);
+            drop(ledger);
+            assert!(open().is_err(), "{table}");
+        }
     }
 
     #[test]

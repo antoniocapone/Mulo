@@ -254,8 +254,12 @@ fn end_after(work: Result<Result<()>, JoinError>) -> End {
 impl Jobs {
     /// Remembers the jobs that are in the diary.
     pub fn open(path: &Path) -> Result<Jobs> {
-        let diary = Diary::open(path)?;
-        let jobs = diary.jobs().with_context(|| {
+        let read = || {
+            let diary = Diary::open(path)?;
+            let jobs = diary.jobs()?;
+            anyhow::Ok((diary, jobs))
+        };
+        let (diary, jobs) = read().with_context(|| {
             format!("cannot read {}: delete it if you can do without your old jobs", path.display())
         })?;
         let list = Mutex::new(jobs.into_iter().map(Arc::new).collect());
@@ -423,6 +427,8 @@ impl Job {
 
 #[cfg(test)]
 pub mod tests {
+    use std::fs;
+
     use anyhow::anyhow;
 
     use super::*;
@@ -458,6 +464,15 @@ pub mod tests {
         assert!(jobs.find(running.number).is_ok());
         assert!(jobs.find(running.number + 1).is_err());
         assert_eq!(add_to(&jobs).number as usize, 2 * MOST_JOBS + 2);
+    }
+
+    #[test]
+    fn whoever_has_a_damaged_diary_hears_what_to_do() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("jobs.sqlite");
+        fs::write(&path, "not a diary".repeat(100)).unwrap();
+        let error = Jobs::open(&path).err().unwrap().to_string();
+        assert!(error.contains("jobs.sqlite: delete it if you can"), "{error}");
     }
 
     #[test]

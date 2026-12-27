@@ -13,6 +13,7 @@ use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
 
 use crate::best::BestRound;
+use crate::files;
 use crate::job::{Manifest, UnitFile};
 use crate::jobs::Job;
 use crate::net::NodeId;
@@ -47,9 +48,7 @@ pub struct Diary {
 
 impl Diary {
     pub fn open(path: &Path) -> Result<Diary> {
-        let database =
-            Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
-        database.execute_batch(TABLES)?;
+        let database = files::open_database(path, TABLES)?;
         // The first diaries did not have these columns.
         for column in ["only_on", "divided", "best", "lines"] {
             if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {

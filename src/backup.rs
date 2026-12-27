@@ -16,14 +16,17 @@ use tempfile::{NamedTempFile, TempDir};
 
 use crate::ledger::{Ledger, TrustedNode};
 use crate::net::{NodeId, names};
-use crate::node::{create_private_folder, lock, read_or_create_key};
+use crate::node::{create_private_folder, lock, open_identity, read_or_create_key};
 use crate::settings::Settings;
 
 const KEY: &str = "identity.key";
 const SETTINGS: &str = "settings.toml";
 const LEDGER: &str = "ledger.sqlite";
-/// A backup is a tar with these files.
+/// A backup is a tar with these files, after their checksums.
 const FILES: [&str; 3] = [KEY, SETTINGS, LEDGER];
+/// Backups can lie on a cheap stick for years. With a single wrong bit in its key,
+/// a node would come back as another one, and nobody would know why.
+const CHECKSUMS: &str = "checksums";
 
 /// A node that was brought back.
 pub struct Restored {
@@ -43,11 +46,20 @@ pub fn save(node: &Path, backup: &Path) -> Result<()> {
         "{} is already there, and is no backup of this node: choose another name",
         backup.display()
     );
-    // The node may be writing in its ledger right now, so SQLite has to copy it.
+    // If something is damaged, its owner should hear it now.
+    open_identity(node)?;
+    Settings::load(node)?;
+
     let copies = tempfile::tempdir()?;
-    let ledger = copies.path().join(LEDGER);
+    let copy_of = |file| copies.path().join(file);
+    for file in [KEY, SETTINGS] {
+        fs::copy(node.join(file), copy_of(file))?;
+    }
+    // The node may be writing in its ledger right now, so SQLite has to copy it.
+    let ledger = copy_of(LEDGER);
     Connection::open(node.join(LEDGER))?
         .execute("VACUUM INTO ?", [ledger.to_str().context("a path has unusual characters")?])?;
+    fs::write(copy_of(CHECKSUMS), checksums_of(copies.path())?)?;
 
     let folder = backup.parent().context("a backup is a file in some folder")?;
     let cannot_write = || format!("cannot write in {}", folder.display());
@@ -55,8 +67,8 @@ pub fn save(node: &Path, backup: &Path) -> Result<()> {
     // disappears, and the older backup is still there.
     let file = NamedTempFile::new_in(folder).with_context(cannot_write)?;
     let mut archive = tar::Builder::new(file);
-    for (path, name) in [(node.join(KEY), KEY), (node.join(SETTINGS), SETTINGS), (ledger, LEDGER)] {
-        archive.append_path_with_name(path, name)?;
+    for file in [CHECKSUMS].into_iter().chain(FILES) {
+        archive.append_path_with_name(copy_of(file), file)?;
     }
     let file = archive.into_inner().with_context(cannot_write)?;
     file.as_file().sync_all().with_context(cannot_write)?;
@@ -68,7 +80,8 @@ pub fn save(node: &Path, backup: &Path) -> Result<()> {
 /// How to call a backup that is made now, such as `mulo-laptop-2026-12-26.tar`.
 pub fn usual_name(node: &Path) -> Result<String> {
     ensure!(is_node(node), "there is no node in {}", node.display());
-    let name = names::clean(&Settings::load(node)?.name, read_or_create_key(node)?.public());
+    let (key, _) = open_identity(node)?;
+    let name = names::clean(&Settings::load(node)?.name, key.public());
     let name = name.replace(|letter: char| !letter.is_alphanumeric(), "-");
     Ok(format!("mulo-{name}-{}.tar", Local::now().date_naive()))
 }
@@ -80,9 +93,8 @@ pub fn restore(backup: &Path, node: &Path) -> Result<Restored> {
     let _alone = lock(node)?;
     let unpacked = unpack(backup, node)
         .with_context(|| format!("{} is no backup of a node", backup.display()))?;
-    let key = read_or_create_key(unpacked.path())?;
+    let (key, ledger) = open_identity(unpacked.path())?;
     let id = key.public();
-    let ledger = Ledger::open(&unpacked.path().join(LEDGER), key)?;
     // Others may have read receipts that are newer than the backup.
     ledger.sign_totals()?;
     let trusted = ledger.trusted_nodes()?;
@@ -116,7 +128,8 @@ fn unpack(backup: &Path, place: &Path) -> Result<TempDir> {
         let mut entry = entry?;
         // With names of our own, nothing can end up in another place.
         let path = entry.path()?.into_owned();
-        let name = FILES.into_iter().find(|name| path == Path::new(name));
+        let mut names = [CHECKSUMS].into_iter().chain(FILES);
+        let name = names.find(|name| path == Path::new(name));
         let name = name.with_context(|| format!("{} is not part of one", path.display()))?;
         let mut options = fs::OpenOptions::new();
         let mut file =
@@ -124,12 +137,23 @@ fn unpack(backup: &Path, place: &Path) -> Result<TempDir> {
         io::copy(&mut entry, &mut file)?;
     }
     ensure!(is_node(folder.path()), "something is missing");
-    read_or_create_key(folder.path())?;
+    let checksums = folder.path().join(CHECKSUMS);
+    // The first backups had none.
+    if checksums.exists() {
+        let are_right = fs::read(checksums)? == checksums_of(folder.path())?.into_bytes();
+        ensure!(are_right, "it is damaged: something in it has changed since it was saved");
+    }
+    let key = read_or_create_key(folder.path())?;
     Settings::load(folder.path())?;
-    let ledger = Connection::open(folder.path().join(LEDGER))?;
-    let state: String = ledger.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
-    ensure!(state == "ok", "the ledger is damaged: {state}");
+    Ledger::open(&folder.path().join(LEDGER), key).context("the ledger is damaged")?;
     Ok(folder)
+}
+
+/// The hash of each file that makes the node in this folder, in the format of the
+/// program `b3sum`.
+fn checksums_of(folder: &Path) -> Result<String> {
+    let line = |file| Ok(format!("{}  {file}\n", blake3::hash(&fs::read(folder.join(file))?)));
+    FILES.into_iter().map(line).collect()
 }
 
 /// Moves the node that is here out of the way. Returns where it is now, if there
@@ -193,8 +217,7 @@ mod tests {
         }
 
         fn ledger(&self) -> Ledger {
-            let key = read_or_create_key(&self.node()).unwrap();
-            Ledger::open(&self.node().join(LEDGER), key).unwrap()
+            open_identity(&self.node()).unwrap().1
         }
 
         fn key(&self) -> Vec<u8> {
@@ -296,6 +319,47 @@ mod tests {
         }
         assert!(!laptop.folder.path().join("secret").exists());
         assert_eq!(fs::read_dir(laptop.node()).unwrap().count(), 3, "nothing is left behind");
+    }
+
+    /// Any 32 bytes are the key of some node.
+    #[test]
+    fn a_key_with_a_wrong_bit_does_not_bring_back_another_node() {
+        let (pc, new) = (Disk::with_a_node(), Disk::new());
+        save(&pc.node(), &pc.backup()).unwrap();
+        let mut bytes = fs::read(pc.backup()).unwrap();
+        let place = bytes.windows(32).position(|part| part == pc.key()).unwrap();
+        bytes[place] ^= 1;
+        fs::write(pc.backup(), bytes).unwrap();
+        let error = format!("{:#}", restore(&pc.backup(), &new.node()).err().unwrap());
+        assert!(error.contains("it is damaged"), "{error}");
+        assert!(!new.node().join(KEY).exists());
+    }
+
+    #[test]
+    fn a_backup_from_before_there_were_checksums_is_still_good() {
+        let (pc, new) = (Disk::with_a_node(), Disk::new());
+        drop(pc.ledger());
+        let mut archive = tar::Builder::new(File::create(pc.backup()).unwrap());
+        for file in FILES {
+            archive.append_path_with_name(pc.node().join(file), file).unwrap();
+        }
+        archive.into_inner().unwrap();
+        restore(&pc.backup(), &new.node()).unwrap();
+        assert_eq!(new.key(), pc.key());
+    }
+
+    /// Otherwise its owner would find out on the day when the backup is needed.
+    #[test]
+    fn a_damaged_node_is_not_saved() {
+        for (file, advice) in [(SETTINGS, "correct it"), (LEDGER, "mulo restore")] {
+            let disk = Disk::with_a_node();
+            let path = disk.node().join(file);
+            fs::write(&path, "broken ".repeat(100)).unwrap();
+            let error = save(&disk.node(), &disk.backup()).unwrap_err().to_string();
+            assert!(error.contains(&*path.to_string_lossy()), "{error}");
+            assert!(error.contains(advice), "{error}");
+            assert!(!disk.backup().exists());
+        }
     }
 
     #[test]

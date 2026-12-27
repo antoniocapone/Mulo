@@ -86,8 +86,9 @@ impl DockerRunner {
         let text = fs::read_to_string(&path).unwrap_or_default();
         let mut known: BTreeMap<String, Value> = serde_json::from_str(&text).unwrap_or_default();
         let name = format!("{what} of {} with {}", image.kind, image.id);
-        if let Some(answer) = known.get(&name) {
-            return Ok(T::deserialize(answer)?);
+        // If the file is damaged, we find it out again.
+        if let Some(Ok(answer)) = known.get(&name).map(T::deserialize) {
+            return Ok(answer);
         }
 
         info!("finding out the {what} of an image, which takes a few seconds: {}", image.kind);

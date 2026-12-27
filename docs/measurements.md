@@ -205,6 +205,19 @@ results of the other 1246 were all correct, and no container was left behind.
 One node ran for four hours without a restart: its memory reached 91 MB in the
 first, and stayed there.
 
+**Damage does not spread.** Disks break, programs have mistakes, and some people
+mean harm. So we damaged at random what a node hears and what it keeps, every
+time in another way:
+
+| What we damaged | How many times | What it found |
+|---|---|---|
+| What two nodes that trust each other say, and the results of units | 360,000 | One machine could stop the job of another, with a name that no disk accepts or a state that cannot be averaged |
+| What anyone can send to a node, to its page and to its commands | 180,000 | Nothing. But if its owner sent it an endless file as a manifest, a node filled the memory of the laptop |
+| The files of a node, and its backups | 12,000 | With one wrong bit in its key, a node came back as another one, without friends and credit. A training went on from a state that the disk had damaged |
+
+These mistakes are corrected. The tests repeat a part of the first row and of
+the last one at every push.
+
 ## Installing it
 
 **Mulo takes Docker, a file of 11 MB and one command.** It used to take Rust, a

@@ -120,6 +120,12 @@ impl Store {
         fs::metadata(self.path(file.hash)).is_ok_and(|details| details.len() == file.size)
     }
 
+    /// Whether the file is here, and the disk has not damaged it since it came.
+    /// This reads all of it, so it is only for what has been here for long.
+    pub fn is_intact(&self, file: &UnitFile) -> bool {
+        self.has(file) && hash_of(&self.path(file.hash)).is_ok_and(|(hash, _)| hash == file.hash)
+    }
+
     pub fn read(&self, hash: FileHash) -> Result<Vec<u8>> {
         fs::read(self.path(hash)).with_context(|| format!("the store has lost the file {hash}"))
     }
@@ -131,10 +137,9 @@ impl Store {
         // the copy is made in one go like this.
         fs::copy(source, copy.path())
             .with_context(|| format!("cannot read {}", source.display()))?;
-        let mut hasher = blake3::Hasher::new();
-        let size = io::copy(&mut File::open(copy.path())?, &mut hasher)?;
-        self.keep(copy, FileHash(hasher.finalize()))?;
-        Ok((FileHash(hasher.finalize()), size))
+        let (hash, size) = hash_of(copy.path())?;
+        self.keep(copy, hash)?;
+        Ok((hash, size))
     }
 
     /// Stores everything that can be read from `source`.
@@ -327,6 +332,13 @@ impl fmt::Display for OverTheLimit {
 }
 
 impl Error for OverTheLimit {}
+
+/// Reads all of a file. Returns the hash of its content, and its size.
+fn hash_of(path: &Path) -> Result<(FileHash, u64)> {
+    let mut hasher = blake3::Hasher::new();
+    let size = io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok((FileHash(hasher.finalize()), size))
+}
 
 impl FromStr for FileHash {
     type Err = anyhow::Error;

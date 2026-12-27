@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +11,7 @@ use iroh::SecretKey;
 use tokio::sync::watch;
 use tracing::info;
 
+use crate::files;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::machine::Machine;
@@ -52,8 +52,8 @@ impl Node {
     pub async fn start(folder: &Path, network: &NetworkOptions) -> Result<Arc<Node>> {
         create_private_folder(folder)?;
         let lock = lock(folder)?;
-        let key = read_or_create_key(folder)?;
-        let id = key.public();
+        let (key, ledger) = open_identity(folder)?;
+        let (id, ledger) = (key.public(), Arc::new(ledger));
         let machine = Machine::inspect();
         if let Err(reason) = &machine.gpu {
             info!("lending no GPU: {reason:#}");
@@ -62,7 +62,6 @@ impl Node {
         let name = watch::Sender::new(names::clean(&settings.name, id));
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
-        let ledger = Arc::new(Ledger::open(&folder.join("ledger.sqlite"), key.clone())?);
         let jobs = Jobs::open(&folder.join("jobs.sqlite"))?;
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
@@ -187,21 +186,32 @@ pub fn lock(folder: &Path) -> Result<File> {
     }
 }
 
+/// Opens the two files that make this node and no other: its key and its ledger.
+pub fn open_identity(folder: &Path) -> Result<(SecretKey, Ledger)> {
+    let key = read_or_create_key(folder).with_context(|| cannot_use(folder, "identity.key"))?;
+    let ledger = Ledger::open(&folder.join("ledger.sqlite"), key.clone())
+        .with_context(|| cannot_use(folder, "ledger.sqlite"))?;
+    Ok((key, ledger))
+}
+
+fn cannot_use(folder: &Path, file: &str) -> String {
+    format!(
+        "cannot use {}. If it is damaged, bring back a backup with \"mulo restore\", or delete \
+         identity.key and ledger.sqlite to begin again as a new node",
+        folder.join(file).display()
+    )
+}
+
 /// Reads the secret key that is this node's identity, or creates one the first
 /// time.
 pub fn read_or_create_key(folder: &Path) -> Result<SecretKey> {
     let path = folder.join("identity.key");
     if path.exists() {
-        let bytes = fs::read(&path)?;
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .ok()
-            .with_context(|| format!("{} does not hold a valid key", path.display()))?;
-        return Ok(SecretKey::from_bytes(&bytes));
+        let bytes: Result<[u8; 32], _> = fs::read(&path)?.try_into();
+        return Ok(SecretKey::from_bytes(&bytes.ok().context("the key is not 32 bytes long")?));
     }
     let key = SecretKey::generate();
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
-    file.write_all(&key.to_bytes())?;
+    files::write(&path, &key.to_bytes())?;
     Ok(key)
 }
 
@@ -217,5 +227,32 @@ mod tests {
         let reason = second.err().unwrap().to_string();
         assert!(reason.contains("already running"), "{reason}");
         assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_node_with_a_damaged_key_or_ledger_does_not_become_another_node() {
+        let folder = tempfile::tempdir().unwrap();
+        let (key, _) = open_identity(folder.path()).unwrap();
+        let mut wrong_bit = key.to_bytes();
+        wrong_bit[7] ^= 1;
+        let damages = [
+            ("identity.key", wrong_bit.to_vec()),
+            ("identity.key", b"too short".to_vec()),
+            ("ledger.sqlite", b"not a ledger".repeat(100)),
+        ];
+        for (file, damaged) in damages {
+            let path = folder.path().join(file);
+            let good = fs::read(&path).unwrap();
+            fs::write(&path, damaged).unwrap();
+            let error = open_identity(folder.path()).err().unwrap().to_string();
+            assert!(error.contains("mulo restore"), "{error}");
+            fs::write(&path, good).unwrap();
+        }
+        assert_eq!(open_identity(folder.path()).unwrap().0.public(), key.public());
+
+        fs::remove_file(folder.path().join("identity.key")).unwrap();
+        for start in ["the first", "the second"] {
+            assert!(open_identity(folder.path()).is_err(), "{start} time without its key");
+        }
     }
 }

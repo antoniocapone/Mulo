@@ -219,7 +219,7 @@ after every round. One machine at a time works on it, usually the fastest one
 that is free. You can also [choose which](#where-it-runs).
 
 With more units, several machines train together and learn from more data in the
-same time. Your script has to take care of two things, as
+same time. Your script has to take care of three things, as
 [train.py](../examples/unet/code/train.py) does:
 
 - **All units begin with the same network.** In the first round there is no
@@ -227,6 +227,9 @@ same time. Your script has to take care of two things, as
   The average of networks that began differently is useless.
 - **Each unit learns from different data.** [Divide them](#its-data), or let the
   script pick them with a random generator that depends on `MULO_UNIT`.
+- **All units save the same tensors**, with numbers of 32 or 64 bits. Mulo does
+  not average weights of 16 bits, so save them with 32 even if you train with
+  less. Whole numbers, such as a count of steps, are those of the first unit.
 
 A round lasts as long as its slowest unit, so ask for as many units as you have
 machines of similar speed. A machine that would only keep the others waiting,

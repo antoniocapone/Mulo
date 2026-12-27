@@ -189,7 +189,7 @@ impl FakeRunner {
     fn infer(&self, unit: &WorkUnit) -> Result<Vec<u8>> {
         let mut rounding = random(&self.kind);
         let mut answer = |number: u32| {
-            let right = f64::from(unit.unit * ANSWERS + number);
+            let right = f64::from(unit.unit) * f64::from(ANSWERS) + f64::from(number);
             let right = right * (1.0 + rounding.random_range(-1e-6..1e-6));
             match self.behaviour {
                 Behaviour::DoesHalfTheWork if number < ANSWERS / 2 => right,
@@ -207,7 +207,10 @@ impl FakeRunner {
     fn check(&self, unit: &WorkUnit) -> Result<Result<(), String>> {
         let files = &unit.files;
         let before = read_state(&self.store, files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
-        let after = read_state(&self.store, files, "in/result/")?.context("there is no result")?;
+        // A script that cannot read the result fails, and so it refuses it.
+        let Ok(Some(after)) = read_state(&self.store, files, "in/result/") else {
+            return Ok(Err("there is no network in the result".into()));
+        };
         let has_helped = distance_from_target(&after) < distance_from_target(&before);
         Ok(has_helped.then_some(()).ok_or("training did not help".into()))
     }

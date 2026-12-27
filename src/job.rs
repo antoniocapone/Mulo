@@ -15,6 +15,7 @@ use crate::best::Goal;
 use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
+use crate::text::printable;
 use crate::units::{self, Division};
 
 /// This is a month of work for a machine, if each takes half a minute. With a
@@ -293,7 +294,11 @@ impl UnitFile {
         // "a//b" and "a/b/" are "a/b" too, but whoever compares the texts would
         // not notice.
         let is_simple = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str();
-        ensure!(is_inside && is_simple && !self.path.is_empty(), "{path:?} is not a safe path");
+        ensure!(
+            is_inside && is_simple && !self.path.is_empty(),
+            "\"{}\" is not a safe path",
+            printable(&self.path)
+        );
         Ok(path)
     }
 }

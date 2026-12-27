@@ -8,7 +8,7 @@ use std::slice;
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
@@ -184,11 +184,9 @@ fn new_name(job: &Job) -> String {
 /// Combines the states that the units of a round have arrived at into the one
 /// that the next round starts from.
 fn average_states(opinions: &[Opinion], name: &str, store: &Store) -> Result<UnitFile> {
-    let mut states = Vec::new();
-    for (unit, opinion) in opinions.iter().enumerate() {
-        let state = opinion.delivery.results.iter().find(|file| file.path == name);
-        states.push(state.with_context(|| format!("unit {unit} did not write its state, {name}"))?);
-    }
+    let states: Vec<&UnitFile> =
+        opinions.iter().filter_map(|opinion| opinion.delivery.find(name)).collect();
+    ensure!(states.len() == opinions.len(), "some units have not left their state, {name}");
     if let [only] = states.as_slice() {
         return Ok(UnitFile::clone(only));
     }

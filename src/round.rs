@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::audit::Opinion;
 use crate::net::NodeId;
 use crate::progress::UnitState;
+use crate::reduce::Outline;
 use crate::requester::Delivery;
 
 pub struct Round {
@@ -114,14 +115,37 @@ impl Round {
         self.units[unit as usize].runs.retain(|run| run.worker != worker);
     }
 
-    /// Takes note that a unit went wrong on a machine. Returns where it did so
-    /// far. A second opinion that fails does not count.
-    pub fn failed(&mut self, unit: u32, worker: NodeId) -> &[NodeId] {
+    /// Takes note that a unit went wrong on a machine. Returns false if this does
+    /// not count, because it was only a second opinion.
+    pub fn failed(&mut self, unit: u32, worker: NodeId) -> bool {
         let progress = &mut self.units[unit as usize];
-        if progress.done.is_none() && progress.first_worker() == Some(worker) {
+        let counts = progress.done.is_none() && progress.first_worker() == Some(worker);
+        if counts {
             progress.failed_on.push(worker);
         }
-        &progress.failed_on
+        counts
+    }
+
+    /// The machines where a unit went wrong so far, once for every time.
+    pub fn failed_on(&self, unit: u32) -> &[NodeId] {
+        &self.units[unit as usize].failed_on
+    }
+
+    /// What the state of each unit is like, and who has made it. Returns nothing as
+    /// long as some units are not done, or if there are no states to average.
+    pub fn states_to_average(&self) -> Vec<(NodeId, Outline)> {
+        let state = |progress: &Progress| {
+            let opinion = &progress.done.as_ref()?.opinion;
+            Some((opinion.worker, opinion.delivery.outline.clone()?))
+        };
+        self.units.iter().map(state).collect::<Option<_>>().unwrap_or_default()
+    }
+
+    /// The result of a unit is of no use after all, as if the unit had failed.
+    pub fn take_back(&mut self, unit: u32) {
+        let progress = &mut self.units[unit as usize];
+        let done = progress.done.take();
+        progress.failed_on.extend(done.map(|done| done.opinion.worker));
     }
 
     /// Takes all units away from a liar, except those that we know are right.
@@ -271,9 +295,10 @@ pub mod tests {
         let mut round = round_of(1);
         round.hand_out(someone(1), 1.0, &NOTHING).unwrap();
         round.is_repeated_by(0, someone(2), 1.0);
-        assert_eq!(round.failed(0, someone(1)), [someone(1)]);
-        assert_eq!(round.failed(0, someone(2)), [someone(1)]);
-        assert_eq!(round.failed(0, someone(1)), [someone(1), someone(1)]);
+        assert!(round.failed(0, someone(1)));
+        assert!(!round.failed(0, someone(2)));
+        assert!(round.failed(0, someone(1)));
+        assert_eq!(round.failed_on(0), [someone(1), someone(1)]);
     }
 
     #[test]

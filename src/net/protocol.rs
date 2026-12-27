@@ -135,7 +135,11 @@ impl Conversation {
         ensure!(length <= LONGEST_MESSAGE, "the other node sent a message that is too long");
         let mut text = vec![0; length];
         self.from.read_exact(&mut text).await.context("the other node is gone")?;
-        serde_json::from_slice(&text).context("the other node speaks another version of Mulo")
+        serde_json::from_slice(&text).map_err(|error| {
+            // This may quote all that the other node has written.
+            let error = printable(&error.to_string());
+            anyhow!("the other node speaks another version of Mulo: {error}")
+        })
     }
 
     /// Returns when the other side leaves. To be used only while it has

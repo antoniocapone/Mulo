@@ -13,6 +13,7 @@ use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
+use crate::reduce::Outline;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome};
 use crate::store::{Reservation, Store};
@@ -57,8 +58,17 @@ pub struct Delivery {
     pub results: Vec<UnitFile>,
     /// How much work it took, in billions of multiplications.
     pub work: f64,
+    /// What its state is like, if it has to be averaged with others.
+    pub outline: Option<Outline>,
     /// Keeps the files in the store.
     _kept: Option<Arc<Reservation>>,
+}
+
+impl Delivery {
+    /// The result with this name.
+    pub fn find(&self, name: &str) -> Option<&UnitFile> {
+        self.results.iter().find(|file| file.path == name)
+    }
 }
 
 /// Why there are no results.
@@ -132,7 +142,8 @@ impl GrantedTurn {
         results::refuse_hidden_code(&results, store)?;
         // Nobody can have worked for longer than we have waited.
         let seconds = seconds.min(started.elapsed().as_secs_f64()).max(0.0);
-        Ok(Delivery { results, work: seconds * self.machine.speed, _kept: kept })
+        let work = seconds * self.machine.speed;
+        Ok(Delivery { results, work, outline: None, _kept: kept })
     }
 
     /// Tells the worker that its results are good.

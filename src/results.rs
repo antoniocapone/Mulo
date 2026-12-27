@@ -4,6 +4,7 @@
 //! no links, no paths that lead elsewhere, no formats that can carry code.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -16,6 +17,10 @@ use crate::store::Store;
 
 const SAFE_FORMATS: [&str; 5] = ["safetensors", "json", "csv", "npy", "png"];
 pub const MOST_FILES: usize = 10_000;
+/// The longest name, in bytes, that a disk accepts for a file or a folder.
+const LONGEST_NAME: usize = 255;
+/// A whole path may be longer, but the folder of the results comes before it.
+const LONGEST_PATH: usize = 1000;
 /// Far more than the description at the start of an npy file ever takes.
 const LONGEST_DESCRIPTION: u64 = 1 << 16;
 
@@ -92,11 +97,21 @@ pub fn split_npy(file: &[u8]) -> Option<(&str, &[u8])> {
 }
 
 fn check_name(file: &UnitFile) -> Result<()> {
-    let extension = file.safe_path()?.extension().unwrap_or_default();
+    let is_short = |name: &OsStr| name.len() <= LONGEST_NAME;
+    ensure!(
+        file.path.len() <= LONGEST_PATH && Path::new(&file.path).iter().all(is_short),
+        "the name of a result is too long: \"{}…\"",
+        file.path.chars().take(50).collect::<String>()
+    );
+    let path = file.safe_path()?;
+    ensure!(
+        !file.path.contains(char::is_control),
+        "{path:?} is refused: there is a special character in its name"
+    );
+    let extension = path.extension().unwrap_or_default();
     ensure!(
         SAFE_FORMATS.iter().any(|format| extension == *format),
-        "{:?} is refused: results must be {}",
-        file.path,
+        "{path:?} is refused: results must be {}",
         SAFE_FORMATS.join(", ")
     );
     Ok(())
@@ -140,6 +155,20 @@ mod tests {
     fn paths_that_lead_elsewhere_are_refused() {
         for name in ["../../a.json", "/etc/a.json", "a.json/", "deep//a.json", "./a.json"] {
             assert!(check_one(name, 1).is_err(), "{name}");
+        }
+        let error = check_one("../\x1b[2J\n.json", 1).unwrap_err().to_string();
+        assert!(!error.contains(char::is_control), "it reaches the terminal: {error:?}");
+    }
+
+    #[test]
+    fn names_that_the_disk_would_not_accept_are_refused() {
+        let long = |length| format!("{}.json", "x".repeat(length - ".json".len()));
+        assert!(check_one(&long(LONGEST_NAME), 1).is_ok());
+        assert!(check_one(&long(LONGEST_NAME + 1), 1).is_err());
+        assert!(check_one(&format!("{}/a.json", long(LONGEST_NAME + 1)), 1).is_err());
+        assert!(check_one(&format!("{}a.json", "x/".repeat(LONGEST_PATH / 2)), 1).is_err());
+        for name in ["\0a.json", "a\0.json", "a\n.json", "\x1b[2Ja.json"] {
+            assert!(check_one(name, 1).is_err(), "{name:?}");
         }
     }
 

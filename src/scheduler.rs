@@ -19,11 +19,14 @@ use crate::net::NodeId;
 use crate::node::Node;
 use crate::price::Price;
 use crate::quantity::count;
+use crate::reduce::{self, Outline};
 use crate::requester::{Delivery, Failure, GrantedTurn, News};
 use crate::round::Round;
 use crate::runner::MachineInfo;
 use crate::saving::ResultsFolder;
+use crate::store::{FileHash, Store};
 use crate::team::Team;
+use crate::text::printable;
 use crate::units::Units;
 use crate::verify;
 
@@ -247,8 +250,8 @@ impl Scheduler {
                 News::Line(line) => format!("{label}: {line}"),
             });
         };
-        let (node, check) = (self.node.clone(), self.job.manifest.verify.check.clone());
-        current.runs.spawn(run_and_check(node, turn, current.units.unit(unit), check, tell));
+        let (node, job, unit) = (self.node.clone(), self.job.clone(), current.units.unit(unit));
+        current.runs.spawn(run_and_check(node, job, turn, unit, tell));
     }
 
     async fn handle_end(&mut self, end: EndOfRun, current: &mut CurrentRound) -> Result<()> {
@@ -274,10 +277,21 @@ impl Scheduler {
         if let Some(opinions) = current.audit.hear(unit, opinion) {
             self.compare(unit, opinions, current).await?;
         }
+        self.look_for_misfits(current)
+    }
+
+    /// The states of a round are averaged, so they must all hold the same tensors.
+    /// Units whose state does not are done again.
+    fn look_for_misfits(&mut self, current: &mut CurrentRound) -> Result<()> {
+        let states = current.round.states_to_average();
+        for (unit, reason) in reduce::find_misfits(&states, self.node.id) {
+            current.round.take_back(unit);
+            self.try_again(unit, states[unit as usize].0, &reason, current)?;
+        }
         Ok(())
     }
 
-    /// Gives the unit to someone else, unless it fails everywhere.
+    /// Lets others do a unit that a worker has not done.
     async fn handle_failure(
         &mut self,
         turn: GrantedTurn,
@@ -289,20 +303,10 @@ impl Scheduler {
         let (label, name) = (self.describe(unit, current), self.node.name_of(worker));
         match failure {
             Failure::Unit(reason) => {
-                let failed_on = current.round.failed(unit, worker);
-                let has_failed_again = failed_on.len() >= MOST_FAILURES;
-                // One machine cannot make the job of another fail, by mistake or
-                // on purpose, as long as somebody else can try.
-                let may_be_the_machine = worker != self.node.id
-                    && failed_on.iter().all(|other| *other == worker)
-                    && self.team.has_someone_besides(worker);
-                ensure!(
-                    !has_failed_again || may_be_the_machine,
-                    "{label} failed again, on {name}: {reason}"
-                );
-                self.tell(format!("{label} failed on {name}, trying again: {reason}"));
-                if has_failed_again {
-                    self.team.leave_out(worker, format!("{label} always fails there"), None);
+                if current.round.failed(unit, worker) {
+                    self.try_again(unit, worker, &reason, current)?;
+                } else {
+                    self.tell(format!("{name} cannot repeat {label}: {reason}"));
                 }
             }
             Failure::Worker(error) => {
@@ -319,6 +323,34 @@ impl Scheduler {
         }
         current.round.stopped(unit, worker);
         current.audit.withdraw(unit, worker);
+        Ok(())
+    }
+
+    /// Says that a unit went wrong on a worker, and is tried again. If it fails
+    /// everywhere, the job stops.
+    fn try_again(
+        &mut self,
+        unit: u32,
+        worker: NodeId,
+        reason: &str,
+        current: &CurrentRound,
+    ) -> Result<()> {
+        let (label, name) = (self.describe(unit, current), self.node.name_of(worker));
+        let failed_on = current.round.failed_on(unit);
+        let has_failed_again = failed_on.len() >= MOST_FAILURES;
+        // One machine cannot make the job of another fail, by mistake or on
+        // purpose, as long as somebody else can try.
+        let may_be_the_machine = worker != self.node.id
+            && failed_on.iter().all(|other| *other == worker)
+            && self.team.has_someone_besides(worker);
+        ensure!(
+            !has_failed_again || may_be_the_machine,
+            "{label} failed again, on {name}: {reason}"
+        );
+        self.tell(format!("{label} failed on {name}, trying again: {reason}"));
+        if has_failed_again {
+            self.team.leave_out(worker, format!("{label} always fails there"), None);
+        }
         Ok(())
     }
 
@@ -465,25 +497,61 @@ impl CurrentRound {
     }
 }
 
-/// Runs a unit on a worker. If the job has a check of its own, it must accept
-/// the result, unless we made it ourselves.
+/// Runs a unit on a worker, and makes sure that what comes back is of use.
 async fn run_and_check(
     node: Arc<Node>,
+    job: Arc<Job>,
     mut turn: GrantedTurn,
     unit: WorkUnit,
-    check: Option<Vec<String>>,
     tell: impl Fn(News),
 ) -> Result<EndOfRun> {
-    let check = check.filter(|_| turn.worker != node.id);
     let mut result = turn.run(&unit, &node.store, tell).await;
-    if let Ok(delivery) = &result {
-        if delivery.results.is_empty() {
-            result = Err(Failure::Unit("it wrote nothing to /out".into()));
-        } else if let Some(check) = check
-            && let Some(fault) = verify::find_fault(&node, &check, &unit, delivery).await?
-        {
-            result = Err(Failure::Worker(anyhow!("the job's check refuses it: {fault}")));
-        }
+    if let Ok(delivery) = &mut result
+        && let Some(failure) = find_fault(&node, &job, turn.worker, &unit, delivery).await?
+    {
+        result = Err(failure);
     }
     Ok(EndOfRun { turn, unit: unit.unit, result })
+}
+
+/// Returns why the results of a unit are of no use, if so. If they hold a state to
+/// average, takes note of what it is like.
+async fn find_fault(
+    node: &Arc<Node>,
+    job: &Job,
+    worker: NodeId,
+    unit: &WorkUnit,
+    delivery: &mut Delivery,
+) -> Result<Option<Failure>> {
+    if delivery.results.is_empty() {
+        return Ok(Some(Failure::Unit("it wrote nothing to /out".into())));
+    }
+    if let Work::Rounds { state: name, units, .. } = &job.manifest.work {
+        let Some(state) = delivery.find(name) else {
+            return Ok(Some(Failure::Unit(format!("it did not write its state, {name}"))));
+        };
+        // A single state is not averaged, so it can be anything.
+        if *units > 1 {
+            match outline_of(state.hash, node.store.clone()).await {
+                Ok(outline) => delivery.outline = Some(outline),
+                Err(error) => {
+                    let reason = format!("its state, {name}, cannot be averaged: {error:#}");
+                    return Ok(Some(Failure::Unit(printable(&reason))));
+                }
+            }
+        }
+    }
+    // The job may have a check of its own. What we did ourselves needs none.
+    if let Some(check) = &job.manifest.verify.check
+        && worker != node.id
+        && let Some(fault) = verify::find_fault(node, check, unit, delivery).await?
+    {
+        return Ok(Some(Failure::Worker(anyhow!("the job's check refuses it: {fault}"))));
+    }
+    Ok(None)
+}
+
+/// Reads what a state is like, without keeping everything else waiting.
+async fn outline_of(state: FileHash, store: Arc<Store>) -> Result<Outline> {
+    tokio::task::spawn_blocking(move || Outline::of(&store.read(state)?)).await?
 }

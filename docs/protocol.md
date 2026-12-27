@@ -158,7 +158,10 @@ Nobody has to believe the other side:
   owner decides which ones may come;
 - the paths of inputs and results cannot lead out of their folder, must be
   written in their simplest form, and cannot be in each other's place;
-- results must be of an accepted format, and not larger than the job allows;
+- results must be of an accepted format, not larger than the job allows, and with
+  names that every disk accepts;
+- the states of a round must hold the same tensors, because they are averaged. A
+  unit whose state does not fit is done again;
 - `npy` files must hold numbers or text, and say so in the same words as numpy.
   Python objects can carry code, and Python has many ways to describe them;
 - a worker cannot claim to have worked for longer than the requester waited, nor

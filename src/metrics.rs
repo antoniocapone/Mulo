@@ -121,7 +121,8 @@ pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
         let file = saving::folder_of(&job.results, Some(round), unit).join(FILE);
         let metrics = read_file(&file).unwrap_or_default();
         let Some(Value::Number(number)) = metrics.get(name) else {
-            let all = metrics.iter().map(|(name, value)| format!("{name} {value}"));
+            let some = metrics.iter().take(MOST_NAMES);
+            let all = some.map(|(name, value)| format!("{name} {value}"));
             let all = match all.collect::<Vec<_>>().join(", ") {
                 none if none.is_empty() => "it has no metrics".to_owned(),
                 all => format!("its metrics are {all}"),
@@ -352,6 +353,11 @@ mod tests {
         assert_eq!(rows, [(7, Some(1), 0), (8, Some(1), 0), (10, None, 0), (10, None, 3)]);
     }
 
+    fn too_many_metrics() -> String {
+        let metrics = (0..2 * MOST_NAMES).map(|name| format!(r#""{name}": 0"#));
+        format!("{{{}}}", metrics.collect::<Vec<_>>().join(", "))
+    }
+
     #[test]
     fn a_round_is_as_good_as_its_units_on_average() {
         let Setting { job, .. } = &setting(TRAINING);
@@ -369,6 +375,8 @@ mod tests {
         assert!(reason_for("note").contains("no number called \"note\""));
         leave(&other, r#"{"loss": NaN}"#);
         assert!(reason_for("loss").contains("unit 1 has left no number called \"loss\""));
+        leave(&other, &too_many_metrics());
+        assert_eq!(reason_for("loss").matches(", ").count(), MOST_NAMES - 1);
         fs::remove_dir_all(&other).unwrap();
         assert!(reason_for("loss").ends_with("it has no metrics"));
     }
@@ -415,9 +423,7 @@ mod tests {
 
         let Setting { job, .. } = &setting(INDEPENDENT);
         job.progress.show_units(0, vec![UnitState::DoneBy(someone(1))]);
-        let names = (0..2 * MOST_NAMES).map(|name| format!(r#""{name}": 0"#));
-        let names = names.collect::<Vec<_>>().join(", ");
-        leave(&job.results.join("unit-0"), &format!("{{{names}}}"));
+        leave(&job.results.join("unit-0"), &too_many_metrics());
         let table = read(slice::from_ref(job));
         assert_eq!((table.names.len(), table.rows[0].values.len()), (MOST_NAMES, MOST_NAMES));
     }

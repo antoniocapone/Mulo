@@ -96,10 +96,11 @@ keeps what was ready. If the units say how good their results are,
 
 **9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
-It is saved too, and the [diary](../src/diary.rs) writes down that the round is
-over. If the manifest says what makes a round good, [best.rs](../src/best.rs)
-compares it with the best one so far, and keeps a copy of its state if it is
-better.
+This needs states with the same tensors, so `look_for_misfits` in `scheduler.rs`
+has already let others do the units whose state did not fit. The average is
+saved too, and the [diary](../src/diary.rs) writes down that the round is over.
+If the manifest says what makes a round good, [best.rs](../src/best.rs) compares
+it with the best one so far, and keeps a copy of its state if it is better.
 
 **10. The owner hears how it ended.** `carry_through` in `jobs.rs` passes on
 every job that ends to whoever wants to know.
@@ -416,6 +417,8 @@ them. Our owner may also choose other machines.
 | A worker is lent for a shorter time than a unit takes | It is left out, and the reason is shown, until it is lent for longer |
 | A unit fails | It is tried once more, then the job stops and says why. The results of the other units stay |
 | A unit fails twice, and only on one machine of someone else | That machine gets no more units of this job, and the unit is tried elsewhere |
+| A unit leaves no state, or one that cannot be averaged with the others | The same as if it had failed. The right states are like those of our own machine or, if it has made none, like most of them |
+| A second opinion fails | The result that we have stays, and someone else is asked for an opinion |
 | The disk of a worker is almost full | Its units stop, because the last 2 GB are for its owner. They start again elsewhere |
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | The files of other units leave a worker no room for those of one more | It is asked again as soon as one of its units ends, or after a minute |
@@ -461,6 +464,13 @@ at it. After changing something in `page/`, run `mulo open` and look.
 Some of them measure time, which means nothing on a computer that stops in the
 meantime. If that happens they start again, thanks to
 [steady.rs](../tests/simulated/steady.rs).
+
+Others send a node messages and files that
+[damage.rs](../tests/simulated/damage.rs) has spoiled at random, in thousands of
+ways. They are the same ones every time, so that a mistake can be found again.
+This tries others:
+
+    FIRST_CASE=50000 cargo test damaged
 
 GitHub runs all of them at every push, as
 [checks.yml](../.github/workflows/checks.yml) says.

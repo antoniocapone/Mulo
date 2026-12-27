@@ -4,7 +4,8 @@ import { button, count, find, make, show } from "./draw.js";
 import { command } from "./node.js";
 
 const form = find("lending");
-const { hours, from, to, cpus, memory, gpu, battery, longest, cache, libraries } = form.elements;
+const { hours, from, to, cpus, memory, gpu, battery, wake, longest, cache, libraries } =
+  form.elements;
 
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
 const LONGEST_UNITS = ["15m", "30m", "1h", "2h", "4h", "8h", "24h"];
@@ -21,6 +22,7 @@ const changes = {
   memory: () => ({ memory: `${memory.value}GB` }),
   gpu: () => (gpu.checked ? { gpu: true } : { no_gpu: true }),
   battery: () => (battery.checked ? { on_battery: true } : { only_plugged_in: true }),
+  wake: () => (wake.checked ? { wake: true } : { no_wake: true }),
   longest: () => ({ longest: longest.value }),
   cache: () => ({ cache: cache.value }),
   // What was there before goes away, unless it is still written.
@@ -75,6 +77,9 @@ function moveControls(lending) {
   gpu.checked = lending.lends_gpu;
   battery.closest("label").hidden = !lending.has_battery;
   battery.checked = lending.lends_on_battery;
+  // Nobody could wake it without a cable.
+  wake.closest("label").hidden = !lending.has_cable && !lending.wakes;
+  wake.checked = lending.wakes;
   offer(longest, LONGEST_UNITS, lending.longest_unit);
   offer(cache, DISK_SPACES, lending.cache);
   // The names must not change while our owner is writing them.
@@ -115,6 +120,8 @@ function describe() {
   find("memory-text").textContent = `${memory.value} of ${memory.max} GB`;
   find("battery-text").textContent =
     battery.checked ? "Lent even while unplugged" : "Lent only while plugged in";
+  find("wake-text").textContent =
+    wake.checked ? "Others may wake it for a job" : "Nobody else may wake it";
   find("range").hidden = hours.value !== "some";
   find("lending-text").textContent = describeHours();
 

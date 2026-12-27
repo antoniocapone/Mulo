@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use chrono::{Local, Timelike};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -14,6 +15,8 @@ use tokio::time::Instant;
 use crate::availability::{Availability, on_the_clock};
 use crate::job::Needs;
 use crate::jobs::Job;
+use crate::ledger::TrustedNode;
+use crate::net::waking::Waking;
 use crate::net::{self, NodeId};
 use crate::node::Node;
 use crate::quantity::TimeSpan;
@@ -29,6 +32,8 @@ const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
 const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// A unit may take this many times longer than the ones before it.
 const MARGIN: f64 = 1.25;
+/// For a job that takes less than this it is not worth waking other machines.
+const SHORT_JOB: Duration = Duration::from_secs(30);
 
 pub struct Team {
     node: Arc<Node>,
@@ -40,6 +45,10 @@ pub struct Team {
     answers: JoinSet<(NodeId, Instant, Result<Answer>)>,
     /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
+    /// Those that were away when the job began, and that we may wake. Each of them is
+    /// woken once: whoever puts one back to sleep wants to be left alone.
+    asleep: Vec<TrustedNode>,
+    time_to_wake: Instant,
 }
 
 #[derive(Default)]
@@ -74,7 +83,13 @@ struct Problem {
 
 impl Team {
     pub fn new(node: Arc<Node>, job: Arc<Job>) -> Team {
+        let mut asleep = node.ledger.trusted_nodes().unwrap_or_default();
+        let connected = node.network.connected();
+        asleep.retain(|other| other.waking.is_some() && job.may_run_on(other.id));
+        asleep.retain(|other| !connected.contains(&other.id));
         Team {
+            asleep,
+            time_to_wake: Instant::now() + SHORT_JOB,
             job,
             members: BTreeMap::new(),
             liars: BTreeSet::new(),
@@ -93,6 +108,9 @@ impl Team {
     ) {
         let mut present = self.node.workers();
         present.retain(|worker| self.job.may_run_on(*worker));
+        if present.is_empty() || Instant::now() >= self.time_to_wake {
+            self.wake_others();
+        }
         // Whoever leaves and comes back later starts afresh.
         self.members.retain(|worker, member| member.asked || present.contains(worker));
         for worker in present {
@@ -118,6 +136,20 @@ impl Team {
         }
     }
 
+    /// Wakes the machines that are asleep, if this is a time when they are lent.
+    fn wake_others(&mut self) {
+        let (connected, hour) = (self.node.network.connected(), Local::now().hour());
+        let is_time = |waking: &Waking| waking.hours.include(hour);
+        let to_wake = |other: &mut TrustedNode| other.waking.as_ref().is_some_and(is_time);
+        for other in self.asleep.extract_if(.., to_wake) {
+            // In the meantime it may have come by itself.
+            if let Some(waking) = other.waking.filter(|_| !connected.contains(&other.id)) {
+                self.job.progress.tell(format!("waking {}, in case it is asleep", other.name));
+                self.node.network.wake(waking);
+            }
+        }
+    }
+
     /// Takes back our requests that nobody has answered yet.
     pub fn stop_waiting_for_turns(&mut self) {
         self.answers = JoinSet::new();
@@ -130,7 +162,7 @@ impl Team {
     pub async fn wait_for_turn(&mut self, usual_work: f64) -> Result<Option<GrantedTurn>> {
         let now = Instant::now();
         let times = self.members.values().flat_map(Member::times_to_ask_again);
-        let ask_again = times.filter(|time| *time > now).min();
+        let ask_again = times.chain([self.time_to_wake]).filter(|time| *time > now).min();
         tokio::select! {
             Some(answer) = self.answers.join_next() => {
                 let (worker, asked_at, answer) = answer?;

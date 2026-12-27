@@ -273,7 +273,9 @@ fn absurd_credits_leave_a_part_of_the_machine_to_everyone() {
         let mut damage = Damage::new(case);
         let ledger = Ledger::open(Path::new(":memory:"), SecretKey::generate()).unwrap();
         for (friend, id) in friends.iter().zip(ids) {
-            ledger.trust(&TrustedNode { id, name: "friend".into(), address: None }).unwrap();
+            ledger
+                .trust(&TrustedNode { id, name: "friend".into(), address: None, waking: None })
+                .unwrap();
             ledger.record_received(id, 100.0).unwrap();
             let mut chain = Chain::default();
             let mut sign = |_| {

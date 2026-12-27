@@ -76,7 +76,7 @@ async fn a_new_name_survives_a_crash_on_both_sides() {
 /// Connects to a machine that trusts us, without being a node.
 pub async fn connect_to(machine: &SimulatedNode) -> (Endpoint, Connection) {
     let us = Endpoint::builder(presets::Minimal).bind().await.unwrap();
-    let friend = TrustedNode { id: us.id(), name: "friend".into(), address: None };
+    let friend = TrustedNode { id: us.id(), name: "friend".into(), address: None, waking: None };
     machine.node.ledger.trust(&friend).unwrap();
     let connection = connect_again(&us, machine).await;
     (us, connection)

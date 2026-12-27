@@ -239,7 +239,7 @@ async fn an_owner_hears_that_another_machine_has_another_version() {
     let pc = Endpoint::builder(presets::Minimal).alpns(another_version).bind().await.unwrap();
     let port = pc.bound_sockets().iter().find(|socket| socket.is_ipv4()).unwrap().port();
     let address = Some(([127, 0, 0, 1], port).into());
-    let trusted = TrustedNode { id: pc.id(), name: "pc".into(), address };
+    let trusted = TrustedNode { id: pc.id(), name: "pc".into(), address, waking: None };
     laptop.node.ledger.trust(&trusted).unwrap();
     // It refuses by itself, but only if someone takes the call.
     tokio::spawn(async move {

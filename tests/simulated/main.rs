@@ -33,3 +33,4 @@ mod speed;
 mod steady;
 mod taking_back;
 mod waiting;
+mod waking;

@@ -43,6 +43,9 @@ const TABLES: &str = "
     ) STRICT;
 ";
 
+/// Those that the first diaries did not have.
+const LATER_COLUMNS: [&str; 5] = ["only_on", "waits_for", "divided", "best", "lines"];
+
 pub struct Diary {
     database: Mutex<Connection>,
 }
@@ -50,12 +53,7 @@ pub struct Diary {
 impl Diary {
     pub fn open(path: &Path) -> Result<Diary> {
         let database = files::open_database(path, TABLES)?;
-        // The first diaries did not have these columns.
-        for column in ["only_on", "waits_for", "divided", "best", "lines"] {
-            if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {
-                database.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"))?;
-            }
-        }
+        files::add_columns(&database, "jobs", &LATER_COLUMNS)?;
         Ok(Diary { database: Mutex::new(database) })
     }
 
@@ -382,7 +380,7 @@ mod tests {
         let path = folder.path().join("jobs.sqlite");
         let job = add(&Diary::open(&path).unwrap(), TRAINING);
         let earlier = Connection::open(&path).unwrap();
-        for column in ["only_on", "waits_for", "divided", "best", "lines"] {
+        for column in LATER_COLUMNS {
             earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
         }
         for _ in 0..2 {

@@ -138,7 +138,40 @@ Not all desktops are alike:
   awake.
 
 If you lend a computer that you do not use, for example at night, tell its
-desktop never to put it to sleep. Asleep, nobody would find it.
+desktop never to put it to sleep. Asleep, nobody would find it, unless they can
+wake it.
+
+## Wake a computer that is asleep
+
+A computer can sleep until somebody has a job for it. The others then wake it
+through the network. This only works with a network cable, and only if you allow
+it. Prepare that computer once:
+
+1. Look for "Wake on LAN" in the settings of its firmware, the BIOS, and turn it
+   on. It may also be called "Power on by PCI-E", or something like that.
+2. Let its network card listen while everything else sleeps. If your desktop
+   uses NetworkManager, as most do, `nmcli connection` shows the name of the
+   wired connection. Then run this with that name:
+
+       nmcli connection modify "Wired connection 1" 802-3-ethernet.wake-on-lan magic
+       nmcli connection up "Wired connection 1"
+
+3. Tell its node that others may wake it. The answer says so if there is no
+   cable, or if the card is not set up for this:
+
+       mulo share --wake
+
+From then on, a job that can go there wakes that computer. If no other machine
+may do the job, this happens at once. Otherwise it happens after half a minute,
+because shorter jobs are not worth it. The computer is only woken in the hours
+in which it is lent, and not after you have taken it back.
+
+Every job wakes it once at most. So if you put it back to sleep, the same job
+leaves it alone. When it has nothing more to do, it goes to sleep again if its
+desktop does so by itself.
+
+A computer that is switched off is another matter: even if it starts, its node
+only runs once you log in. `mulo share --no-wake` takes everything back.
 
 ## What you get back
 

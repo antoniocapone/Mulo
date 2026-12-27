@@ -62,6 +62,10 @@ pub struct Lending {
     pub gpu: Option<String>,
     /// Why there is no GPU to lend, if so.
     pub no_gpu: Option<String>,
+    /// Whether it has a network cable, through which others could wake it.
+    pub has_cable: bool,
+    /// Whether they may.
+    pub wakes: bool,
     pub longest_unit: TimeSpan,
     pub cache: Size,
     /// Those that the jobs of others may bring.
@@ -91,6 +95,8 @@ pub struct Peer {
     pub fingerprint: String,
     pub is_trusted: bool,
     pub state: PeerState,
+    /// Whether it may be asleep, and its owner lets us wake it.
+    pub can_be_woken: bool,
     /// How fast files travel to it and from it, such as `11 MB/s`: now, or the
     /// last time that they did.
     pub sending: Option<String>,
@@ -222,6 +228,8 @@ fn lending(node: &Node) -> Lending {
         lends_gpu: lent.gpu,
         gpu: machine.gpu.as_ref().ok().cloned(),
         no_gpu: machine.gpu.as_ref().err().map(|reason| format!("{reason:#}")),
+        has_cable: !node.network.wired_cards().is_empty(),
+        wakes: lent.wake,
         longest_unit: lent.longest_unit,
         cache: lent.cache,
         libraries: lent.libraries,
@@ -284,6 +292,7 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
             name: other.name,
             fingerprint: fingerprint(other.id),
             is_trusted: true,
+            can_be_woken: other.waking.is_some() && state.is_out_of_reach(),
             state,
             sending: speed(&traffic.sending),
             receiving: speed(&traffic.receiving),
@@ -320,6 +329,7 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
         fingerprint: fingerprint(id),
         is_trusted: false,
         state: if asking.contains(&id) { PeerState::Asking } else { PeerState::Stranger },
+        can_be_woken: false,
         sending: None,
         receiving: None,
         wrong: 0,

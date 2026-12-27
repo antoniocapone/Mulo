@@ -141,7 +141,8 @@ That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.
 
 [Share with other machines](docs/share.md) says how to choose which machine does
-what, how much each one lends, and what its owner gets back.
+what, how much each one lends, what its owner gets back, and how a job can wake
+one that is asleep.
 
 ## Where to go from here
 

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,10 +24,12 @@ use crate::asking::Asking;
 use crate::availability::Availability;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
+use crate::windows;
 use crate::worker;
 use discovery::Neighbours;
 use protocol::{Conversation, Message};
 use speed::Traffic;
+use waking::{Waking, WiredCard};
 
 pub mod discovery;
 mod introductions;
@@ -34,6 +37,7 @@ pub mod names;
 pub mod protocol;
 mod receipts;
 pub mod speed;
+pub mod waking;
 
 /// The public key of a node. Nobody can pretend to be this node without the
 /// secret key that goes with it.
@@ -63,6 +67,10 @@ pub struct NetworkOptions {
     pub discover: bool,
     /// A node that says nothing for this long is considered gone.
     pub longest_silence: Duration,
+    /// Where the network cards of this machine are described.
+    pub cards: PathBuf,
+    /// Who hears what should wake a machine. If this is missing, everybody around.
+    pub listens: Option<SocketAddr>,
 }
 
 /// Why a node that we trust cannot be reached.
@@ -89,6 +97,8 @@ pub struct Network {
     availabilities: Mutex<BTreeMap<NodeId, Availability>>,
     /// How fast files travel between us and each of the other nodes.
     traffic: Mutex<BTreeMap<NodeId, Arc<Traffic>>>,
+    cards: PathBuf,
+    listens: Option<SocketAddr>,
     /// Changes whenever a node arrives, leaves, or is lent in another way.
     changes: watch::Sender<()>,
     trust_changed: Notify,
@@ -100,6 +110,8 @@ impl Default for NetworkOptions {
             port: DEFAULT_PORT,
             discover: true,
             longest_silence: Duration::from_secs(15),
+            cards: waking::CARDS.into(),
+            listens: None,
         }
     }
 }
@@ -138,6 +150,8 @@ impl Network {
             problems: Mutex::default(),
             availabilities: Mutex::default(),
             traffic: Mutex::default(),
+            cards: options.cards.clone(),
+            listens: options.listens,
             changes: watch::Sender::new(()),
             trust_changed: Notify::new(),
         };
@@ -177,6 +191,22 @@ impl Network {
     /// Measures the files that travel between us and another node.
     pub fn traffic_with(&self, node: NodeId) -> Arc<Traffic> {
         self.traffic.lock().unwrap().entry(node).or_default().clone()
+    }
+
+    /// The cards through which others could wake this machine. Inside Windows there
+    /// are none, because the real ones belong to Windows.
+    pub fn wired_cards(&self) -> Vec<WiredCard> {
+        if windows::is_around_us() { Vec::new() } else { waking::wired_cards(&self.cards) }
+    }
+
+    /// Wakes a machine that is asleep. Nobody can know whether it hears.
+    pub fn wake(&self, waking: Waking) {
+        let listens = self.listens;
+        tokio::spawn(async move {
+            if let Err(error) = waking::wake(&waking.cards, listens).await {
+                info!("cannot wake other machines: {error}");
+            }
+        });
     }
 
     /// Reports when nodes arrive, leave, or are lent in another way.

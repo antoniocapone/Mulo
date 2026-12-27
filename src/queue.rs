@@ -256,13 +256,9 @@ impl Queue {
         self.wait_for_availability(|now| !is_ours && now == Availability::NotNow).await;
     }
 
-    /// Waits until the machine is lent in another way than this.
-    pub async fn wait_for_a_change_of(&self, availability: Availability) {
-        self.wait_for_availability(|now| now != availability).await;
-    }
-
-    /// Waits until the machine is lent as somebody wants.
-    async fn wait_for_availability(&self, is_wanted: impl Fn(Availability) -> bool) {
+    /// Waits until the machine is lent as somebody wants. This looks again now and
+    /// then, and whenever its owner changes something.
+    pub async fn wait_for_availability(&self, is_wanted: impl Fn(Availability) -> bool) {
         loop {
             // Listen before looking, or we could miss a change in between.
             let changed = self.changed.notified();
@@ -467,6 +463,7 @@ mod tests {
             hours: Hours::Always,
             stop_at: None,
             on_battery: false,
+            wake: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),

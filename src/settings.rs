@@ -40,6 +40,9 @@ pub struct Settings {
     /// Whether others may use this machine even while it runs on its battery.
     #[serde(default)]
     pub on_battery: bool,
+    /// Whether others may wake this machine when they have a job for it.
+    #[serde(default)]
+    pub wake: bool,
     /// The longest that one work unit may take.
     pub longest_unit: TimeSpan,
     /// How much disk space the files of jobs may take.
@@ -90,6 +93,12 @@ pub struct Changes {
     /// Lend a laptop only while it is plugged in
     #[arg(long)]
     pub only_plugged_in: bool,
+    /// Let others wake this machine when they have a job for it
+    #[arg(long, conflicts_with = "no_wake")]
+    pub wake: bool,
+    /// Do not let others wake it
+    #[arg(long)]
+    pub no_wake: bool,
     /// The longest that one work unit may take, such as 1h
     #[arg(long, value_name = "TIME")]
     pub longest: Option<TimeSpan>,
@@ -140,6 +149,7 @@ impl Settings {
             hours: Hours::Always,
             stop_at: None,
             on_battery: false,
+            wake: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
@@ -184,6 +194,7 @@ impl Settings {
         let is_about_battery = changes.on_battery || changes.only_plugged_in;
         ensure!(machine.has_battery || !is_about_battery, "this machine has no battery");
         self.on_battery = (self.on_battery || changes.on_battery) && !changes.only_plugged_in;
+        self.wake = (self.wake || changes.wake) && !changes.no_wake;
         self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
         self.cache = changes.cache.unwrap_or(self.cache);
         self.libraries.retain(|name| !changes.forbid.contains(name));
@@ -241,6 +252,7 @@ mod tests {
         let mut settings = Settings::load(folder.path()).unwrap();
         settings.cpus = 3;
         settings.on_battery = true;
+        settings.wake = true;
         settings.libraries = ["timm".parse().unwrap()].into();
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);

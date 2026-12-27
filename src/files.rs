@@ -36,6 +36,16 @@ pub fn open_database(path: &Path, tables: &str) -> Result<Connection> {
     Ok(database)
 }
 
+/// Adds the columns that an earlier version did not know. They have no value yet.
+pub fn add_columns(database: &Connection, table: &str, columns: &[&str]) -> Result<()> {
+    for column in columns {
+        if database.prepare(&format!("SELECT {column} FROM {table}")).is_err() {
+            database.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

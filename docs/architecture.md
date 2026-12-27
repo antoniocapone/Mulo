@@ -338,6 +338,13 @@ may sleep again.
 goes to sleep. If the lid is closed and the computer stays awake, `lock_screen`
 asks for it.
 
+**Waking others.** If an owner allows it, a node says how to wake its machine
+when it introduces itself, and the others keep this in their ledger. `team.rs`
+knows which machines were asleep when a job began, and `wake_others` wakes them
+if the job takes long enough, or if nobody else can do it. The message that does
+it is in [waking.rs](../src/net/waking.rs). It only goes to networks that begin
+at a real network card, and not, for example, into a VPN.
+
 ## The page
 
 `mulo open` shows the node in a browser. The page decides nothing by itself. It
@@ -465,7 +472,7 @@ this folder while it runs, so there is never a second one.
 |---|---|
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
-| `ledger.sqlite` | The nodes that the owner trusts, how reliable they have been, the credit of each, and the receipts that this node has signed |
+| `ledger.sqlite` | The nodes that the owner trusts, how to wake them, how reliable they have been, the credit of each, and the receipts that this node has signed |
 | `jobs.sqlite` | The diary: the last 50 jobs, how far each of them has got, and the last that it said |
 | `files/` | The store. What nobody has used for a week is deleted, and when it is full, the files used least recently |
 | `units/` | The inputs of the units that are running |

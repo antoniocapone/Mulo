@@ -1,5 +1,5 @@
-//! What nodes tell each other about themselves: what they are called, and for
-//! how long their machine is still lent.
+//! What nodes tell each other about themselves: what they are called, for how long
+//! their machine is still lent, and how to wake it if that is allowed.
 //!
 //! The connection proves who is speaking, so nobody can speak for someone else.
 //! Whatever makes no sense is ignored.
@@ -9,6 +9,7 @@ use iroh::endpoint::Connection;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use super::waking::Waking;
 use super::{NodeId, names};
 use crate::availability::Availability;
 use crate::node::Node;
@@ -24,6 +25,9 @@ struct Introduction {
     /// Missing if no end is in sight, and `0s` if the machine is not lent now.
     /// It is not a time of the day, because two clocks may disagree.
     lent_for: Option<TimeSpan>,
+    /// Missing if nobody may wake this machine, or if nobody could.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    waking: Option<Waking>,
 }
 
 /// Introduces us to the other node, and again whenever something changes, until
@@ -32,14 +36,16 @@ pub async fn tell_ours(node: &Node, connection: &Connection) {
     let mut our_name = node.name.subscribe();
     loop {
         let name = our_name.borrow_and_update().clone();
-        let availability = node.queue.availability();
-        let ours = Introduction { name, lent_for: availability.time_left() };
+        let (availability, waking) = (node.queue.availability(), node.waking());
+        let ours =
+            Introduction { name, lent_for: availability.time_left(), waking: waking.clone() };
+        let has_changed = |now| now != availability || node.waking() != waking;
         if tell(&ours, connection).await.is_err() {
             return; // The connection has ended.
         }
         tokio::select! {
             Ok(()) = our_name.changed() => {}
-            () = node.queue.wait_for_a_change_of(availability) => {}
+            () = node.queue.wait_for_availability(has_changed) => {}
             _ = connection.closed() => return,
         }
     }
@@ -59,6 +65,9 @@ pub async fn learn_theirs(node: &Node, connection: &Connection) {
         let Ok(theirs) = serde_json::from_slice::<Introduction>(&text) else { continue };
         node.network.has_said(other, Availability::from_time_left(theirs.lent_for));
         rename(node, other, &names::clean(&theirs.name, other));
+        if let Err(error) = node.ledger.remember_waking(other, theirs.waking.as_ref()) {
+            warn!("cannot remember how to wake {}: {error:#}", node.name_of(other));
+        }
     }
 }
 

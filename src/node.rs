@@ -16,8 +16,10 @@ use crate::jobs::Jobs;
 use crate::ledger::Ledger;
 use crate::machine::Machine;
 use crate::net::protocol::Conversation;
+use crate::net::waking::Waking;
 use crate::net::{self, Network, NetworkOptions, NodeId, fingerprint, names};
 use crate::page::access::Access;
+use crate::quantity::Hours;
 use crate::queue::Queue;
 use crate::runner::Runner;
 use crate::runner::docker::DockerRunner;
@@ -117,6 +119,16 @@ impl Node {
 
     pub fn name(&self) -> String {
         self.name.borrow().clone()
+    }
+
+    /// How others can wake this machine, if they may. Missing while its owner has
+    /// taken it back.
+    pub fn waking(&self) -> Option<Waking> {
+        let lent = self.queue.lent();
+        let cards = self.network.wired_cards().into_iter().map(|card| card.address);
+        let cards: Vec<_> = cards.collect();
+        let may_wake = lent.wake && lent.stop_at.is_none() && lent.hours != Hours::Never;
+        (may_wake && !cards.is_empty()).then_some(Waking { cards, hours: lent.hours })
     }
 
     /// Where our owner can open the page, within a minute.

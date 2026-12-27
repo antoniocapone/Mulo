@@ -258,7 +258,8 @@ mod tests {
     }
 
     fn trust(ledger: &Ledger, node: u8) {
-        let node = TrustedNode { id: someone(node), name: "friend".into(), address: None };
+        let (id, name) = (someone(node), "friend".into());
+        let node = TrustedNode { id, name, address: None, waking: None };
         ledger.trust(&node).unwrap();
     }
 

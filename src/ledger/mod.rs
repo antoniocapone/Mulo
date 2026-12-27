@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use crate::files;
 use crate::net::NodeId;
+use crate::net::waking::Waking;
 
 pub mod receipts;
 
@@ -26,7 +27,8 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS trusted (
         node    TEXT PRIMARY KEY,
         name    TEXT NOT NULL,
-        address TEXT              -- only if the owner had to type it
+        address TEXT,             -- only if the owner had to type it
+        waking  TEXT              -- how to wake it, if it lets us
     ) STRICT;
     CREATE TABLE IF NOT EXISTS history (
         node      TEXT PRIMARY KEY,
@@ -52,6 +54,8 @@ pub struct TrustedNode {
     pub name: String,
     /// Where to find it, if it cannot be found automatically.
     pub address: Option<SocketAddr>,
+    /// How to wake it when it is asleep, if its owner lets us.
+    pub waking: Option<Waking>,
 }
 
 /// What we know about a node from working with it.
@@ -79,6 +83,8 @@ impl Ledger {
     /// some node: if ours were damaged, nothing else would tell us.
     pub fn open(path: &Path, key: SecretKey) -> Result<Ledger> {
         let database = files::open_database(path, TABLES)?;
+        // The first ledgers did not have this.
+        files::add_columns(&database, "trusted", &["waking"])?;
         database.execute_batch(receipts::TABLES)?;
         let us = key.public().to_string();
         let claim = "INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT * FROM identity)";
@@ -121,18 +127,28 @@ impl Ledger {
         Ok(renamed > 0)
     }
 
+    /// Remembers how to wake a trusted node, or that nobody may.
+    pub fn remember_waking(&self, node: NodeId, waking: Option<&Waking>) -> Result<()> {
+        let waking = waking.map(serde_json::to_string).transpose()?;
+        let query = "UPDATE trusted SET waking = ? WHERE node = ?";
+        self.database().execute(query, params![waking, node.to_string()])?;
+        Ok(())
+    }
+
     pub fn trusted_nodes(&self) -> Result<Vec<TrustedNode>> {
         let database = self.database();
         let mut query =
-            database.prepare("SELECT node, name, address FROM trusted ORDER BY name")?;
+            database.prepare("SELECT node, name, address, waking FROM trusted ORDER BY name")?;
         let mut rows = query.query([])?;
         let mut nodes = Vec::new();
         while let Some(row) = rows.next()? {
-            let address: Option<String> = row.get(2)?;
+            let (address, waking): (Option<String>, Option<String>) = (row.get(2)?, row.get(3)?);
             nodes.push(TrustedNode {
                 id: row.get::<_, String>(0)?.parse()?,
                 name: row.get(1)?,
                 address: address.map(|address| address.parse()).transpose()?,
+                // If this makes no sense, the node will tell us again.
+                waking: waking.and_then(|waking| serde_json::from_str(&waking).ok()),
             });
         }
         Ok(nodes)
@@ -274,7 +290,8 @@ mod tests {
         for table in ["trusted", "history"] {
             let open = || Ledger::open(&folder.path().join(table), key_of(0));
             let ledger = open().unwrap();
-            let node = TrustedNode { id: someone(1), name: "pc".into(), address: None };
+            let node =
+                TrustedNode { id: someone(1), name: "pc".into(), address: None, waking: None };
             ledger.trust(&node).unwrap();
             ledger.record_received(node.id, 1.0).unwrap();
             let damage = format!("UPDATE {table} SET node = '?' || substr(node, 2)");
@@ -292,6 +309,7 @@ mod tests {
             id: someone(1),
             name: "pc".into(),
             address: Some("192.168.0.2:47600".parse().unwrap()),
+            waking: None,
         };
         Ledger::open(&path, key_of(0)).unwrap().trust(&node).unwrap();
 
@@ -302,12 +320,34 @@ mod tests {
     }
 
     #[test]
+    fn how_to_wake_a_machine_is_remembered_while_it_sleeps() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("ledger.sqlite");
+        let open = || Ledger::open(&path, key_of(0)).unwrap();
+        let node = TrustedNode { id: someone(1), name: "pc".into(), address: None, waking: None };
+        open().trust(&node).unwrap();
+        // This is what an earlier version leaves.
+        open().database().execute_batch("ALTER TABLE trusted DROP COLUMN waking").unwrap();
+        assert_eq!(open().trusted_nodes().unwrap(), std::slice::from_ref(&node));
+
+        let cards = vec!["3c:7c:3f:10:ab:01".parse().unwrap()];
+        let waking = Waking { cards, hours: "22-8".parse().unwrap() };
+        for waking in [Some(waking), None] {
+            open().remember_waking(node.id, waking.as_ref()).unwrap();
+            assert_eq!(open().trusted_nodes().unwrap()[0].waking, waking);
+        }
+        open().database().execute("UPDATE trusted SET waking = 'nonsense'", []).unwrap();
+        assert_eq!(open().trusted_nodes().unwrap(), [node], "it is still a friend");
+    }
+
+    #[test]
     fn only_a_node_that_is_trusted_can_change_its_name() {
         let ledger = empty_ledger();
         let [pc, mac] = [(1, "pc"), (2, "mac")].map(|(number, name)| TrustedNode {
             id: someone(number),
             name: name.into(),
             address: None,
+            waking: None,
         });
         ledger.trust(&pc).unwrap();
         ledger.trust(&mac).unwrap();

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::future::ready;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,6 +51,16 @@ pub struct Machine {
     /// Whoever says nothing for this long is considered gone. The usual time is
     /// the real one, because the computer that runs the tests may be slow.
     pub longest_silence: Duration,
+    /// The address of its network card, if it has a cable.
+    pub card: Option<&'static str>,
+    /// Who hears what it says to wake others. The real network never does.
+    pub listens: SocketAddr,
+}
+
+/// A machine that is not running now, but still has its disk.
+pub struct SleepingMachine {
+    machine: Machine,
+    folder: Arc<TempDir>,
 }
 
 pub struct SimulatedNode {
@@ -87,6 +98,8 @@ impl Machine {
             speed: 2000.0,
             behaviour: Behaviour::Honest,
             longest_silence: NetworkOptions::default().longest_silence,
+            card: None,
+            listens: ([127, 0, 0, 1], 9).into(),
         }
     }
 
@@ -137,6 +150,7 @@ impl Machine {
             hours: Hours::Always,
             stop_at: None,
             on_battery: false,
+            wake: false,
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
@@ -165,8 +179,12 @@ impl Machine {
         let (key, ledger) = node::open_identity(&folder).unwrap();
         let (id, access, ledger) = (key.public(), Access::new(&key), Arc::new(ledger));
         let name = watch::Sender::new(settings.name.clone());
-        let options =
-            NetworkOptions { port: 0, discover: false, longest_silence: self.longest_silence };
+        let cards = folder.join("cards");
+        if let Some(address) = self.card {
+            describe_card(&cards.join("eth0"), address);
+        }
+        let (listens, longest_silence) = (Some(self.listens), self.longest_silence);
+        let options = NetworkOptions { port: 0, discover: false, longest_silence, cards, listens };
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,
@@ -302,7 +320,8 @@ impl SimulatedNode {
     /// Decides to trust another node, as its owner would.
     pub fn trust(&self, other: &SimulatedNode) {
         let address = Some(([127, 0, 0, 1], other.node.network.port()).into());
-        let other = TrustedNode { id: other.node.id, name: other.node.name(), address };
+        let (id, name) = (other.node.id, other.node.name());
+        let other = TrustedNode { id, name, address, waking: None };
         self.node.ledger.trust(&other).unwrap();
         self.node.network.trust_has_changed();
     }
@@ -346,11 +365,20 @@ impl SimulatedNode {
 
     /// The same, but then someone switches it on again.
     pub async fn crash_and_start_again(self) -> SimulatedNode {
-        let (machine, folder) = (self.machine, self.folder.clone());
-        self.pull_the_plug();
-        let is_off = || node::lock(folder.path()).is_ok();
+        self.fall_asleep().wake_up().await
+    }
+
+    /// To the others, a machine that is asleep looks like one that is off.
+    pub fn fall_asleep(self) -> SleepingMachine {
+        SleepingMachine { machine: self.machine, folder: self.folder.clone() }
+    }
+}
+
+impl SleepingMachine {
+    pub async fn wake_up(self) -> SimulatedNode {
+        let is_off = || node::lock(self.folder.path()).is_ok();
         wait_until("the machine to be off", is_off).await;
-        machine.start_in(folder).await
+        self.machine.start_in(self.folder).await
     }
 }
 
@@ -398,6 +426,16 @@ pub async fn next_end(ended: &mut broadcast::Receiver<Arc<jobs::Job>>) -> Arc<jo
 
 fn names(machines: &[&str]) -> Vec<String> {
     machines.iter().map(ToString::to_string).collect()
+}
+
+/// Describes a network card with a cable, as Linux does.
+fn describe_card(card: &Path, address: &str) {
+    fs::create_dir_all(card.join("device/power")).unwrap();
+    for (file, content) in
+        [("address", address), ("carrier", "1"), ("device/power/wakeup", "enabled")]
+    {
+        fs::write(card.join(file), content).unwrap();
+    }
 }
 
 /// Changes a file, as an owner does with an editor.

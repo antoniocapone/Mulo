@@ -366,7 +366,8 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
         let sending = peer.sending.as_ref().map(|speed| format!("{speed} to it"));
         let receiving = peer.receiving.as_ref().map(|speed| format!("{speed} from it"));
         let wrong = (peer.wrong > 0).then(|| format!("wrong results so far: {}", peer.wrong));
-        let all = [Some(state), sending, receiving, wrong].into_iter().flatten();
+        let waking = peer.can_be_woken.then(|| "a job will wake it if it is asleep".into());
+        let all = [Some(state), waking, sending, receiving, wrong].into_iter().flatten();
         let all: Vec<String> = all.collect();
         lines.push(show(&peer.name, &peer.fingerprint, &all.join(", ")));
     }
@@ -377,7 +378,7 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
              machine, and run \"mulo trust FINGERPRINT\"."
                 .into(),
         );
-    } else if peers.iter().all(|peer| peer.state.is_out_of_reach()) {
+    } else if peers.iter().all(|peer| peer.state.is_out_of_reach() && !peer.can_be_woken) {
         lines.push(format!(
             "\nNo other node can be reached. If one is running, run this there, with the IP \
              address of this machine:\n\
@@ -397,7 +398,7 @@ fn trust(node: &Node, other: &str, address: Option<SocketAddr>) -> Result<Vec<St
     let id = net::find(other, around)?;
     ensure!(id != node.id, "this is the fingerprint of this node itself");
     let name = neighbours.get(&id).map_or_else(|| fingerprint(id), |other| other.name.clone());
-    node.ledger.trust(&TrustedNode { id, name: name.clone(), address })?;
+    node.ledger.trust(&TrustedNode { id, name: name.clone(), address, waking: None })?;
     node.network.trust_has_changed();
     Ok(vec![format!(
         "{name} is trusted. If you have not done it yet, run \"mulo trust {}\" there too.",
@@ -441,6 +442,9 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
         let end = node.queue.end_on_battery(&lent);
         lines.insert(5, format!("  battery    {}", describe_battery(&lent, end)));
     }
+    if lent.wake {
+        lines.push(format!("  asleep     {}", describe_waking(node)));
+    }
     if lent.stop_at.is_some() {
         let lend_again = format!("mulo share --hours {}", lent.hours);
         lines.push(format!("\nIf you change your mind, run \"{lend_again}\"."));
@@ -475,6 +479,24 @@ fn describe_battery(lent: &Settings, end_on_battery: Option<DateTime<Local>>) ->
         Some(time) => {
             format!("in use, so others have to stop at {}", on_the_clock(time))
         }
+    }
+}
+
+/// What happens while this machine is asleep, if its owner lets others wake it.
+fn describe_waking(node: &Node) -> String {
+    let cards = node.network.wired_cards();
+    match cards.first() {
+        None => {
+            "others may wake this machine, but only through a network cable, and it has none".into()
+        }
+        Some(_) if cards.iter().any(|card| card.can_wake) => {
+            "others wake this machine when they have a job for it".into()
+        }
+        Some(card) => format!(
+            "others may wake this machine, but its network card, {}, is not set up for it: the \
+             guide says how, in docs/share.md",
+            card.name
+        ),
     }
 }
 

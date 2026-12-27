@@ -44,7 +44,7 @@ function rowOf(peer, us) {
       : button("Trust", () => trust(peer)));
 }
 
-function describe({ state, sending, receiving, wrong }) {
+function describe({ state, can_be_woken, sending, receiving, wrong }) {
   const text = {
     connected: state.until ? `Ready until ${state.until}` : "Ready",
     resting: "Not lent at the moment",
@@ -56,6 +56,7 @@ function describe({ state, sending, receiving, wrong }) {
     asking: "Would like to share machines with you",
   }[state.is];
   const others = [
+    can_be_woken && "a job will wake it if it is asleep",
     sending && `${sending} to it`,
     receiving && `${receiving} from it`,
     wrong && `${count(wrong, "wrong result")} so far`,

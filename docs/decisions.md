@@ -21,6 +21,8 @@ these choices.
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | All that a job says goes to a file next to its results, not among them | A folder of results can be what another job works on, and that job would take the file for data |
 | Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
+| A job can use what another one leaves by naming its manifest, as in `train.toml/best`. This means the last attempt | A path such as `results/unet-train/best` belongs to the first attempt. Whoever trained again would go on using the old network, and might never notice |
+| A job stops if the one that it waits for fails | It could go on waiting until our owner has solved the problem. But then a mistake made in the evening would keep the computer awake all night |
 | Every job leaves a recipe next to its results: the scripts that it has used, and a manifest that sends them again | Scripts change all the time, and soon nobody would know any more how a network was made |
 | A recipe has a checksum of the data, and not the data | They may fill the disk, and they seldom change. But if they do, whoever does the same again should know |
 | A recipe names the exact libraries in `versions`, and not in `libraries` | Owners allow libraries by name. Whoever has allowed timm would have to allow all that it needs as well |

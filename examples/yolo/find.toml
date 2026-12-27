@@ -9,7 +9,7 @@ run = ["python", "/job/find.py"]
 libraries = ["ultralytics-opencv-headless==8.4.258"]
 
 [inputs]
-state = "results/yolo-train/best"
+state = "train.toml/best"
 # Without this, the job draws the pictures that it looks at. To use your own,
 # take away this "#" and the one before "divide".
 # pictures = "my-new-pictures"

@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
 use crate::best;
+use crate::inputs;
 use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::libraries;
@@ -30,10 +31,14 @@ const STATE_FOLDER: &str = "in/state/";
 
 /// Runs a job, or what is left of it. Dropping the future stops it.
 pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
-    let started = Instant::now();
     // What the diary remembers is on show from the beginning.
     let is_new = job.progress.report().rounds.is_empty();
     let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
+    // If the job goes on after a stop, it has what it needs from the others.
+    if node.jobs.diary.files_of(job.number)?.is_none() {
+        inputs::wait_for_others(&node, &job).await?;
+    }
+    let started = Instant::now();
     let (files, _kept) = find_files(&node, &job).await?;
     keep_recipe(&node, &job, &files).await?;
     let division = Division::of(&job.manifest, files.iter().map(|file| file.path.as_str()))?;

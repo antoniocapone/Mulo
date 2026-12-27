@@ -39,7 +39,8 @@ find("new").onclick = async () => {
 form.onsubmit = async (event) => {
   event.preventDefault();
   const results = form.elements.results.value.trim();
-  await command({ Submit: { manifest: chosen.path, results, on: machines, follow: false } });
+  const manifests = [chosen.path];
+  await command({ Submit: { manifests, results, on: machines, follow: false } });
   chosen = undefined;
   location.hash = "jobs";
 };
@@ -56,6 +57,7 @@ export function showSending(status) {
     ["Also keeps", chosen.work.best && `the round with the ${chosen.work.best}`],
     ["Each needs", describeLimits(chosen.limits)],
     ["Brings", chosen.libraries.join(", ")],
+    ["Waits for", chosen.waits_for.map((job) => `job ${job}`).join(" and ")],
     ["Goes to", machineButtons(status, machines, pickMachines)],
     [`Not to ${status.name}`, chosen.problem_here && `Because ${chosen.problem_here}`],
     ["Its files", button(chosen.folder, openFiles, "text")],

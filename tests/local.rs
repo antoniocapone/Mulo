@@ -349,7 +349,8 @@ async fn the_unet_example_refuses_checkpoints_that_are_not_trained() {
 
     let invented = with_all_weights_at_zero(&trained);
 
-    let manifest = Manifest::read(&example.join("train-100.toml")).unwrap();
+    // The file only names the job that made the data. This one knows where they are.
+    let manifest = test.node.jobs.list().pop().unwrap().manifest.clone();
     let (trained, untouched, invented) = tokio::join!(
         test.check(&manifest, &trained),
         test.check(&manifest, &untouched),

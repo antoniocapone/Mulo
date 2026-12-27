@@ -28,6 +28,8 @@ pub struct Report {
     pub rounds: Vec<Vec<UnitState>>,
     /// Missing if the job does not look for it, or has not found it yet.
     pub best: Option<BestRound>,
+    /// The number of the job whose results this one needs before it can start.
+    pub waiting_for: Option<u32>,
     /// The last things that the job said.
     pub lines: VecDeque<String>,
     /// How many lines came before these.
@@ -83,6 +85,10 @@ impl Progress {
 
     pub fn show_best(&self, best: BestRound) {
         self.0.send_modify(|report| report.best = Some(best));
+    }
+
+    pub fn show_waiting_for(&self, job: Option<u32>) {
+        self.0.send_modify(|report| report.waiting_for = job);
     }
 
     /// To be called once, when nothing of the job is running any more.

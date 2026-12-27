@@ -1,6 +1,7 @@
 //! Helps our owner to choose a job: it looks for manifests in the folders of
 //! this machine, and says what one of them asks for before it is sent.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
 
 use super::{Refusal, refuse};
+use crate::inputs::{self, Sources};
 use crate::job::{Limits, Manifest, Work};
 use crate::jobs;
 use crate::node::Node;
@@ -39,6 +41,8 @@ pub struct Plan {
     limits: Limits,
     /// Those that it brings along.
     libraries: Vec<String>,
+    /// The jobs that are still making what it needs.
+    waits_for: BTreeSet<u32>,
     /// A new folder for the results, which our owner can change.
     results: PathBuf,
     /// Why this machine cannot take part, if so.
@@ -81,7 +85,8 @@ fn look_into(path: &Path) -> Result<Folder> {
 
 fn plan(node: &Node, path: &Path) -> Result<Plan> {
     ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
-    let manifest = Manifest::read(path)?;
+    let Sources { manifest, waits_for, .. } =
+        inputs::find(&node.jobs.list(), Manifest::read(path)?, None)?;
     let device = node.queue.device_for(node.id, &manifest.needs(&[])?);
     Ok(Plan {
         folder: path.parent().unwrap_or(path).to_owned(),
@@ -90,6 +95,7 @@ fn plan(node: &Node, path: &Path) -> Result<Plan> {
         work: manifest.work,
         limits: manifest.limits,
         libraries: manifest.job.libraries,
+        waits_for,
         problem_here: device.err().map(|reason| format!("{reason:#}")),
     })
 }

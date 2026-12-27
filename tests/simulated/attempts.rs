@@ -19,8 +19,8 @@ const JOB: Job = Job {
 /// Sends a job that saves its results in this folder. Returns the reason if it
 /// is refused.
 async fn send(laptop: &SimulatedNode, manifest: &Path, folder: &Path) -> Result<String, String> {
-    let (manifest, results) = (manifest.into(), Some(folder.into()));
-    laptop.command(Request::Submit { manifest, results, on: vec![], follow: false }).await
+    let (manifests, results) = (vec![manifest.into()], Some(folder.into()));
+    laptop.command(Request::Submit { manifests, results, on: vec![], follow: false }).await
 }
 
 #[tokio::test]

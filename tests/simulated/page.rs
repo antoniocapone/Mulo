@@ -1,5 +1,7 @@
 //! What our owner can do from the page, and what others cannot.
 
+use std::fs;
+
 use mulo::commands::Request;
 use mulo::net::fingerprint;
 use mulo::progress::End;
@@ -113,7 +115,7 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     assert_eq!(plan["work"], json!({"kind": "map", "units": 4, "divide": []}));
     assert_eq!(plan["problem_here"], json!(null));
 
-    let submit = json!({"manifest": manifest, "results": plan["results"], "follow": false});
+    let submit = json!({"manifests": [manifest], "results": plan["results"], "follow": false});
     page.command(json!({"Submit": submit})).await.unwrap();
     let job = laptop.node.jobs.find(1).unwrap();
     wait_until("the first result", || job.describe() == "1 of 4 units done").await;
@@ -198,6 +200,24 @@ async fn our_owner_sees_every_round_of_two_jobs_next_to_each_other() {
 }
 
 #[tokio::test]
+async fn the_page_says_which_jobs_another_one_has_to_wait_for() {
+    let laptop = Machine::named("laptop").start().await;
+    let page = Browser::open(&laptop).await;
+    let first = laptop.start_job(Job { verify: "[inputs]\nold = \"code\"", ..JOB });
+    let next = first.path.with_file_name("next.toml");
+    let text = fs::read_to_string(&first.path).unwrap();
+    fs::write(&next, text.replace("old = \"code\"", "new = \"job.toml/unit-0\"")).unwrap();
+
+    let plan = page.ask(&format!("/manifest?path={}", next.display())).await;
+    assert_eq!(plan["waits_for"], json!([1]));
+    let request = json!({"Submit": {"manifests": [next], "follow": false}});
+    page.command(request).await.unwrap();
+    let second = laptop.node.jobs.find(2).unwrap();
+    wait_until("the second to wait", || second.describe() == "waiting for job 1").await;
+    assert_eq!(page.status().await["jobs"][0]["state"], "waiting for job 1");
+}
+
+#[tokio::test]
 async fn the_page_says_what_the_later_of_two_jobs_does_otherwise() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
@@ -219,7 +239,8 @@ async fn the_machines_for_a_job_are_chosen_from_the_page() {
     introduce(&laptop, &pc).await;
     let page = Browser::open(&laptop).await;
     let code = fingerprint(pc.node.id);
-    let submit = json!({"manifest": laptop.write_manifest(JOB), "on": [&code], "follow": false});
+    let manifests = [laptop.write_manifest(JOB)];
+    let submit = json!({"manifests": manifests, "on": [&code], "follow": false});
     page.command(json!({"Submit": submit})).await.unwrap();
 
     let job = laptop.node.jobs.find(1).unwrap();
@@ -328,11 +349,11 @@ async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
         (json!({"Share": {"allow": ["timm==1.0.32"]}}), "without a version"),
         (json!({"Cancel": {"job": 7}}), "there is no job 7"),
         (json!({"Trust": {"node": "17f2"}}), "\"17f2\" is too short"),
-        (json!({"Submit": {"manifest": "job.toml", "follow": false}}), "the whole path"),
+        (json!({"Submit": {"manifests": ["job.toml"], "follow": false}}), "the whole path"),
         (json!({"NewJob": {"folder": "cats"}}), "the whole path"),
         (json!({"OpenFiles": {"manifest": "/etc/passwd"}}), "/etc/passwd is not a job"),
         (
-            json!({"Submit": {"manifest": manifest, "on": ["tablet"], "follow": false}}),
+            json!({"Submit": {"manifests": [manifest], "on": ["tablet"], "follow": false}}),
             "you trust no machine called \"tablet\": you can choose laptop",
         ),
     ];

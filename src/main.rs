@@ -52,8 +52,10 @@ enum Command {
     },
     /// Run a job and save its results
     Submit {
-        /// The file that describes the job, such as examples/unet/train.toml
-        manifest: PathBuf,
+        /// The file that describes the job, such as examples/unet/train.toml. With
+        /// more than one, each job waits for those whose results it needs
+        #[arg(required = true, value_name = "MANIFEST")]
+        manifests: Vec<PathBuf>,
         /// Where to save them [default: results/NAME, next to the manifest, or
         /// results/NAME-2 and so on for those who send it again]
         #[arg(long, value_name = "FOLDER")]
@@ -158,8 +160,8 @@ async fn main() -> Result<()> {
         Command::Backup { file } => return save(&home, file),
         Command::Restore { file } => return restore(&home, &file).await,
         // The node runs in a folder of its own, so it needs whole paths.
-        Command::Submit { manifest, results, on } => Request::Submit {
-            manifest: std::path::absolute(manifest)?,
+        Command::Submit { manifests, results, on } => Request::Submit {
+            manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
             results: results.map(std::path::absolute).transpose()?,
             on,
             follow: true,
@@ -183,7 +185,7 @@ async fn main() -> Result<()> {
         result = control::ask(&home, request, |line| writeln!(io::stdout(), "{line}")) => result,
         _ = tokio::signal::ctrl_c(), if is_job => {
             // Ctrl-C has stopped also whoever was reading, as in "mulo submit | tee".
-            eprintln!("\nthe job goes on: see \"mulo jobs\" and \"mulo cancel\"");
+            eprintln!("\nwhat you have sent goes on: see \"mulo jobs\" and \"mulo cancel\"");
             Ok(())
         }
     }

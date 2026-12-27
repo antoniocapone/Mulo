@@ -54,6 +54,10 @@ The results are in `examples/unet/results/`. Look at
 `unet-infer/unit-0/preview.png` there: each row shows a picture, the right answer
 and the network's answer.
 
+You do not have to wait for each of them. A job that needs what another one is
+making [waits for it](docs/manifest.md#what-other-jobs-have-made) by itself, so
+`mulo submit` can also send all three at once.
+
 `mulo submit examples/unet/sweep.toml` trains with four learning rates. To see
 which works best, ask for its [metrics](docs/manifest.md#its-metrics) with its
 number, which `mulo jobs` shows:

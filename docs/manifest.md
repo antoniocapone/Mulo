@@ -43,7 +43,7 @@ units = 4
 | `libraries` | What the scripts import that is not in the image, as [explained below](#its-libraries) | nothing |
 | `versions` | The exact version of some libraries, [also of those that the others need](#its-libraries) | the latest that fit |
 | `seed` | A number that all units receive, for their random choices | `0` |
-| `[inputs]` | Files or folders for the units. Every unit gets all of them, or [a part](#its-data) | nothing |
+| `[inputs]` | Files or folders for the units, also [what another job makes](#what-other-jobs-have-made). Every unit gets all of them, or [a part](#its-data) | nothing |
 
 **What a unit finds.** Its inputs in `/in`: the folder above appears as
 `/in/data`. A single file also keeps its name, so `network = "yolo26n.pt"`
@@ -78,11 +78,11 @@ however many units, rounds and jobs need it.
 
 Every unit gets all the data, unless you say what to divide. This is how
 [infer.toml](../examples/unet/infer.toml) gives each unit only some of the
-pictures:
+pictures, which [another job has made](#what-other-jobs-have-made):
 
     [inputs]
-    test = "results/unet-draw/unit-0/test"
-    weights = "results/unet-train/best"
+    test = "draw.toml/unit-0/test"
+    weights = "train.toml/best"
 
     [work]
     kind = "map"
@@ -117,6 +117,27 @@ With a lot of data there are some limits to know:
 - A unit can get about a hundred thousand files, so pack small ones together.
 - Whoever lends you a machine can read what it receives.
 
+## What other jobs have made
+
+An input can be what another job leaves. Write the name of that manifest, and
+then what you want of its results. So `"train.toml/best"` is the folder `best`
+that the last attempt at `train.toml` leaves.
+
+If that attempt is still under way, the job waits until it is done. So you can
+send a whole series of jobs in the evening, and find them done in the morning:
+
+    mulo submit draw.toml train.toml infer.toml
+
+- **If you train again**, the jobs that you send after that use the new network.
+- **To use an earlier attempt**, write where its results are, for example
+  `"results/unet-train/best"`. A path like this one means what is there at this
+  moment, so with it you can also try a network while its training goes on.
+- **If you need all the results of a job**, write nothing after the slash, as in
+  `"sweep.toml/"`.
+- **If the job that others wait for fails**, or if you cancel it, they stop as
+  well and say why. Resume them once it is done, or if what it has left is
+  enough.
+
 ## Its libraries
 
 `libraries` names what your scripts import and the image does not have. Write
@@ -141,9 +162,9 @@ What to do in some cases:
   not `from_pretrained("gpt2")`.
 - **To run a program that comes with a library**, start it with `python -m`.
 - **To always have the same versions**, write them in `versions`, for example
-  `versions = ["timm==1.0.32", "safetensors==0.8.0"]`. It can also name those that
-  your libraries need, and nobody has to allow them for this. The job says which
-  ones it has got, and [its recipe](#its-recipe) has them all.
+  `versions = ["timm==1.0.32", "safetensors==0.8.0"]`. It can also name those
+  that your libraries need, and nobody has to allow them for this. The job says
+  which ones it has got, and [its recipe](#its-recipe) has them all.
 - **To have a library in all your jobs**, add it to the image, on all machines.
   [The recipe of the image](../images/torch/Dockerfile) says how. This is also
   the only way for those that have code of their own for the GPU, such as
@@ -251,7 +272,7 @@ we trained YOLO on 480 pictures, two machines arrived hardly further than one of
 them alone in the same time.
 
 To start from a state that you already have, give it as an input called
-`state`, for example with `state = "results/unet-train/state"` under `[inputs]`.
+`state`, for example with `state = "train.toml/state"` under `[inputs]`.
 The first round finds it in `/in/state`, as if another round had left it there.
 
 ## Its best round
@@ -314,16 +335,16 @@ own folder, `results/NAME`, `results/NAME-2`, `results/NAME-3` and so on. You do
 not have to wait until the one before is done. To know which attempt is better,
 and what you had changed, compare [their metrics](#its-metrics).
 
-If another job reads what this one leaves, write there which of the folders it
-should use.
+The jobs that [use what this one leaves](#what-other-jobs-have-made) take it
+from the last attempt, unless you write there which folder they should use.
 
 ## Its recipe
 
-You will go on changing your scripts, and months later you may wonder how you got
-a certain network. So next to `results/NAME` there also is `results/NAME.recipe`.
-It holds the scripts as the units have used them, and a manifest, `job.toml`,
-that says everything else, also what yours had left out. To do the same again,
-submit it:
+You will go on changing your scripts, and months later you may wonder how you
+got a certain network. So next to `results/NAME` there also is
+`results/NAME.recipe`. It holds the scripts as the units have used them, and a
+manifest, `job.toml`, that says everything else, also what yours had left out.
+To do the same again, submit it:
 
     mulo submit results/unet-train.recipe/job.toml
 
@@ -334,11 +355,11 @@ come from the same kind of machine with the same image.
 - **The data are not copied**, because they may be large. The recipe says where
   they were, and has a checksum for each input, under `[checksums]`. If one of
   them has changed since, the job says so.
-- **To see how the scripts of two attempts differ**, line by line, compare the two
-  folders, for example with `diff -r unet-train.recipe unet-train-2.recipe`.
-- **If you resume a job with other scripts**, or change anything but the number of
-  rounds, it leaves one more recipe, `results/NAME.recipe-2`. Its first lines say
-  from which round on the job has used it.
+- **To see how the scripts of two attempts differ**, line by line, compare the
+  two folders, for example with `diff -r unet-train.recipe unet-train-2.recipe`.
+- **If you resume a job with other scripts**, or change anything but the number
+  of rounds, it leaves one more recipe, `results/NAME.recipe-2`. Its first lines
+  say from which round on the job has used it.
 
 ## What it needs
 

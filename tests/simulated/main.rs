@@ -26,6 +26,7 @@ mod recipes;
 mod restarts;
 mod resuming;
 mod saboteurs;
+mod series;
 mod simulation;
 mod speed;
 mod steady;

@@ -223,8 +223,8 @@ impl SimulatedNode {
 
     /// Sends a job that only these machines may work on, without waiting for it.
     pub async fn start_job_on(&self, machines: &[&str], job: Job<'_>) -> Arc<jobs::Job> {
-        let (manifest, on) = (self.write_manifest(job), names(machines));
-        let request = Request::Submit { manifest, results: None, on, follow: false };
+        let (manifests, on) = (vec![self.write_manifest(job)], names(machines));
+        let request = Request::Submit { manifests, results: None, on, follow: false };
         self.command(request).await.unwrap();
         self.node.jobs.list().pop().unwrap()
     }

@@ -45,10 +45,13 @@ all of them to a file next to the results.
 **2. The manifest becomes files.** Whoever has none begins with a copy of
 [examples/new](../examples/new), which [new_job.rs](../src/new_job.rs) makes.
 [job.rs](../src/job.rs) reads the manifest and lists the job's scripts and
-inputs. They are copied to the store, [store.rs](../src/store.rs), which names
-each file after its content. From here on a file is known by its hash, and
-nobody ever needs the same one twice. If the scripts need libraries that are not
-in the image, the node gets them now, as explained [below](#libraries).
+inputs. Some inputs may be what another job makes: [inputs.rs](../src/inputs.rs)
+finds out which job that is, and waits until it is done.
+
+All these files are copied to the store, [store.rs](../src/store.rs), which
+names each of them after its content. From here on a file is known by its hash,
+and nobody ever needs the same one twice. If the scripts need libraries that are
+not in the image, the node gets them now, as explained [below](#libraries).
 
 Then [recipe.rs](../src/recipe.rs) leaves the recipe of the job next to its
 results, before its first unit starts. It can also tell what differs between the
@@ -444,6 +447,7 @@ them. Our owner may also choose other machines.
 | A worker cannot run the job, for example because it lends too little memory or does not allow a library | It is left out, and the reason is shown. It is asked again every minute, in case its owner has changed this |
 | The files of other units leave a worker no room for those of one more | It is asked again as soon as one of its units ends, or after a minute |
 | Nobody can run the job | It waits for another node to arrive |
+| The job that makes one of its inputs fails or is cancelled | The job stops and says so. Our owner can resume it later |
 | Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |
 | A friend shows receipts that do not fit those it showed before | Its work for our other friends stops counting here, and theirs for it. `mulo credits` says why. Jobs go on as usual |
 | The machine chosen for the job is away | It waits for that machine, until our owner cancels the job and resumes it elsewhere |

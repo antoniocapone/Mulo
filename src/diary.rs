@@ -26,6 +26,7 @@ const TABLES: &str = "
         manifest TEXT NOT NULL,  -- what it said when the job was sent, or resumed
         results  TEXT NOT NULL,  -- the folder where they go
         only_on  TEXT,           -- the only machines that may work on it, if any
+        waits_for TEXT,          -- the jobs whose results it needs, if any
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
@@ -50,7 +51,7 @@ impl Diary {
     pub fn open(path: &Path) -> Result<Diary> {
         let database = files::open_database(path, TABLES)?;
         // The first diaries did not have these columns.
-        for column in ["only_on", "divided", "best", "lines"] {
+        for column in ["only_on", "waits_for", "divided", "best", "lines"] {
             if database.prepare(&format!("SELECT {column} FROM jobs")).is_err() {
                 database.execute_batch(&format!("ALTER TABLE jobs ADD COLUMN {column} TEXT"))?;
             }
@@ -78,7 +79,9 @@ impl Diary {
         let manifest: Manifest = serde_json::from_str(&manifest)?;
         let only_on = self.read("SELECT only_on FROM jobs WHERE number = ?", number)?;
         let only_on = only_on.unwrap_or_default();
-        let job = Job::new(number, path.into(), manifest, results.into(), only_on);
+        let waits_for = self.read("SELECT waits_for FROM jobs WHERE number = ?", number)?;
+        let mut job = Job::new(number, path.into(), manifest, results.into(), only_on);
+        job.waits_for = waits_for.unwrap_or_default();
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
         }
@@ -104,14 +107,16 @@ impl Diary {
         manifest: &Manifest,
         results: &Path,
         only_on: &BTreeSet<NodeId>,
+        waits_for: &BTreeSet<u32>,
     ) -> Result<u32> {
         let (path, results) = (as_text(path)?, as_text(results)?);
-        let (manifest, only_on) =
-            (serde_json::to_string(manifest)?, serde_json::to_string(only_on)?);
+        let manifest = serde_json::to_string(manifest)?;
+        let (only_on, waits_for) =
+            (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
         let number = self.database().query_row(
-            "INSERT INTO jobs (path, manifest, results, only_on) VALUES (?, ?, ?, ?)
-             RETURNING number",
-            [path, &manifest, results, &only_on],
+            "INSERT INTO jobs (path, manifest, results, only_on, waits_for)
+             VALUES (?, ?, ?, ?, ?) RETURNING number",
+            [path, &manifest, results, &only_on, &waits_for],
             |row| row.get(0),
         )?;
         Ok(number)
@@ -124,11 +129,14 @@ impl Diary {
         job: u32,
         manifest: &Manifest,
         only_on: &BTreeSet<NodeId>,
+        waits_for: &BTreeSet<u32>,
     ) -> Result<()> {
+        let (only_on, waits_for) =
+            (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, only_on = ?, ended = NULL, lines = NULL
+            "UPDATE jobs SET manifest = ?, only_on = ?, waits_for = ?, ended = NULL, lines = NULL
              WHERE number = ?",
-            params![serde_json::to_string(manifest)?, serde_json::to_string(only_on)?, job],
+            params![serde_json::to_string(manifest)?, only_on, waits_for, job],
         )?;
         Ok(())
     }
@@ -283,7 +291,7 @@ mod tests {
     /// Adds a job that may run anywhere.
     fn add(diary: &Diary, work: &str) -> u32 {
         let (path, results) = (Path::new("/a/job.toml"), Path::new("/a/results"));
-        diary.add(path, &manifest(work), results, &BTreeSet::new()).unwrap()
+        diary.add(path, &manifest(work), results, &BTreeSet::new(), &BTreeSet::new()).unwrap()
     }
 
     #[test]
@@ -325,10 +333,12 @@ mod tests {
         assert_eq!(ended.progress.report().lines, lines);
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
-        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new()).unwrap();
+        let others = BTreeSet::from([7, 9]);
+        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new(), &others).unwrap();
         let again = diary.job(job).unwrap();
         assert_eq!(again.describe(), "1 of 5 rounds done");
         assert!(again.progress.report().lines.is_empty(), "they are about the time before");
+        assert_eq!(again.waits_for, others);
         assert_eq!(diary.files_of(job).unwrap(), None);
     }
 
@@ -343,9 +353,12 @@ mod tests {
         let best = BestRound { round: 7, goal: goal("lowest loss"), value: 0.125 };
         diary.remember_best(job, &best).unwrap();
         assert_eq!(best_now(), Some(best));
-        diary.start_again(job, &looking_for("highest accuracy"), &BTreeSet::new()).unwrap();
+        let go_on = |manifest: Manifest| {
+            diary.start_again(job, &manifest, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+        };
+        go_on(looking_for("highest accuracy"));
         assert_eq!(best_now(), None);
-        diary.start_again(job, &manifest(TRAINING), &BTreeSet::new()).unwrap();
+        go_on(manifest(TRAINING));
         assert_eq!(best_now(), None);
     }
 
@@ -354,10 +367,11 @@ mod tests {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
         let (one, two) = (BTreeSet::from([someone(1)]), BTreeSet::from([someone(2), someone(3)]));
-        let job = diary.add(path, &manifest, path, &one).unwrap();
+        let no_other = BTreeSet::new();
+        let job = diary.add(path, &manifest, path, &one, &no_other).unwrap();
         assert_eq!(diary.job(job).unwrap().only_on, one);
         for machines in [two, BTreeSet::new()] {
-            diary.start_again(job, &manifest, &machines).unwrap();
+            diary.start_again(job, &manifest, &machines, &no_other).unwrap();
             assert_eq!(diary.job(job).unwrap().only_on, machines);
         }
     }
@@ -368,12 +382,13 @@ mod tests {
         let path = folder.path().join("jobs.sqlite");
         let job = add(&Diary::open(&path).unwrap(), TRAINING);
         let earlier = Connection::open(&path).unwrap();
-        for column in ["only_on", "divided", "best", "lines"] {
+        for column in ["only_on", "waits_for", "divided", "best", "lines"] {
             earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
         }
         for _ in 0..2 {
             let diary = Diary::open(&path).unwrap();
-            assert!(diary.job(job).unwrap().may_run_on(someone(1)));
+            let job_now = diary.job(job).unwrap();
+            assert!(job_now.may_run_on(someone(1)) && job_now.waits_for.is_empty());
             assert_eq!(diary.division_of(job).unwrap(), None);
         }
     }

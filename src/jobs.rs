@@ -17,6 +17,7 @@ use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, timeout};
 
 use crate::diary::Diary;
+use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Work};
 use crate::log::Log;
 use crate::net::NodeId;
@@ -29,6 +30,8 @@ use crate::submit;
 
 /// Jobs that have ended are remembered as long as there are no more than these.
 const MOST_JOBS: usize = 50;
+/// Nobody sends the same job more often without ever deleting its results.
+const MOST_ATTEMPTS: usize = 1000;
 /// How long the jobs of a node that has just started wait for other machines.
 const TIME_TO_ARRIVE: Duration = Duration::from_secs(30);
 
@@ -50,6 +53,8 @@ pub struct Job {
     pub results: PathBuf,
     /// The only machines that may work on it. If there are none, all may.
     pub only_on: BTreeSet<NodeId>,
+    /// The jobs whose results it needs. Once they are done it can start.
+    pub waits_for: BTreeSet<u32>,
     pub progress: Progress,
     /// When our owner sent it, or resumed it. Missing if the node has started
     /// since then.
@@ -68,6 +73,12 @@ fn usual_folders(manifest: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
     iter::once(name.to_owned()).chain(numbered).map(move |folder| place.join(folder))
 }
 
+/// The results of the last attempt at a manifest, if some are still there. There may
+/// be gaps between the numbers, because our owner can delete what they want.
+pub fn last_results(manifest: &Path, name: &str) -> Option<PathBuf> {
+    usual_folders(manifest, name).take(MOST_ATTEMPTS).filter(|folder| folder.exists()).last()
+}
+
 /// The folder that a job is going to have, if nobody takes it before.
 pub fn new_results(manifest: &Path, name: &str) -> PathBuf {
     usual_folders(manifest, name).find(|folder| !folder.exists()).unwrap()
@@ -83,12 +94,12 @@ pub fn start(
     // The folder where the node runs means nothing to our owner.
     let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
-    let manifest = Manifest::read(path)?;
+    let sources = inputs::find(&node.jobs.list(), Manifest::read(path)?, None)?;
     let folder = match results {
         Some(chosen) => create_chosen_folder(&node.jobs, chosen)?,
-        None => create_usual_folder(&node.jobs, path, &manifest.job.name)?,
+        None => create_usual_folder(&node.jobs, path, &sources.manifest.job.name)?,
     };
-    let job = node.jobs.add(path, manifest, &folder, only_on);
+    let job = node.jobs.add(path, sources, &folder, only_on);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&folder))?;
     if results.is_none() {
         mention_earlier_attempts(&node.jobs, &job);
@@ -302,7 +313,7 @@ impl Jobs {
     fn add(
         &self,
         path: &Path,
-        manifest: Manifest,
+        sources: Sources,
         results: &Path,
         only_on: BTreeSet<NodeId>,
     ) -> Result<Arc<Job>> {
@@ -313,11 +324,10 @@ impl Jobs {
             self.diary.forget(list[oldest].number)?;
             list.remove(oldest);
         }
-        let number = self.diary.add(path, &manifest, results, &only_on)?;
-        let job = Job::new(number, path.into(), manifest, results.into(), only_on);
-        let job = Arc::new(job.sent_now());
-        list.push(job.clone());
-        Ok(job)
+        let Sources { manifest, waits_for, news } = sources;
+        let number = self.diary.add(path, &manifest, results, &only_on, &waits_for)?;
+        list.push(Arc::new(self.diary.job(number)?.sent_now(news)));
+        Ok(list.last().unwrap().clone())
     }
 
     /// Lets a job that has ended go on, with what its manifest says now.
@@ -338,8 +348,10 @@ impl Jobs {
         }
         let manifest = Manifest::read(&job.path)?;
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
-        self.diary.start_again(number, &manifest, only_on.as_ref().unwrap_or(&job.only_on))?;
-        list[place] = Arc::new(self.diary.job(number)?.sent_now());
+        let Sources { manifest, waits_for, news } = inputs::find(&list, manifest, Some(number))?;
+        let only_on = only_on.as_ref().unwrap_or(&job.only_on);
+        self.diary.start_again(number, &manifest, only_on, &waits_for)?;
+        list[place] = Arc::new(self.diary.job(number)?.sent_now(news));
         Ok(list[place].clone())
     }
 }
@@ -357,12 +369,15 @@ impl Job {
         results: PathBuf,
         only_on: BTreeSet<NodeId>,
     ) -> Job {
-        let (progress, stop) = (Progress::default(), SetOnce::new());
-        Job { number, path, manifest, results, only_on, progress, sent_at: None, stop }
+        let (waits_for, progress, stop) = Default::default();
+        let sent_at = None;
+        Job { number, path, manifest, results, only_on, waits_for, progress, sent_at, stop }
     }
 
-    /// The same job, which our owner has just sent or resumed.
-    fn sent_now(self) -> Job {
+    /// The same job, which our owner has just sent or resumed, and what there is to
+    /// say about it.
+    fn sent_now(self, news: Vec<String>) -> Job {
+        news.into_iter().for_each(|line| self.progress.tell(line));
         Job { sent_at: Some(Instant::now()), ..self }
     }
 
@@ -414,6 +429,9 @@ impl Job {
     /// How it is going, in a few words.
     pub fn describe(&self) -> String {
         let report = self.progress.report();
+        if let (None, Some(other)) = (&report.end, report.waiting_for) {
+            return format!("waiting for job {other}");
+        }
         let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
         match (&report.end, &self.manifest.work) {
             (Some(end), _) => end.to_string(),
@@ -452,9 +470,14 @@ pub mod tests {
         Jobs::open(Path::new(":memory:")).unwrap()
     }
 
+    /// What becomes of a job that needs nothing from others.
+    fn alone(manifest: Manifest) -> Sources {
+        inputs::find(&[], manifest, None).unwrap()
+    }
+
     fn add_to(jobs: &Jobs) -> Arc<Job> {
         let (path, results) = (Path::new("/job.toml"), Path::new("/results"));
-        jobs.add(path, manifest(TRAINING), results, BTreeSet::new()).unwrap()
+        jobs.add(path, alone(manifest(TRAINING)), results, BTreeSet::new()).unwrap()
     }
 
     #[test]
@@ -486,7 +509,8 @@ pub mod tests {
         let jobs = no_jobs();
         let resume = |before: &str, now: &str| {
             let results = Path::new("/results");
-            let job = jobs.add(&path, manifest(before), results, BTreeSet::new()).unwrap();
+            let sources = alone(manifest(before));
+            let job = jobs.add(&path, sources, results, BTreeSet::new()).unwrap();
             let state = UnitFile { path: "state".into(), hash: "0".repeat(64).parse()?, size: 1 };
             for round in 0..3 {
                 let workers = [crate::round::tests::someone(1); 2];

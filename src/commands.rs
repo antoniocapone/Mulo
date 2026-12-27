@@ -40,10 +40,12 @@ pub enum Request {
     OpenFiles {
         manifest: PathBuf,
     },
-    /// Start a job, which goes on even if whoever asked for it leaves.
+    /// Start some jobs, which go on even if whoever asked for them leaves.
     Submit {
-        manifest: PathBuf,
-        /// If this is missing, they go next to the manifest.
+        /// In this order, so that each can use what those before it make.
+        manifests: Vec<PathBuf>,
+        /// If this is missing, they go next to the manifest. Two jobs cannot have
+        /// the same place.
         results: Option<PathBuf>,
         /// The only machines that may work on it, by name or by fingerprint.
         /// If there are none, all may.
@@ -101,13 +103,15 @@ pub async fn carry_out(
         Request::OpenPage => vec![node.page_address()],
         Request::NewJob { folder } => vec![new_job::make(&folder)?.display().to_string()],
         Request::OpenFiles { manifest } => open_files(&manifest).await?,
-        Request::Submit { manifest, results, on, follow } => {
-            let only_on = find_workers(node, &on)?;
-            let job = jobs::start(node, &manifest, results.as_deref(), only_on)?;
+        Request::Submit { manifests, results, on, follow } => {
+            let jobs = submit(node, &manifests, results.as_deref(), &on)?;
             if follow {
-                return show_until_the_end(&job, listener).await;
+                for job in &jobs {
+                    show_until_the_end(job, listener).await?;
+                }
+                return Ok(());
             }
-            vec![format!("job {} has started", job.number)]
+            jobs.iter().map(|job| format!("job {} has started", job.number)).collect()
         }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
@@ -147,6 +151,23 @@ pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
     }
     work.await??;
     Ok(lines)
+}
+
+/// Starts these jobs, one after the other.
+fn submit(
+    node: &Arc<Node>,
+    manifests: &[PathBuf],
+    results: Option<&Path>,
+    on: &[String],
+) -> Result<Vec<Arc<jobs::Job>>> {
+    let only_on = find_workers(node, on)?;
+    if manifests.len() > 1 {
+        ensure!(results.is_none(), "each job needs a folder of its own: send them one at a time");
+        // Better to know of a mistake before the first of them has started.
+        manifests.iter().try_for_each(|manifest| Manifest::read(manifest).map(drop))?;
+    }
+    let start = |manifest: &PathBuf| jobs::start(node, manifest, results, only_on.clone());
+    manifests.iter().map(start).collect()
 }
 
 /// Finds the machines that our owner has chosen for a job. They can be this one

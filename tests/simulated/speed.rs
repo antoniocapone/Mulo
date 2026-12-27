@@ -165,8 +165,8 @@ async fn send_to_the_pc(laptop: &SimulatedNode, megabytes: usize) {
     let manifest = laptop.write_manifest(JOB);
     let code = manifest.with_file_name("code");
     fs::write(code.join("network.safetensors"), vec![7; megabytes * MEGABYTE]).unwrap();
-    let on = vec!["pc".into()];
-    laptop.command(Request::Submit { manifest, results: None, on, follow: false }).await.unwrap();
+    let (manifests, on) = (vec![manifest], vec!["pc".into()]);
+    laptop.command(Request::Submit { manifests, results: None, on, follow: false }).await.unwrap();
     let job = laptop.node.jobs.list().pop().unwrap();
     laptop.wait_for(job.number).await.unwrap();
 }

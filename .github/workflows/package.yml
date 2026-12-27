@@ -1,10 +1,12 @@
 # Makes the file that people download, and publishes it among the releases, when
-# a tag such as v0.2.0 arrives. docs/architecture.md says how to publish one.
+# a tag such as v0.2.0 arrives. Started by hand, it only makes the file.
+# docs/architecture.md says how to publish one.
 name: Package
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,6 +26,7 @@ jobs:
           apt-get install --yes ca-certificates curl gcc git libc6-dev python3
       - uses: actions/checkout@v7
       - name: Check that Cargo.toml has the version of the tag
+        if: github.ref_type == 'tag'
         run: grep --line-regexp "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - name: Install Rust
         run: |
@@ -40,6 +43,7 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # Only this job can change the repository, so it runs nothing of what the

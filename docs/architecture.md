@@ -505,8 +505,10 @@ Whoever only wants to use Mulo needs a single file, which
 examples, the [license](../LICENSE) of Mulo, and those of the libraries inside
 the program, which [licenses.py](../scripts/licenses.py) collects.
 
-To publish a version, write its number in `Cargo.toml` and run `cargo build`,
-which copies it to `Cargo.lock`. Commit both, and give the number to a tag too:
+To publish a version, first see whether GitHub can make the file, with
+`gh workflow run package.yml`. This publishes nothing. Then write the number of
+the version in `Cargo.toml` and run `cargo build`, which copies it to
+`Cargo.lock`. Commit both, and give the number to a tag too:
 
     git tag v0.2.0
     git push origin main v0.2.0

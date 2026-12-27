@@ -4,7 +4,8 @@
 //! files from `/job` and `/in`, and writes files to `/out`.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,6 +22,8 @@ use crate::units::{self, Division};
 /// This is a month of work for a machine, if each takes half a minute. With a
 /// number that is too large by mistake, the node would run out of memory.
 const MOST_UNITS: u32 = 100_000;
+/// Far more than anyone writes in a manifest.
+const LARGEST_MANIFEST: Size = Size(1 << 20);
 
 /// The file that describes a job, such as `examples/unet/train.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,15 +176,14 @@ impl Default for Limits {
 impl Manifest {
     /// Whether this file looks like a manifest, even if it has mistakes.
     pub fn seems_to_be(path: &Path) -> bool {
-        let is_candidate =
-            path.extension().is_some_and(|ending| ending == "toml") && path.is_file();
-        let text = is_candidate.then(|| fs::read_to_string(path).ok()).flatten();
+        let is_candidate = path.extension().is_some_and(|ending| ending == "toml");
+        let text = is_candidate.then(|| read_text(path).ok()).flatten();
         text.is_some_and(|text| text.lines().any(|line| line.trim() == "[job]"))
     }
 
     /// Reads and checks a manifest. The paths in it are relative to its folder.
     pub fn read(path: &Path) -> Result<Manifest> {
-        let text = fs::read_to_string(path)
+        let text = read_text(path)
             .with_context(|| format!("cannot read the manifest {}", path.display()))?;
         let mut manifest = Manifest::parse(&text)
             .with_context(|| format!("there is a mistake in {}", path.display()))?;
@@ -303,6 +305,18 @@ impl UnitFile {
     }
 }
 
+/// Reads the text of a manifest, or of what our owner takes for one. Without a
+/// limit, something that never ends would fill the memory of this machine.
+fn read_text(path: &Path) -> Result<String> {
+    let details = fs::metadata(path)?;
+    ensure!(details.is_file(), "it is not a file");
+    ensure!(details.len() <= LARGEST_MANIFEST.0, "it is larger than {LARGEST_MANIFEST}");
+    let mut text = String::new();
+    // Some files of Linux say that they are empty, and are endless.
+    File::open(path)?.take(LARGEST_MANIFEST.0).read_to_string(&mut text)?;
+    Ok(text)
+}
+
 pub fn is_plain_name(name: &str) -> bool {
     let is_plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
     !name.is_empty() && name.chars().all(is_plain)
@@ -312,6 +326,8 @@ pub fn is_plain_name(name: &str) -> bool {
 /// for each of them. `name` takes the place of the folder.
 fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
     if !source.is_dir() {
+        // Whoever opens a pipe waits until somebody writes there, maybe forever.
+        ensure!(source.is_file() || !source.exists(), "{} is not a file", source.display());
         let path = match source.file_name() {
             Some(file_name) => format!("{name}/{}", file_name.to_string_lossy()),
             None => name.to_owned(),
@@ -344,6 +360,12 @@ fn size_of(file: &Path) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
     use super::*;
 
     const TRAINING: &str = r#"
@@ -388,6 +410,19 @@ mod tests {
             let work = TRAINING.replace("units = 2", &format!("units = {units}"));
             let error = Manifest::parse(&work).unwrap_err().to_string();
             assert_eq!(error, "\"units\" must be between 1 and 100000");
+        }
+    }
+
+    #[test]
+    fn only_a_small_file_is_read_as_a_manifest() {
+        let folder = tempfile::tempdir().unwrap();
+        let (large, device) = (folder.path().join("large.toml"), folder.path().join("null.toml"));
+        fs::write(&large, "[job]\n".repeat(200_000)).unwrap();
+        symlink("/dev/null", &device).unwrap();
+        for (path, reason) in [(large, "it is larger than 1MB"), (device, "it is not a file")] {
+            let error = format!("{:#}", Manifest::read(&path).unwrap_err());
+            assert!(error.ends_with(reason), "{error}");
+            assert!(!Manifest::seems_to_be(&path));
         }
     }
 
@@ -482,6 +517,19 @@ mod tests {
         let store = Store::open(folder.path().join("store"), Size(30)).unwrap();
         assert!(job_in(folder.path()).collect_files(&store).is_err());
         assert_eq!(fs::read_dir(folder.path().join("store")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_job_does_not_wait_for_a_pipe_among_its_data() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(folder.path().join("store"), Size::gigabytes(1)).unwrap();
+        let job = job_in(folder.path());
+        let pipe = folder.path().join("data/pipe");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let (tell, hear) = mpsc::channel();
+        thread::spawn(move || tell.send(job.collect_files(&store)));
+        let files = hear.recv_timeout(Duration::from_secs(5)).expect("it waits forever");
+        assert_eq!(files.unwrap_err().to_string(), format!("{} is not a file", pipe.display()));
     }
 
     #[test]

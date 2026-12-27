@@ -287,6 +287,8 @@ mod tests {
             json!({"SendFiles": [hash]}),
             json!("Started"),
             json!({"Output": "loss 0.5"}),
+            json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "memory": "1GB"}}}),
+            // The first nodes did not measure the memory, and do not mind if others do.
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
             json!("TakenBack"),

@@ -183,7 +183,7 @@ fn do_a_unit(elsewhere: &SimulatedNode, input: &UnitFile, case: u64) -> Vec<Step
         Step::Receive(input.size as usize),
         say(Message::Started),
         say(Message::Output("a line".into())),
-        say(Message::Ended(Outcome::Finished { results, seconds: 1.0 })),
+        say(Message::Ended(Outcome::Finished { results, seconds: 1.0, memory: Some(Size(7)) })),
         Step::Listen,
         Step::Send(contents.concat().into_bytes()),
     ]

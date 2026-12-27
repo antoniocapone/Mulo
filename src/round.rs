@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use tokio::time::Instant;
+
 use crate::audit::Opinion;
 use crate::net::NodeId;
 use crate::progress::UnitState;
@@ -26,9 +28,10 @@ struct Progress {
     failed_on: Vec<NodeId>,
 }
 
-struct Run {
-    worker: NodeId,
-    speed: f64,
+pub struct Run {
+    pub worker: NodeId,
+    pub speed: f64,
+    pub since: Instant,
 }
 
 struct Done {
@@ -87,14 +90,24 @@ impl Round {
         }
         let to_do = (0..).zip(&mut self.units).filter(|(_, progress)| progress.is_to_do());
         let (unit, progress) = to_do.min_by_key(|(unit, _)| !knows.contains(unit))?;
-        progress.runs.push(Run { worker, speed });
+        progress.runs.push(Run { worker, speed, since: Instant::now() });
         Some(unit)
     }
 
     /// Takes note that one more machine is running a unit, to compare the
     /// results.
     pub fn is_repeated_by(&mut self, unit: u32, worker: NodeId, speed: f64) {
-        self.units[unit as usize].runs.push(Run { worker, speed });
+        self.units[unit as usize].runs.push(Run { worker, speed, since: Instant::now() });
+    }
+
+    /// All that is running now, also what is only repeated.
+    pub fn runs(&self) -> impl Iterator<Item = &Run> {
+        self.units.iter().flat_map(|progress| &progress.runs)
+    }
+
+    /// How many units nobody has begun, or has to begin again.
+    pub fn units_to_do(&self) -> usize {
+        self.units.iter().filter(|progress| progress.is_to_do()).count()
     }
 
     /// Takes note of a result. If two machines ran the unit, the first counts.

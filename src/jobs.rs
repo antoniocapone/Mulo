@@ -23,7 +23,7 @@ use crate::log::Log;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::progress::{End, Progress, UnitState};
-use crate::quantity::count;
+use crate::quantity::{TimeSpan, count};
 use crate::recipe;
 use crate::saving;
 use crate::submit;
@@ -426,6 +426,19 @@ impl Job {
         self.progress.report().end == Some(End::Done)
     }
 
+    /// How long it is still going to work, such as `about 5 minutes`, if anyone can
+    /// tell.
+    pub fn time_left(&self) -> Option<String> {
+        let report = self.progress.report();
+        let end = report.expected_end.filter(|_| report.end.is_none())?;
+        let seconds = match end.checked_duration_since(Instant::now())?.as_secs() {
+            0 => return None,
+            few @ 1..120 => few.next_multiple_of(10),
+            many => many,
+        };
+        Some(format!("about {}", TimeSpan(seconds).in_words()))
+    }
+
     /// How it is going, in a few words.
     pub fn describe(&self) -> String {
         let report = self.progress.report();
@@ -451,6 +464,7 @@ pub mod tests {
     use std::fs;
 
     use anyhow::anyhow;
+    use tokio::time::advance;
 
     use super::*;
     use crate::job::UnitFile;
@@ -555,6 +569,31 @@ pub mod tests {
             assert_eq!(results, folder.path().join("results").join(expected));
             std::fs::create_dir_all(results).unwrap();
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_says_how_long_a_job_takes_as_if_they_knew() {
+        let job = add_to(&no_jobs());
+        assert_eq!(job.time_left(), None);
+        let said_with = |seconds| {
+            job.progress.show_expected_end(Some(Instant::now() + Duration::from_secs(seconds)));
+            job.time_left()
+        };
+        for (seconds, expected) in [
+            (3, "about 10 seconds"),
+            (81, "about 90 seconds"),
+            (115, "about 2 minutes"),
+            (400, "about 7 minutes"),
+            (9000, "about 3 hours"),
+        ] {
+            assert_eq!(said_with(seconds).as_deref(), Some(expected));
+        }
+        assert_eq!(said_with(0), None, "it may end at any moment");
+        advance(Duration::from_secs(60)).await;
+        assert_eq!(job.time_left(), None, "it takes longer than we thought");
+        said_with(60).unwrap();
+        job.progress.end(End::Cancelled);
+        assert_eq!(job.time_left(), None);
     }
 
     #[test]

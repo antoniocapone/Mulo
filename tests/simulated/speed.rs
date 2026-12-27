@@ -131,7 +131,7 @@ async fn large_results_are_seen_to_travel_too() {
         theirs.fetch_missing(&[], &their_store).await.unwrap();
         theirs.say(&Message::Started).await.unwrap();
         let results = vec![result.clone()];
-        let outcome = Outcome::Finished { results: results.clone(), seconds: 1.0 };
+        let outcome = Outcome::Finished { results: results.clone(), seconds: 1.0, memory: None };
         theirs.say(&Message::Ended(outcome)).await.unwrap();
         theirs.hand_over(&results, &their_store).await.unwrap();
     };

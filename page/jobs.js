@@ -27,7 +27,8 @@ export function showJobs(status) {
 function card(job, status) {
   const machines = job.only_on.map(({ name }) => name).join(" and ");
   const place = machines && ` · only on ${machines}`;
-  const title = `Job ${job.number}${place} · ${job.state}`;
+  const time = job.time_left && `, ${job.time_left} left`;
+  const title = `Job ${job.number}${place} · ${job.state}${time || ""}`;
   const [mainButton, ...otherButtons] = buttons(job, status);
   return make("article", { class: "card job" },
     make("div", { class: "row" },

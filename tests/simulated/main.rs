@@ -13,6 +13,7 @@ mod damage;
 mod damaged_messages;
 mod damaged_results;
 mod dividing;
+mod forecasts;
 mod jobs;
 mod libraries;
 mod logs;

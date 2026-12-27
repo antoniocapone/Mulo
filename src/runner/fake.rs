@@ -14,7 +14,7 @@
 //! - `check 0`, for the results of `train`
 //!
 //! A library may follow, as in `train 9 timm`: without it the program fails,
-//! like a script that cannot import it.
+//! like a script that cannot import it. Each step seems to need 1 MB of memory.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
+use crate::quantity::Size;
 use crate::runner::{MachineInfo, Outcome, Runner};
 use crate::store::Store;
 
@@ -107,7 +108,8 @@ impl Runner for FakeRunner {
         if program == "measure" {
             results.push(self.keep("metrics.json", &measure(&content)?)?);
         }
-        Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64() })
+        let memory = Some(Size(u64::from(steps) << 20));
+        Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64(), memory })
     }
 
     fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo> {

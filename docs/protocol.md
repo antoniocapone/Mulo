@@ -48,7 +48,7 @@ unit, and it ends when either side closes it. The code is in
                                               starts the container
                                 <───────────  Output "a line it printed"
                                 <───────────  Output "another line"
-                                <───────────  Ended {results, seconds}
+                                <───────────  Ended {results, seconds, memory}
     SendFiles [the ones it is missing]  ───>
                                 <───────────  the files, one after the other
     checks the results
@@ -110,6 +110,8 @@ nothing to show, and an answer has 100 receipts at most. The code is in
 A message is JSON, preceded by its length as a 32-bit number, most significant
 byte first. The longest allowed is 16 MB. If a message changes so much that
 earlier versions would not understand it, the number of the protocol grows too.
+This is not necessary for something that can be missing, such as the `memory` of
+a unit: whoever does not know it ignores it.
 
 Files follow the `SendFiles` that asked for them, in the same order and without
 anything in between. Their sizes are already known from the unit or from its
@@ -165,7 +167,7 @@ Nobody has to believe the other side:
 - `npy` files must hold numbers or text, and say so in the same words as numpy.
   Python objects can carry code, and Python has many ways to describe them;
 - a worker cannot claim to have worked for longer than the requester waited, nor
-  to be faster than any machine;
+  to be faster than any machine, nor that a unit held more memory than it could;
 - a receipt must be signed by the node that shows it, and fit after those that
   it has shown before, unless it is a total. Otherwise, neither what this node
   owes to others nor what they owe to it counts until its receipts make sense

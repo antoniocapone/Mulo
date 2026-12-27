@@ -13,6 +13,7 @@ use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
+use crate::quantity::Size;
 use crate::reduce::Outline;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome};
@@ -58,6 +59,9 @@ pub struct Delivery {
     pub results: Vec<UnitFile>,
     /// How much work it took, in billions of multiplications.
     pub work: f64,
+    pub seconds: f64,
+    /// The most that it held at the same time, if somebody has measured it.
+    pub memory: Option<Size>,
     /// What its state is like, if it has to be averaged with others.
     pub outline: Option<Outline>,
     /// Keeps the files in the store.
@@ -128,8 +132,8 @@ impl GrantedTurn {
         let outcome = timeout(time, self.wait_for_the_end(&tell))
             .await
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
-        let (results, seconds) = match outcome {
-            Outcome::Finished { results, seconds } => (results, seconds),
+        let (results, seconds, memory) = match outcome {
+            Outcome::Finished { results, seconds, memory } => (results, seconds, memory),
             Outcome::Failed { reason } => {
                 return Err(Failure::Unit(printable_lines(&reason)));
             }
@@ -143,7 +147,9 @@ impl GrantedTurn {
         // Nobody can have worked for longer than we have waited.
         let seconds = seconds.min(started.elapsed().as_secs_f64()).max(0.0);
         let work = seconds * self.machine.speed;
-        Ok(Delivery { results, work, outline: None, _kept: kept })
+        // Nor can a unit have held more than it was allowed.
+        let memory = memory.map(|memory| memory.min(limits.memory));
+        Ok(Delivery { results, work, seconds, memory, outline: None, _kept: kept })
     }
 
     /// Tells the worker that its results are good.
@@ -211,24 +217,54 @@ mod tests {
     use crate::quantity::Size;
     use crate::round::tests::someone;
 
-    async fn answer_of_a_worker_with(speed: f64) -> Result<Answer> {
-        let (ours, mut theirs) = Conversation::within_this_node();
+    fn needs() -> Needs {
+        let limits = Limits::default();
+        Needs { image: "torch".into(), libraries: None, files: Size(0), limits }
+    }
+
+    /// Also returns the side of the worker.
+    async fn answer_of_a_worker_with(speed: f64) -> (Result<Answer>, Conversation) {
+        let (needs, (ours, mut theirs)) = (needs(), Conversation::within_this_node());
         let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed };
-        let (files, limits) = (Size(0), Limits::default());
-        let needs = Needs { image: "torch".into(), libraries: None, files, limits };
-        let turn = Message::YourTurn(machine);
-        let (answer, said) =
-            tokio::join!(ask_for_turn(someone(1), ours, &needs), theirs.say(&turn));
-        said.unwrap();
-        answer
+        let answer = async {
+            assert!(matches!(theirs.hear().await.unwrap(), Message::AskForTurn(_)));
+            theirs.say(&Message::YourTurn(machine)).await.unwrap();
+        };
+        let (answer, ()) = tokio::join!(ask_for_turn(someone(1), ours, &needs), answer);
+        (answer, theirs)
     }
 
     /// Credit is speed multiplied by time, and nonsense would spoil the ledger.
     #[tokio::test]
     async fn a_worker_cannot_claim_an_absurd_speed() {
         for speed in [0.0, -5.0, f64::NAN, f64::INFINITY, 1e308] {
-            assert!(answer_of_a_worker_with(speed).await.is_err(), "{speed}");
+            assert!(answer_of_a_worker_with(speed).await.0.is_err(), "{speed}");
         }
-        assert!(answer_of_a_worker_with(50_000.0).await.is_ok());
+        assert!(answer_of_a_worker_with(50_000.0).await.0.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_worker_cannot_say_that_a_unit_took_more_than_it_could() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(folder.path().into(), Size::gigabytes(1)).unwrap());
+        let (answer, mut theirs) = answer_of_a_worker_with(1.0).await;
+        let Ok(Answer::Granted(mut turn)) = answer else { panic!("it gives us no turn") };
+        let (job, run, files) = ("job".into(), Vec::new(), [].into());
+        let unit =
+            WorkUnit { job, unit: 0, units: 1, round: 0, seed: 0, needs: needs(), run, files };
+
+        let memory = Some(Size::gigabytes(999));
+        let absurd = Outcome::Finished { results: Vec::new(), seconds: 1e6, memory };
+        let worker = async {
+            assert!(matches!(theirs.hear().await.unwrap(), Message::Run(_)));
+            theirs.fetch_missing(&[], &store).await.unwrap();
+            theirs.say(&Message::Started).await.unwrap();
+            theirs.say(&Message::Ended(absurd)).await.unwrap();
+            theirs.hand_over(&[], &store).await.unwrap();
+        };
+        let (delivery, ()) = tokio::join!(turn.run(&unit, &store, |_| {}), worker);
+        let delivery = delivery.ok().unwrap();
+        assert!(delivery.seconds < 60.0 && delivery.work < 60.0, "{}", delivery.seconds);
+        assert_eq!(delivery.memory, Some(unit.needs.limits.memory));
     }
 }

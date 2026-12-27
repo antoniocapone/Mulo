@@ -144,6 +144,9 @@ pub struct JobStatus {
     pub name: String,
     /// How it is going, in a few words.
     pub state: String,
+    /// How long it is still going to work, such as `about 5 minutes`, if anyone can
+    /// tell.
+    pub time_left: Option<String>,
     pub is_running: bool,
     pub is_done: bool,
     pub has_failed: bool,
@@ -346,6 +349,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         number: job.number,
         name: job.manifest.job.name.clone(),
         state,
+        time_left: job.time_left(),
         is_running: end.is_none(),
         is_done: end == Some(End::Done),
         has_failed: matches!(end, Some(End::Failed(_))),

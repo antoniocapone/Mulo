@@ -4,23 +4,25 @@
 //! privileges and fixed limits. Never relax these to make a job work.
 
 use std::collections::{HashMap, VecDeque};
+use std::convert::Infallible;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use bollard::errors::Error as DockerError;
 use bollard::models::{
-    ContainerCreateBody, DeviceRequest, HostConfig, HostConfigLogConfig, Mount, MountType,
-    ResourcesUlimits,
+    ContainerCreateBody, ContainerMemoryStats, DeviceRequest, HostConfig, HostConfigLogConfig,
+    Mount, MountType, ResourcesUlimits,
 };
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, DataUsageOptions, DownloadFromContainerOptionsBuilder,
     InspectContainerOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder, StartContainerOptions, WaitContainerOptions,
+    RemoveContainerOptionsBuilder, StartContainerOptions, StatsOptions, WaitContainerOptions,
     WaitContainerOptionsBuilder,
 };
 use bollard::{BollardRequest, Docker};
@@ -58,6 +60,9 @@ const NOBODY: &str = "65534:65534";
 const INPUTS: [&str; 3] = ["job", "in", "libraries"];
 const MOST_PROCESSES: i64 = 512;
 const SIZE_CHECK_INTERVAL: Duration = Duration::from_secs(2);
+/// Docker looks at the memory of a unit once a second. If the unit ends before this,
+/// that says too little.
+const SECONDS_TO_MEASURE: f64 = 5.0;
 /// How much of a unit's output is quoted when it fails.
 const LAST_LINES: usize = 20;
 /// What a program returns when the system killed it.
@@ -187,9 +192,10 @@ impl DockerRunner {
         output: mpsc::Sender<String>,
     ) -> Result<Outcome> {
         let container = self.start_container(body).await?;
-        let started = Instant::now();
+        let (started, most_memory) = (Instant::now(), AtomicU64::new(0));
         let problem = tokio::select! {
-            problem = container.run_to_the_end(output) => problem?,
+            problem = container.run_to_the_end(limits, output) => problem?,
+            never = container.watch_memory(&most_memory) => match never {},
             () = tokio::time::sleep(limits.timeout.as_duration()) => {
                 Some(format!("it was stopped after {}, the most it asked for", limits.timeout))
             }
@@ -207,8 +213,10 @@ impl DockerRunner {
         }
 
         let seconds = started.elapsed().as_secs_f64();
+        let is_known = seconds >= SECONDS_TO_MEASURE && most_memory.load(Ordering::Relaxed) > 0;
+        let memory = is_known.then(|| Size(most_memory.into_inner()));
         Ok(match container.collect_files(&self.store, limits.results, most_files).await {
-            Ok(results) => Outcome::Finished { results, seconds },
+            Ok(results) => Outcome::Finished { results, seconds, memory },
             Err(error) => Outcome::Failed { reason: format!("{error:#}") },
         })
     }
@@ -374,7 +382,11 @@ pub(super) fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> Hos
 impl Container {
     /// Waits until the unit ends by itself. Returns what went wrong, if
     /// anything did.
-    async fn run_to_the_end(&self, output: mpsc::Sender<String>) -> Result<Option<String>> {
+    async fn run_to_the_end(
+        &self,
+        limits: &Limits,
+        output: mpsc::Sender<String>,
+    ) -> Result<Option<String>> {
         let last_lines = self.follow_output(output).await?;
 
         // This ends with an error when the program does, so we look at the
@@ -388,12 +400,27 @@ impl Container {
         let quote = last_lines.join("\n");
         Ok(match code {
             0 => None,
-            KILLED => {
-                Some("it was killed, most likely for using more memory than it asked for".into())
-            }
+            KILLED => Some(format!(
+                "it was killed, most likely for using more than the {} of memory that it asked for",
+                limits.memory
+            )),
             _ if quote.is_empty() => Some(format!("its program ended with error {code}")),
             _ => Some(format!("its program ended with error {code}, after printing:\n{quote}")),
         })
+    }
+
+    /// Keeps the most memory that the unit has held so far in `most`. If it holds more
+    /// for less than a second, this may go unnoticed.
+    async fn watch_memory(&self, most: &AtomicU64) -> Infallible {
+        let samples = self.docker.stats(&self.name, None::<StatsOptions>);
+        samples
+            .for_each(async |sample| {
+                let memory = sample.ok().and_then(|sample| memory_held(&sample.memory_stats?));
+                most.fetch_max(memory.unwrap_or_default(), Ordering::Relaxed);
+            })
+            .await;
+        // Docker has nothing more to say, but the unit may not have ended yet.
+        std::future::pending().await
     }
 
     /// Passes on what the unit prints, and returns the last lines.
@@ -462,6 +489,14 @@ impl Drop for Container {
         let (docker, name) = (self.docker.clone(), std::mem::take(&mut self.name));
         tokio::spawn(async move { remove_container(&docker, &name).await });
     }
+}
+
+/// How much memory a container cannot do without. Linux also counts the files that
+/// it has read or written lately, but gives that memory back when it is needed.
+fn memory_held(memory: &ContainerMemoryStats) -> Option<u64> {
+    let stats = memory.stats.as_ref()?;
+    let files = stats.get("active_file")? + stats.get("inactive_file")?;
+    memory.usage?.checked_sub(files)
 }
 
 /// Removes the containers of a node, whatever they are doing. Those of the
@@ -535,6 +570,22 @@ fn ask_only_about_volumes(mut request: BollardRequest) -> BollardRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_that_linux_keeps_at_hand_are_not_memory_that_a_unit_needs() {
+        let sample = |usage, stats: &[(&str, u64)]| ContainerMemoryStats {
+            usage: Some(usage),
+            stats: Some(stats.iter().map(|(name, bytes)| (name.to_string(), *bytes)).collect()),
+            ..Default::default()
+        };
+        let stats = [("anon", 314), ("file", 400), ("active_file", 100), ("inactive_file", 299)];
+        assert_eq!(memory_held(&sample(715, &stats)), Some(316));
+        // It may have ended while Docker was looking.
+        assert_eq!(memory_held(&ContainerMemoryStats::default()), None);
+        assert_eq!(memory_held(&sample(100, &stats)), None);
+        // Older systems call them otherwise.
+        assert_eq!(memory_held(&sample(715, &[("rss", 314), ("cache", 400)])), None);
+    }
 
     #[test]
     fn a_unit_starts_with_every_restriction_in_place() {

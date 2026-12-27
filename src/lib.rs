@@ -26,6 +26,7 @@ pub mod worker;
 // Using other machines.
 pub mod best;
 pub mod diary;
+pub mod forecast;
 pub mod inputs;
 pub mod jobs;
 pub mod log;

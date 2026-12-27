@@ -13,15 +13,16 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
 
 use crate::audit::{self, Audit, Opinion, Verdict};
+use crate::forecast::{self, Place};
 use crate::job::{Work, WorkUnit};
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::price::Price;
-use crate::quantity::count;
+use crate::quantity::{Size, TimeSpan, count};
 use crate::reduce::{self, Outline};
 use crate::requester::{Delivery, Failure, GrantedTurn, News};
-use crate::round::Round;
+use crate::round::{Round, Run};
 use crate::runner::MachineInfo;
 use crate::saving::ResultsFolder;
 use crate::store::{FileHash, Store};
@@ -52,6 +53,11 @@ pub struct Scheduler {
     repeating_helps: bool,
     /// What the units of this job are worth.
     price: Price,
+    /// How long the last unit of each machine took, from its turn to its results.
+    times: BTreeMap<NodeId, Duration>,
+    /// The most that a unit has taken, to compare it with its limits.
+    most_seconds: f64,
+    most_memory: Option<Size>,
     /// What the other machines did for this job.
     helpers: BTreeMap<NodeId, Help>,
     /// Nothing is happening, and we have already said why.
@@ -101,6 +107,9 @@ impl Scheduler {
             known_units: BTreeMap::new(),
             repeating_helps: job.only_on.len() != 1,
             price: Price::default(),
+            times: BTreeMap::new(),
+            most_seconds: 0.0,
+            most_memory: None,
             helpers: BTreeMap::new(),
             has_explained: false,
             node,
@@ -136,6 +145,9 @@ impl Scheduler {
             self.hand_out_units(&mut current);
             self.settle(&mut current).await?;
             self.job.progress.show_units(current.units.round(), current.round.states());
+            if !self.job.manifest.has_rounds() {
+                self.job.progress.show_expected_end(self.expected_end(&current));
+            }
         }
 
         for (unit, opinions) in current.audit.disputes() {
@@ -177,6 +189,26 @@ impl Scheduler {
             return;
         }
         self.has_explained = true;
+        self.job.progress.show_expected_end(None);
+    }
+
+    /// When all units are going to be done, if anyone can tell.
+    fn expected_end(&self, current: &CurrentRound) -> Option<Instant> {
+        let place = |run: &Run| Some(Place { since: run.since, time: self.time_on(run)? });
+        let places: Option<Vec<Place>> = current.round.runs().map(place).collect();
+        forecast::end_of_units(&places?, current.round.units_to_do())
+    }
+
+    /// How long a unit takes on the machine that is running this one: as long as the
+    /// last one there, or else what its speed makes us expect.
+    fn time_on(&self, run: &Run) -> Option<Duration> {
+        let by_speed = || {
+            let work = Some(self.price.now()).filter(|work| *work > 0.0)?;
+            // It says by itself how fast it is, and that may be absurd.
+            let time = Duration::try_from_secs_f64(work / run.speed).unwrap_or(Duration::MAX);
+            Some(time.min(self.job.manifest.limits.timeout.as_duration()))
+        };
+        self.times.get(&run.worker).copied().or_else(by_speed)
     }
 
     /// Waits for a turn, for the end of a unit, or for the time to go on.
@@ -266,6 +298,9 @@ impl Scheduler {
             Err(failure) => return self.handle_failure(turn, unit, failure, current).await,
         };
         self.team.count_success(worker, delivery.work);
+        self.times.insert(worker, turn.ready_since.elapsed());
+        self.most_seconds = self.most_seconds.max(delivery.seconds);
+        self.most_memory = self.most_memory.max(delivery.memory);
         if worker == self.node.id {
             self.price.learn(delivery.work, true);
         } else {
@@ -463,6 +498,23 @@ impl Scheduler {
             self.tell(format!(
                 "{name}: {units}, {confirmed} confirmed by another machine, for {credits:.0} \
                  credits"
+            ));
+        }
+    }
+
+    /// Says how much of its limits the job has needed, for whoever has to write those
+    /// of the next one.
+    pub fn tell_what_units_took(&self) {
+        let limits = &self.job.manifest.limits;
+        if self.most_seconds > 0.0 {
+            let time = TimeSpan((self.most_seconds.round() as u64).max(1));
+            let memory = self.most_memory.map_or_else(String::new, |memory| {
+                format!(", nor more than {} of memory, of {}", memory.in_words(), limits.memory)
+            });
+            self.tell(format!(
+                "no unit took more than {}, of the {} that it could{memory}",
+                time.in_words(),
+                limits.timeout
             ));
         }
     }

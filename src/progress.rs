@@ -9,6 +9,7 @@ use std::mem;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 
 use crate::best::BestRound;
 use crate::log::Log;
@@ -30,6 +31,8 @@ pub struct Report {
     pub best: Option<BestRound>,
     /// The number of the job whose results this one needs before it can start.
     pub waiting_for: Option<u32>,
+    /// Missing if nobody can tell, for example because nobody is working on it.
+    pub expected_end: Option<Instant>,
     /// The last things that the job said.
     pub lines: VecDeque<String>,
     /// How many lines came before these.
@@ -89,6 +92,10 @@ impl Progress {
 
     pub fn show_waiting_for(&self, job: Option<u32>) {
         self.0.send_modify(|report| report.waiting_for = job);
+    }
+
+    pub fn show_expected_end(&self, time: Option<Instant>) {
+        self.0.send_modify(|report| report.expected_end = time);
     }
 
     /// To be called once, when nothing of the job is running any more.

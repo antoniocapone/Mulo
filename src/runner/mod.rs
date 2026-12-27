@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::machine::Device;
+use crate::quantity::Size;
 
 mod disk;
 pub mod docker;
@@ -25,11 +26,12 @@ pub enum Outcome {
     Finished {
         results: Vec<UnitFile>,
         seconds: f64,
+        /// The most that it held at the same time, if somebody has measured it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<Size>,
     },
     /// The unit itself went wrong: it crashed or broke one of its limits.
-    Failed {
-        reason: String,
-    },
+    Failed { reason: String },
 }
 
 /// What a requester gets to know about the machine that will run its unit.

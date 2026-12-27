@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
 use crate::best;
+use crate::forecast::Rounds;
 use crate::inputs;
 use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
@@ -54,6 +55,7 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
         }
     }
     scheduler.tell_who_helped();
+    scheduler.tell_what_units_took();
     // The job cannot tell anything while someone looks at its report.
     let best = job.progress.report().best.clone();
     if let Some(best) = best {
@@ -183,6 +185,7 @@ async fn run_rounds(
     }
 
     let name = new_name(job);
+    let mut rounds = Rounds::start();
     for round in done..all {
         scheduler.results.discard_round(round)?;
         let files = [inputs.as_slice(), &state].concat();
@@ -193,7 +196,10 @@ async fn run_rounds(
         _state_kept = store.reserve(slice::from_ref(&average))?;
         let news = best::compare(job, &scheduler.results, round, &average)?;
         state = vec![as_input(average)];
-        job.progress.tell(format!("round {round} is done, {} to go{news}", all - round - 1));
+        let left = all - round - 1;
+        job.progress.show_expected_end(Some(rounds.one_is_over(left)));
+        let time = job.time_left().map_or_else(String::new, |time| format!(" in {time}"));
+        job.progress.tell(format!("round {round} is done, {left} to go{time}{news}"));
     }
     Ok(())
 }

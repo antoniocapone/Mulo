@@ -231,7 +231,8 @@ fn show_jobs(node: &Node) -> Vec<String> {
     let below = |text: String| format!("{:26}{text}", "");
     let show = |job: &Arc<jobs::Job>| {
         let (number, name) = (job.number, &job.manifest.job.name);
-        let title = format!("{number:>3}  {name:<20} {}", job.describe());
+        let time = job.time_left().map_or_else(String::new, |time| format!(", {time} left"));
+        let title = format!("{number:>3}  {name:<20} {}{time}", job.describe());
         let chosen = (!job.only_on.is_empty())
             .then(|| below(format!("only on {}", node.names_of(&job.only_on).join(" and "))));
         let best = job.progress.report().best.clone();

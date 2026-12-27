@@ -375,6 +375,16 @@ nothing is written.
 | `timeout` | How long it may take, such as `"90s"`, `"15m"` or `"2h"` |
 | `results` | How much it may write to `/out` |
 
+You do not have to guess these numbers for long. When a job is done, it says how
+much of them it has needed:
+
+    no unit took more than 41 seconds, of the 10m that it could, nor more than 412 MB of memory, of 2GB
+
+Then you can ask for a bit more than that. The memory is measured once a second,
+so a peak that lasts less may go unnoticed, and of a unit that is over in five
+seconds nothing is said. The files that a unit reads and writes do not count,
+because Linux only keeps them in memory while there is room.
+
 A machine lends itself for an hour per unit at most, until its owner chooses
 another limit, for example with `mulo share --longest 6h`. This is true of your
 own machine too. If the `timeout` of a job is longer, the job says so and waits.

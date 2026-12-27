@@ -62,12 +62,13 @@ recipes of two jobs, for whoever compares them.
 [units.rs](../src/units.rs) splits a round into its units, and divides the data
 among them if the manifest says so. `run_round` in
 [scheduler.rs](../src/scheduler.rs) is the heart of the program: it hands out
-the units of a round and collects what comes back.
-[team.rs](../src/team.rs) knows the workers: it asks them for turns, and leaves
-out those that cannot help, or that our owner has not chosen for this job.
-[round.rs](../src/round.rs) knows the units: which ones are done, running or
-still to do. It prefers to give a worker those that it had in earlier rounds,
-because it already has their files.
+the units of a round and collects what comes back. [team.rs](../src/team.rs)
+knows the workers: it asks them for turns, and leaves out those that cannot
+help, or that our owner has not chosen for this job. [round.rs](../src/round.rs)
+knows the units: which ones are done, running or still to do. It prefers to give
+a worker those that it had in earlier rounds, because it already has their
+files. From how long the units and rounds so far have taken,
+[forecast.rs](../src/forecast.rs) works out when the job is going to end.
 
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
@@ -87,10 +88,10 @@ only while the machine is lent, and stop when its owner
 
 **6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
 means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container
-that sees nothing but its inputs, follows what it prints, and stops it if it
-breaks a limit. [unpack.rs](../src/runner/unpack.rs) brings what it leaves in
-`/out` to the store, and [results.rs](../src/results.rs) only lets plain data
-pass.
+that sees nothing but its inputs, follows what it prints and how much memory it
+holds, and stops it if it breaks a limit. [unpack.rs](../src/runner/unpack.rs)
+brings what it leaves in `/out` to the store, and
+[results.rs](../src/results.rs) only lets plain data pass.
 
 **7. The results come back, are checked, and are paid.** The requester fetches
 the files it does not have. The next two sections explain how it knows that they

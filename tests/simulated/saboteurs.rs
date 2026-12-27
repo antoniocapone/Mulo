@@ -32,7 +32,7 @@ pub fn finish_with(files: &[File], store: &Store) -> Outcome {
         let (hash, size) = store.add(content.as_slice()).unwrap();
         UnitFile { path: path.clone(), hash, size }
     };
-    Outcome::Finished { results: files.iter().map(keep).collect(), seconds: 1.0 }
+    Outcome::Finished { results: files.iter().map(keep).collect(), seconds: 1.0, memory: None }
 }
 
 /// Accepts every unit, and at once ends it in this way.

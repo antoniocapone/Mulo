@@ -411,7 +411,7 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
 
     for (result, explanation) in [
         (too_long, "stopped after 2s"),
-        (too_big, "using more memory"),
+        (too_big, "using more than the 256MB of memory"),
         (too_much, "wrote more than 20MB"),
         (crash, "ZeroDivisionError"),
         (code, "\"model.pkl\" is refused"),
@@ -420,6 +420,29 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
         assert!(error.contains(explanation), "expected \"{explanation}\" in: {error}");
     }
     wait_until_no_container_is_left(test.folder.path()).await;
+}
+
+/// Linux also counts the files that a unit has just written, but does not need to.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn our_owner_hears_how_much_memory_a_unit_has_held() {
+    let test = TestNode::start().await;
+    let script = "import numpy, time\n\
+                  held = numpy.ones(300 << 20, dtype='uint8')\n\
+                  numpy.save('/out/large.npy', held)\n\
+                  time.sleep(6)";
+    test.run_script("holds", script, "").await.unwrap();
+    let said_by = |job: &jobs::Job| {
+        job.progress.report().lines.iter().cloned().collect::<Vec<_>>().join("\n")
+    };
+    let lines = said_by(&test.node.jobs.list()[0]);
+    let (_, rest) = lines.split_once("nor more than ").unwrap_or_else(|| panic!("{lines}"));
+    let (held, _) = rest.split_once(" MB of memory, of 2GB").unwrap_or_else(|| panic!("{rest}"));
+    assert!((300..400).contains(&held.parse().unwrap()), "{held}");
+
+    test.run_script("short", "open('/out/a.json', 'w').write('1')", "").await.unwrap();
+    let lines = said_by(&test.node.jobs.list()[1]);
+    assert!(lines.contains("no unit took more than") && !lines.contains("memory"), "{lines}");
 }
 
 /// Without care, a worker would be too busy telling the requester what the unit

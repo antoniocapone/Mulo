@@ -6,7 +6,7 @@ use std::path::Path;
 use mulo::jobs;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, introduce, next_end, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, introduce, next_end, wait_until};
 
 /// The units run one at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -66,22 +66,49 @@ async fn a_job_goes_on_as_it_was_sent_whatever_happens_to_its_files() {
     laptop.wait_for(job.number).await.unwrap();
 }
 
-/// An old disk can do this. The files are still as long as they should be.
+/// Changes a bit in all the files that a machine keeps for jobs, as an old disk may
+/// do. They are still as long as they should be.
+fn damage_the_store_of(machine: &SimulatedNode) {
+    for file in fs::read_dir(machine.node.folder.join("files")).unwrap() {
+        let path = file.unwrap().path();
+        let mut content = fs::read(&path).unwrap();
+        *content.last_mut().unwrap() ^= 1;
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, content).unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_job_does_not_go_on_with_files_that_were_damaged_in_the_meantime() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
     wait_until("the first result", || job.describe() == "1 of 6 units done").await;
-    let files = laptop.node.jobs.diary.files_of(job.number).unwrap().unwrap();
-    let script = laptop.node.store.path(files[0].hash);
-    let good = fs::read(&script).unwrap();
-    fs::remove_file(&script).unwrap();
-    fs::write(&script, vec![b'?'; good.len()]).unwrap();
+    damage_the_store_of(&laptop);
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown("reading them again"), "{:?}", job.lines);
-    assert_eq!(fs::read(laptop.node.store.path(files[0].hash)).unwrap(), good);
+}
+
+/// The second job needs the same files as the first, and gives the same results. So
+/// both machines seem to have everything already.
+#[tokio::test]
+async fn what_an_old_disk_has_damaged_is_not_used_for_the_next_job() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let first = laptop.start_job_on(&["pc"], TRAINING).await;
+    let first = laptop.wait_for(first.number).await.unwrap();
+
+    damage_the_store_of(&laptop);
+    damage_the_store_of(&pc);
+    let laptop = laptop.crash_and_start_again().await;
+    let pc = pc.crash_and_start_again().await;
+    introduce(&laptop, &pc).await;
+    let second = laptop.start_job_on(&["pc"], TRAINING).await;
+    let second = laptop.wait_for(second.number).await.unwrap();
+    assert_eq!(second.units_started_on("pc"), 8, "{:?}", second.lines);
+    assert_eq!(final_state(&second.results), final_state(&first.results));
 }
 
 #[tokio::test]

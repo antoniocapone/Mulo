@@ -38,7 +38,7 @@ impl Shelf {
         Shelf { path, lists: serde_json::from_str(&text).unwrap_or_default() }
     }
 
-    /// The files of these libraries, if the store still has them all as they were.
+    /// The files of these libraries, if the store has not lost any of them.
     pub(super) fn find(
         &self,
         image: &str,
@@ -46,7 +46,7 @@ impl Shelf {
         store: &Store,
     ) -> Option<Vec<UnitFile>> {
         let list = self.lists.iter().find(|list| list.is_for(image, libraries))?;
-        list.files.iter().all(|file| store.is_intact(file)).then(|| list.files.clone())
+        list.files.iter().all(|file| store.has(file)).then(|| list.files.clone())
     }
 
     pub(super) fn put(
@@ -92,9 +92,7 @@ mod tests {
         assert_eq!(shelf.find("torch", &both, &store), None);
 
         fs::remove_file(store.path(hash)).unwrap();
-        assert_eq!(shelf.find("torch", &timm, &store), None, "it is lost");
-        fs::write(store.path(hash), vec![b'?'; size as usize]).unwrap();
-        assert_eq!(shelf.find("torch", &timm, &store), None, "it is damaged");
+        assert_eq!(shelf.find("torch", &timm, &store), None);
     }
 
     #[test]

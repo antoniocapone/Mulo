@@ -68,7 +68,7 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
 async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, Reservation)> {
     if let Some(files) = node.jobs.diary.files_of(job.number)? {
         let kept = node.store.reserve(&files)?;
-        if are_intact(&files, &node.store).await? {
+        if node.store.find_missing(&files).await?.is_empty() {
             return Ok((files, kept));
         }
         job.progress.tell(
@@ -85,14 +85,6 @@ async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, 
     let kept = node.store.reserve(&files)?;
     node.jobs.diary.remember_files(job.number, &files)?;
     Ok((files, kept))
-}
-
-/// Whether the store has all of these files, as they were. They may take a while to
-/// read, and nobody else has to wait for that.
-async fn are_intact(files: &[UnitFile], store: &Arc<Store>) -> Result<bool> {
-    let (files, store) = (files.to_vec(), store.clone());
-    let look = move || files.iter().all(|file| store.is_intact(file));
-    Ok(tokio::task::spawn_blocking(look).await?)
 }
 
 /// Gets the libraries that the manifest asks for, with those that they need.

@@ -183,7 +183,8 @@ Nobody can keep the other side waiting forever either:
 
 - the end of a unit, a turn, the last answer about a unit and new receipts may
   take long, but everything else must come within a minute;
-- files must travel at 500 KB per second at least;
+- files must travel at 500 KB per second at least. Whoever has some of them from
+  before must read them as fast, to see whether they are still whole;
 - a unit waits for 45 seconds at most while another one receives files;
 - a unit is stopped when it reaches its limits, even if the requester has
   stopped listening.

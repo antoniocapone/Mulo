@@ -4,7 +4,7 @@
 //! `docs/protocol.md` shows a whole conversation. A message is JSON preceded by
 //! its length. Files follow the message that asks for them, as they are.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -126,7 +126,11 @@ impl Conversation {
 
     /// Waits for something that the other side should say at once.
     pub async fn hear_soon(&mut self) -> Result<Message> {
-        timeout(PATIENCE, self.hear()).await.context("the other node has stopped answering")?
+        self.hear_within(PATIENCE).await
+    }
+
+    async fn hear_within(&mut self, time: Duration) -> Result<Message> {
+        timeout(time, self.hear()).await.context("the other node has stopped answering")?
     }
 
     /// Waits for the other side to speak, for as long as it takes.
@@ -149,13 +153,11 @@ impl Conversation {
     }
 
     /// Asks for the files that this node does not have yet.
-    pub async fn fetch_missing(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
-        let mut seen = HashSet::new();
-        let missing: Vec<&UnitFile> =
-            files.iter().filter(|file| !store.has(file) && seen.insert(file.hash)).collect();
+    pub async fn fetch_missing(&mut self, files: &[UnitFile], store: &Arc<Store>) -> Result<()> {
+        let missing = store.find_missing(files).await?;
         let hashes = missing.iter().map(|file| file.hash).collect();
         self.say(&Message::SendFiles(hashes)).await?;
-        let size = total_size(missing.iter().copied());
+        let size = total_size(&missing);
         let receive = async {
             let mut transfer = self.traffic.receiving.start(size);
             let count = |bytes: &[u8]| transfer.count(bytes.len());
@@ -172,7 +174,9 @@ impl Conversation {
     /// Sends the files that the other side is missing, but only if they belong
     /// to the unit we are talking about.
     pub async fn hand_over(&mut self, files: &[UnitFile], store: &Store) -> Result<()> {
-        let missing = match self.hear_soon().await? {
+        // The other side may first have to read those that it has from before.
+        let time = time_to_send(total_size(files));
+        let missing = match self.hear_within(time).await? {
             Message::SendFiles(missing) => missing,
             other => return Err(instead_of_an_answer(other)),
         };
@@ -190,7 +194,6 @@ impl Conversation {
             }
             Ok(self.to.flush().await?)
         };
-        let time = time_to_send(total_size(files));
         let sent =
             timeout(time, send).await.context("the other node receives its files too slowly");
         if let Err(error) = sent.flatten() {
@@ -246,10 +249,10 @@ mod tests {
     use crate::receipt::Receipt;
     use crate::round::tests::someone;
 
-    fn store() -> (tempfile::TempDir, Store) {
+    fn store() -> (tempfile::TempDir, Arc<Store>) {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().into(), Size::gigabytes(1)).unwrap();
-        (folder, store)
+        (folder, Arc::new(store))
     }
 
     fn file(store: &Store, content: &[u8]) -> UnitFile {
@@ -407,6 +410,22 @@ mod tests {
                 () = send_slowly => unreachable!(),
             };
             assert_eq!(fetched.is_ok(), is_accepted, "{fetched:?}");
+        }
+    }
+
+    /// Someone with a slow disk may have kept most of a large job from before.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_has_much_to_read_may_answer_later() {
+        let (_folder, sender) = store();
+        let files = [UnitFile { size: 100 << 20, ..file(&sender, b"large") }];
+        for (seconds, is_accepted) in [(200, true), (300, false)] {
+            let (mut one, mut other) = Conversation::within_this_node();
+            let read = async {
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
+                one.say(&Message::SendFiles(Vec::new())).await.unwrap();
+            };
+            let (sent, ()) = tokio::join!(other.hand_over(&files, &sender), read);
+            assert_eq!(sent.is_ok(), is_accepted, "after {seconds} seconds: {sent:?}");
         }
     }
 

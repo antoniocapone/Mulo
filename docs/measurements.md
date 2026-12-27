@@ -213,10 +213,13 @@ time in another way:
 |---|---|---|
 | What two nodes that trust each other say, and the results of units | 360,000 | One machine could stop the job of another, with a name that no disk accepts or a state that cannot be averaged |
 | What anyone can send to a node, to its page and to its commands | 180,000 | Nothing. But if its owner sent it an endless file as a manifest, a node filled the memory of the laptop |
-| The files of a node, and its backups | 12,000 | With one wrong bit in its key, a node came back as another one, without friends and credit. A training went on from a state that the disk had damaged |
+| The files of a node, and its backups | 12,000 | With one wrong bit in its key, a node came back as another one, without friends and credit. Files that the disk had damaged were used as if they were fine |
 
 These mistakes are corrected. The tests repeat a part of the first row and of
 the last one at every push.
+
+To notice damage, a node reads what it had kept from before it started, the
+first time that somebody needs it. This laptop reads 2 GB per second.
 
 ## Installing it
 

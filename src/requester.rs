@@ -110,7 +110,7 @@ impl GrantedTurn {
     pub async fn run(
         &mut self,
         unit: &WorkUnit,
-        store: &Store,
+        store: &Arc<Store>,
         tell: impl Fn(News),
     ) -> Result<Delivery, Failure> {
         let started = Instant::now();

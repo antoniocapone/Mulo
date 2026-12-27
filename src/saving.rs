@@ -137,12 +137,12 @@ impl ResultsFolder {
         self.diary.round_is_over(self.job, round, &workers, state)
     }
 
-    /// The state at the end of the last round, protected in the store. If it is lost
-    /// or damaged there, we still have a copy here.
+    /// The state at the end of the last round, protected in the store. If the
+    /// store has lost it, there still is a copy here.
     pub fn last_state(&self) -> Result<Option<(UnitFile, Reservation)>> {
         let Some(state) = self.diary.state_of(self.job)? else { return Ok(None) };
         let kept = self.store.reserve(slice::from_ref(&state))?;
-        if !self.store.is_intact(&state) {
+        if !self.store.has(&state) {
             let copy = self.place_of_state(LAST, &state)?;
             let is_right = self.store.add_file(&copy).is_ok_and(|(hash, _)| hash == state.hash);
             ensure!(
@@ -296,25 +296,17 @@ mod tests {
     }
 
     #[test]
-    fn a_state_that_is_lost_or_damaged_in_the_store_comes_back_from_the_results() {
+    fn a_state_that_the_store_has_lost_comes_back_from_the_results() {
         let job = setting(manifest(TRAINING));
         assert!(job.results.last_state().unwrap().is_none());
         let state = job.state();
         job.results.save_round(0, slice::from_ref(&job.opinion), state).unwrap();
         assert_eq!(job.results.rounds_done().unwrap(), 1);
 
-        let in_store = job.results.store.path(state.hash);
-        let good = fs::read(&in_store).unwrap();
-        let lose = || fs::remove_file(&in_store).unwrap();
-        let damage = || {
-            lose();
-            fs::write(&in_store, vec![0; good.len()]).unwrap();
-        };
-        for spoil in [&lose as &dyn Fn(), &damage] {
-            spoil();
-            let (found, _kept) = job.results.last_state().unwrap().unwrap();
-            assert!(found == *state && fs::read(&in_store).unwrap() == good);
-        }
+        let lose = || fs::remove_file(job.results.store.path(state.hash)).unwrap();
+        lose();
+        let (found, _kept) = job.results.last_state().unwrap().unwrap();
+        assert!(found == *state && job.results.store.has(state));
 
         lose();
         fs::write(job.results.path.join("state").join(STATE), "of something else").unwrap();

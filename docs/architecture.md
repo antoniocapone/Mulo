@@ -457,6 +457,10 @@ A node cannot do without the first four, so [files.rs](../src/files.rs) takes
 care of them. A power cut cannot leave half of one. If one is damaged the node
 does not start, and says which one it is and what to do.
 
+The files in the store are only copies. An old disk may damage them too, so the
+node reads those from before it started once more, when somebody first needs
+them. A damaged one counts as missing, and comes again.
+
 ## Tests
 
 | Command | What it tries |

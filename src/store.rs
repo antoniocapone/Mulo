@@ -1,8 +1,8 @@
 //! Keeps files by their content, so that nothing is stored or sent twice.
 //!
 //! A file is named after the BLAKE3 hash of its content. When two nodes mention
-//! the same hash they mean exactly the same file, and a file that was damaged
-//! or altered on the way is recognised at once.
+//! the same hash they mean exactly the same file, and a file that was altered on
+//! the way, or damaged by an old disk, is recognised.
 //!
 //! These are only copies, and many of them belong to others. So they are deleted
 //! when there is no room, and in any case when nobody uses them for a week.
@@ -22,6 +22,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 use tracing::{info, warn};
 
@@ -41,6 +42,9 @@ pub struct Store {
     folder: PathBuf,
     limit: Mutex<Size>,
     reserved: Arc<Mutex<Reserved>>,
+    /// The files that came after the node started, or that it has read since then.
+    /// The disk may have damaged the others.
+    known: Mutex<HashSet<FileHash>>,
     /// Held by the unit that is receiving files, because others may need them
     /// too.
     pub arrivals: tokio::sync::Mutex<()>,
@@ -96,8 +100,9 @@ impl Store {
                 fs::remove_file(entry.path())?;
             }
         }
-        let (limit, reserved, arrivals) = (Mutex::new(limit), Arc::default(), Default::default());
-        Ok(Store { folder, limit, reserved, arrivals })
+        let limit = Mutex::new(limit);
+        let (reserved, known, arrivals) = Default::default();
+        Ok(Store { folder, limit, reserved, known, arrivals })
     }
 
     pub fn set_limit(&self, limit: Size) {
@@ -114,16 +119,32 @@ impl Store {
         self.folder.join(hash.to_string())
     }
 
-    /// Whether the file is here, and whole. A power cut may leave a file too
-    /// short, if it was still being written to the disk.
+    /// Whether the file is here, and whole. A power cut may leave a file too short,
+    /// and an old disk may change it. So what was here before the node started is
+    /// read once, which takes half a second for each GB.
     pub fn has(&self, file: &UnitFile) -> bool {
-        fs::metadata(self.path(file.hash)).is_ok_and(|details| details.len() == file.size)
+        let path = self.path(file.hash);
+        let is_complete = fs::metadata(&path).is_ok_and(|details| details.len() == file.size);
+        if !is_complete || self.known.lock().unwrap().contains(&file.hash) {
+            return is_complete;
+        }
+        let is_right = hash_of(&path).is_ok_and(|(hash, _)| hash == file.hash);
+        if is_right {
+            self.known.lock().unwrap().insert(file.hash);
+        }
+        is_right
     }
 
-    /// Whether the file is here, and the disk has not damaged it since it came.
-    /// This reads all of it, so it is only for what has been here for long.
-    pub fn is_intact(&self, file: &UnitFile) -> bool {
-        self.has(file) && hash_of(&self.path(file.hash)).is_ok_and(|(hash, _)| hash == file.hash)
+    /// Returns those of these files that are not here, each of them once. There may
+    /// be a lot to read, so everything else goes on in the meantime.
+    pub async fn find_missing(self: &Arc<Store>, files: &[UnitFile]) -> Result<Vec<UnitFile>> {
+        let (store, mut files) = (self.clone(), files.to_vec());
+        let look = move || {
+            let mut seen = HashSet::new();
+            files.retain(|file| !store.has(file) && seen.insert(file.hash));
+            files
+        };
+        Ok(spawn_blocking(look).await?)
     }
 
     pub fn read(&self, hash: FileHash) -> Result<Vec<u8>> {
@@ -190,6 +211,7 @@ impl Store {
         // Work units see these files directly, and nobody may change them.
         fs::set_permissions(file.path(), fs::Permissions::from_mode(0o444))?;
         file.persist(self.path(hash)).context("cannot add a file to the store")?;
+        self.known.lock().unwrap().insert(hash);
         Ok(())
     }
 
@@ -460,6 +482,48 @@ mod tests {
         assert!(!store.has(&weights));
         add(&store, "weights");
         assert!(store.has(&weights));
+    }
+
+    /// Puts something else in a file, as long as it was before.
+    fn damage(store: &Store, file: &UnitFile) {
+        fs::remove_file(store.path(file.hash)).unwrap();
+        fs::write(store.path(file.hash), vec![b'?'; file.size as usize]).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_the_disk_has_damaged_is_missing_until_it_arrives_again() {
+        let (_folder, store) = store_of(1000);
+        let (weights, picture) = (add(&store, "weights"), add(&store, "picture"));
+        damage(&store, &weights);
+        let store = Store::open(store.folder, Size(1000)).unwrap();
+        assert!(!store.has(&weights) && store.has(&picture));
+        add(&store, "weights");
+        assert!(store.has(&weights));
+    }
+
+    /// Every unit asks for all its files, and they may take many GB.
+    #[test]
+    fn a_file_is_not_read_again_and_again() {
+        let (_folder, store) = store_of(1000);
+        let weights = add(&store, "weights");
+        let is_read_now = |store: &Store| {
+            damage(store, &weights);
+            !store.has(&weights)
+        };
+        assert!(!is_read_now(&store), "it has just arrived");
+        add(&store, "weights");
+        let store = Store::open(store.folder, Size(1000)).unwrap();
+        assert!(store.has(&weights));
+        assert!(!is_read_now(&store), "it was read a moment ago");
+    }
+
+    #[tokio::test]
+    async fn files_with_the_same_content_are_missing_only_once() {
+        let (_folder, store) = store_of(1000);
+        let (here, one) = (add(&store, "here"), file("missing"));
+        let other = UnitFile { path: "in/copy".into(), ..one.clone() };
+        let missing = Arc::new(store).find_missing(&[here, one.clone(), other]).await.unwrap();
+        assert!(missing == [one]);
     }
 
     #[test]

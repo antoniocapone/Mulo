@@ -56,18 +56,18 @@ async fn carry(mut from: ReadHalf<DuplexStream>, mut to: WriteHalf<DuplexStream>
 }
 
 /// A file of this size in a store of its own.
-fn file_of(megabytes: usize) -> (TempDir, Store, UnitFile) {
+fn file_of(megabytes: usize) -> (TempDir, Arc<Store>, UnitFile) {
     let folder = tempfile::tempdir().unwrap();
     let store = Store::open(folder.path().into(), Size::gigabytes(1)).unwrap();
     let (hash, size) = store.add(&*vec![7; megabytes * MEGABYTE]).unwrap();
-    (folder, store, UnitFile { path: "data.json".into(), hash, size })
+    (folder, Arc::new(store), UnitFile { path: "data.json".into(), hash, size })
 }
 
 /// Sends a unit with these files to a `worker` at the other end of a slow line.
 /// Returns what we are told, and after how many seconds.
 async fn news_of_a_unit<Work: Future>(
     files: &[UnitFile],
-    store: &Store,
+    store: &Arc<Store>,
     worker: impl FnOnce(Conversation) -> Work,
 ) -> Vec<(u64, String)> {
     let (ours, theirs) = over_a_slow_line();

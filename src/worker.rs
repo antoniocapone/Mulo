@@ -136,18 +136,21 @@ async fn receive_unit(
         }
         files => files?,
     };
-    let _arrivals = wait_for_arrivals(node, &unit.files).await;
+    let _arrivals = wait_for_arrivals(node, &unit.files).await?;
     conversation.fetch_missing(&unit.files, &node.store).await?;
     Ok(Some((*unit, files)))
 }
 
 /// Units that start together often need the same files. So they receive them
 /// one after the other, and only the first has anything to receive.
-async fn wait_for_arrivals<'a>(node: &'a Node, needed: &[UnitFile]) -> Option<MutexGuard<'a, ()>> {
-    if needed.iter().all(|file| node.store.has(file)) {
-        return None;
+async fn wait_for_arrivals<'a>(
+    node: &'a Node,
+    needed: &[UnitFile],
+) -> Result<Option<MutexGuard<'a, ()>>> {
+    if node.store.find_missing(needed).await?.is_empty() {
+        return Ok(None);
     }
-    timeout(TIME_TO_WAIT_FOR_FILES, node.store.arrivals.lock()).await.ok()
+    Ok(timeout(TIME_TO_WAIT_FOR_FILES, node.store.arrivals.lock()).await.ok())
 }
 
 /// Runs the unit and passes on what it prints. Returns nothing if the

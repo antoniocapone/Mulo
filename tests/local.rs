@@ -212,20 +212,30 @@ fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
 
 /// Counts the containers of the node in this folder, dead or alive.
 fn containers_of(folder: &Path) -> usize {
-    count_containers(folder, &["--all"])
+    list_containers(folder, &["--all"]).len()
 }
 
-fn count_containers(folder: &Path, options: &[&str]) -> usize {
-    let ours = format!("label=mulo.node={}", folder.join("node/units").display());
-    let mut command = Command::new("docker");
-    let output = command.args(["ps", "--quiet", "--filter", &ours]).args(options).output();
-    String::from_utf8(output.unwrap().stdout).unwrap().lines().count()
+fn list_containers(folder: &Path, options: &[&str]) -> Vec<String> {
+    let ours = format!("label={}", label_of(folder));
+    let list = docker(&[&["ps", "--quiet", "--filter", &ours], options].concat());
+    list.lines().map(str::to_owned).collect()
+}
+
+/// How the node in this folder marks its containers.
+fn label_of(folder: &Path) -> String {
+    format!("mulo.node={}", folder.join("node/units").display())
+}
+
+fn docker(arguments: &[&str]) -> String {
+    let output = Command::new("docker").args(arguments).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap()
 }
 
 /// Waits until the node in this folder runs a unit. A dead container does not
 /// count: it may be the one that measured the speed of the machine.
 async fn wait_for_a_running_unit(folder: &Path) {
-    wait_until("a unit runs", || count_containers(folder, &[]) == 1).await;
+    wait_until("a unit runs", || list_containers(folder, &[]).len() == 1).await;
 }
 
 async fn wait_until_no_container_is_left(folder: &Path) {
@@ -529,6 +539,27 @@ async fn stopping_the_node_stops_its_units() {
     assert!(went_well(node).await);
     assert!(!went_well(job).await, "the job cannot have ended well");
     assert_eq!(containers_of(folder), 0);
+}
+
+/// A node that crashes may have just asked for a container. Docker goes on and
+/// creates it, perhaps when the node is already back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_container_that_comes_late_after_a_crash_is_removed_too() {
+    let test = TestNode::start().await;
+    let folder = test.folder.path();
+    test.start_job(&write_job(folder, "endless", ENDLESS, ""));
+    wait_for_a_running_unit(folder).await;
+
+    let running = list_containers(folder, &[]);
+    let image = docker(&["inspect", "--format", "{{.Image}}", &running[0]]);
+    docker(&["create", "--label", &label_of(folder), image.trim(), "true"]);
+    let only_the_unit_is_left = || list_containers(folder, &["--all"]) == running;
+    assert!(!only_the_unit_is_left());
+    wait_until("only the unit is left", only_the_unit_is_left).await;
+    // They are removed one by one, so the unit could still be the next.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(only_the_unit_is_left());
 }
 
 /// Here the node has no time to do anything before it dies.

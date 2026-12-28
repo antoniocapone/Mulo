@@ -43,8 +43,15 @@ use crate::settings::Settings;
 use crate::store::Store;
 use crate::text::printable;
 
-/// Marks our containers, to find those that a crash has left behind.
+/// Marks our containers, to find them again.
 const OWNER_LABEL: &str = "mulo.node";
+/// Changes every time the node starts, to tell our containers from those that a
+/// crash has left behind.
+const SESSION_LABEL: &str = "mulo.session";
+/// How often a node that has just started looks again for the containers of a
+/// crash, and how many times.
+const LOOK_AGAIN_EVERY: Duration = Duration::from_secs(10);
+const TIMES_TO_LOOK_AGAIN: u32 = 6;
 /// The user "nobody", who owns nothing on this machine.
 const NOBODY: &str = "65534:65534";
 /// What a unit can read, each in a folder with this name.
@@ -64,6 +71,8 @@ pub struct DockerRunner {
     pub(super) store: Arc<Store>,
     /// Where the inputs of running units are laid out.
     pub(super) folder: PathBuf,
+    /// The label of the containers created since the node has started.
+    session: String,
     disk: Disk,
     images: HashMap<(String, Device), Image>,
     pub(super) shelf: Mutex<Shelf>,
@@ -90,12 +99,13 @@ impl DockerRunner {
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
 
+        let session = format!("{:016x}", rand::random::<u64>());
         let disk = Disk::new(docker.info().await?.docker_root_dir, node_folder);
         let (images, closing) = (HashMap::new(), Arc::default());
         let shelf = Mutex::new(Shelf::open(node_folder.join("libraries.json")));
-        let mut runner = DockerRunner { docker, store, folder, disk, images, shelf, closing };
-        // Some may be left from a crash.
-        runner.remove_containers().await?;
+        let mut runner =
+            DockerRunner { docker, store, folder, session, disk, images, shelf, closing };
+        runner.clean_up_after_a_crash().await?;
         for (name, image) in &settings.images {
             // The image made for GPUs works without one too.
             runner.approve(name, Device::Cpu, &[&image.cpu, &image.cuda], machine).await;
@@ -210,9 +220,10 @@ impl DockerRunner {
         let closing = self.closing.clone().read_owned().await;
         ensure!(!*closing, "the node is closing");
         let owner = (OWNER_LABEL.to_owned(), self.folder.display().to_string());
+        let session = (SESSION_LABEL.to_owned(), self.session.clone());
         let body = ContainerCreateBody {
             user: Some(NOBODY.into()),
-            labels: Some(HashMap::from([owner])),
+            labels: Some(HashMap::from([owner, session])),
             ..body
         };
         let name = format!("mulo-{:016x}", rand::random::<u64>());
@@ -232,17 +243,21 @@ impl DockerRunner {
         tokio::spawn(start).await?
     }
 
-    /// Removes all containers of this node, whatever they are doing.
-    async fn remove_containers(&self) -> Result<()> {
-        let ours = format!("{OWNER_LABEL}={}", self.folder.display());
-        let options = ListContainersOptionsBuilder::default()
-            .all(true)
-            .filters(&HashMap::from([("label", vec![ours.as_str()])]))
-            .build();
-        for container in self.docker.list_containers(Some(options)).await? {
-            let id = container.id.context("Docker listed a container without ID")?;
-            remove_container(&self.docker, &id).await;
-        }
+    /// Removes the containers that a crash has left behind. Docker may still be
+    /// creating one that the node asked for just before. Nobody sees it until
+    /// it is there, so we look again for a while.
+    async fn clean_up_after_a_crash(&self) -> Result<()> {
+        let (docker, folder) = (self.docker.clone(), self.folder.clone());
+        let session = self.session.clone();
+        remove_containers(&docker, &folder, Some(&session)).await?;
+        tokio::spawn(async move {
+            for _ in 0..TIMES_TO_LOOK_AGAIN {
+                tokio::time::sleep(LOOK_AGAIN_EVERY).await;
+                if let Err(error) = remove_containers(&docker, &folder, Some(&session)).await {
+                    warn!("could not look for the containers of a crash: {error:#}");
+                }
+            }
+        });
         Ok(())
     }
 }
@@ -283,7 +298,7 @@ impl Runner for DockerRunner {
     async fn stop_everything(&self) -> Result<()> {
         // This waits for the containers that are just being started.
         *self.closing.write().await = true;
-        self.remove_containers().await
+        remove_containers(&self.docker, &self.folder, None).await
     }
 }
 
@@ -448,6 +463,25 @@ impl Drop for Container {
         let (docker, name) = (self.docker.clone(), std::mem::take(&mut self.name));
         tokio::spawn(async move { remove_container(&docker, &name).await });
     }
+}
+
+/// Removes the containers of a node, whatever they are doing. Those of the
+/// session to `spare` stay.
+async fn remove_containers(docker: &Docker, folder: &Path, spare: Option<&str>) -> Result<()> {
+    let ours = format!("{OWNER_LABEL}={}", folder.display());
+    let options = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&HashMap::from([("label", vec![ours.as_str()])]))
+        .build();
+    for container in docker.list_containers(Some(options)).await? {
+        let labels = container.labels.unwrap_or_default();
+        let session = labels.get(SESSION_LABEL).map(String::as_str);
+        if spare.is_none() || session != spare {
+            let id = container.id.context("Docker listed a container without ID")?;
+            remove_container(docker, &id).await;
+        }
+    }
+    Ok(())
 }
 
 /// Stops a container and deletes everything it wrote. Returns once it is gone.

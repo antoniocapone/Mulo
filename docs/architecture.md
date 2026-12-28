@@ -379,6 +379,12 @@ This is why several types have a `Drop` with a purpose: `Container` removes
 itself, `Turn` frees its part of the machine, `Reservation` lets the store
 delete files again.
 
+A node that crashes drops nothing, and Docker goes on without it. So when the
+node starts again, it first removes the containers that carry its label. Docker
+may still be creating one that the node asked for just before the crash. That is
+why the node goes on looking for a minute, and why a second label tells the
+containers of a crash from those of now.
+
 ## Going on after a stop
 
 A node may stop at any moment: its owner logs out, Mulo is updated, the power is

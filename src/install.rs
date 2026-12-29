@@ -217,6 +217,7 @@ fn systemctl(arguments: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::process::Stdio;
+    use std::{io, iter};
 
     use super::*;
 
@@ -260,8 +261,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let (new, place) = (folder.path().join("new"), folder.path().join("bin/mulo"));
         copy_program(Path::new("/bin/sh"), &place).unwrap();
+        // For an instant, a program that another test starts has the copy open too, and
+        // until then nobody can run it.
+        let start = || Command::new(&place).stdin(Stdio::piped()).spawn();
+        let is_busy = |error: &io::Error| error.kind() == io::ErrorKind::ExecutableFileBusy;
+        let mut attempts = iter::repeat_with(start);
+        let old = attempts.find(|started| !started.as_ref().is_err_and(is_busy));
         // It runs until it has nothing more to read.
-        let mut old = Command::new(&place).stdin(Stdio::piped()).spawn().unwrap();
+        let mut old = old.unwrap().unwrap();
         fs::write(&new, "the new version").unwrap();
         copy_program(&new, &place).unwrap();
         assert_eq!(fs::read_to_string(&place).unwrap(), "the new version");

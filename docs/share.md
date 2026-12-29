@@ -20,6 +20,25 @@ A job with large files to send says how it is going:
 
     unit 0 on pc: sending files, 330 MB left, at 11 MB/s
 
+## Find out how fast the lines are
+
+To know before you send anything, let Mulo test the lines. It takes some seconds
+for each machine, and shows the fastest first. The page has a button for it:
+
+    $ mulo speed
+    pc                    94 MB/s to it     91 MB/s from it   answers in 0.4 ms
+    tablet                11 MB/s to it      8 MB/s from it   answers in 5 ms
+
+`mulo speed pc` only tests the line to the pc. The two machines send each other
+bytes that mean nothing, in one direction and then in the other, until the speed
+is steady. Nothing is read from a disk or written there, so with a slow disk
+files take longer than this.
+
+Mulo only does this when you ask, and never while the files of a job are
+travelling, because it would slow them down. A machine that is not lent at the
+moment is left alone. What the test has found is remembered until files travel
+again, and helps to [choose where a training goes](manifest.md).
+
 ## Give your machine a name
 
 A machine is called like the computer, unless you choose another name. Click on

@@ -96,6 +96,13 @@ enum Command {
     },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
+    /// Test how fast files can travel to other machines and from them. This takes
+    /// a few seconds for each
+    Speed {
+        /// Test only these, as named by "mulo peers"
+        #[arg(value_name = "MACHINE")]
+        machines: Vec<String>,
+    },
     /// Let a node use this machine, and use it in return
     Trust {
         /// Its fingerprint, as shown by "mulo peers", or its whole key
@@ -181,6 +188,7 @@ async fn main() -> Result<()> {
             Request::Resume { job, on, follow: true }
         }
         Command::Peers => Request::ShowPeers,
+        Command::Speed { machines } => Request::TestLines { machines },
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
         Command::Rename { name } => Request::Rename { name },

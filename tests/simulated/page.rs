@@ -91,6 +91,7 @@ async fn the_page_works_only_for_whoever_has_the_key() {
             "/status",
             "/machine",
             "/machines",
+            "/lines",
             "/metrics?job=1",
             "/comparison?job=1",
             "/folder",

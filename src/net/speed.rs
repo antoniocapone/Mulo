@@ -1,11 +1,12 @@
 //! How fast files travel between this node and another one.
 //!
-//! Nobody tests the line on purpose, because that would only keep it busy. What
-//! we know comes from the files of the jobs, while they travel.
+//! What we know comes from the files of the jobs, while they travel. Our owner
+//! can also ask for a test, as `line.rs` explains.
 
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::quantity::Size;
@@ -26,6 +27,14 @@ pub struct Traffic {
     pub receiving: Meter,
 }
 
+/// What we know about the line to another node: how many bytes it carries in a
+/// second, in each direction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    pub sending: Option<u64>,
+    pub receiving: Option<u64>,
+}
+
 /// Measures the files that travel in one direction.
 #[derive(Default)]
 pub struct Meter(Mutex<Measure>);
@@ -43,7 +52,7 @@ struct Measure {
     beginning: Option<Instant>,
     bytes: u64,
     /// The speed in the period before, in bytes per second.
-    speed: Option<f64>,
+    speed: Option<u64>,
 }
 
 /// Some files that are travelling together. Dropping this says that they no
@@ -51,6 +60,35 @@ struct Measure {
 pub struct Transfer<'a> {
     meter: &'a Meter,
     left: u64,
+}
+
+impl Line {
+    /// How many seconds a byte takes to go there and come back. If we do not
+    /// know, this is infinite.
+    pub fn time_there_and_back(self) -> f64 {
+        [self.sending, self.receiving].map(|speed| 1.0 / speed.unwrap_or(0) as f64).iter().sum()
+    }
+}
+
+impl Traffic {
+    pub fn line(&self) -> Line {
+        let speed = |meter: &Meter| meter.lock().speed;
+        Line { sending: speed(&self.sending), receiving: speed(&self.receiving) }
+    }
+
+    /// To be called with what we know from a test, or from before this node has
+    /// started again. The next files that travel say more.
+    pub fn learn(&self, line: Line) {
+        for (meter, speed) in [(&self.sending, line.sending), (&self.receiving, line.receiving)] {
+            let mut measure = meter.lock();
+            measure.speed = speed.or(measure.speed);
+        }
+    }
+
+    /// Whether files are travelling right now.
+    pub fn is_busy(&self) -> bool {
+        [&self.sending, &self.receiving].iter().any(|meter| meter.lock().left > 0)
+    }
 }
 
 impl Meter {
@@ -72,7 +110,7 @@ impl Meter {
         let mut measure = self.lock();
         // If the line has stalled, nobody else notices that time goes by.
         measure.end_period_if_over();
-        measure.speed.map(|speed| format!("{}/s", Size(speed as u64).in_words()))
+        measure.speed.map(|speed| format!("{}/s", Size(speed).in_words()))
     }
 
     /// How it is going, such as `330 MB left, at 11 MB/s`, as long as something
@@ -136,7 +174,7 @@ impl Measure {
 
     fn end_period(&mut self) {
         let Some(beginning) = self.beginning else { return };
-        self.speed = Some(self.bytes as f64 / beginning.elapsed().as_secs_f64());
+        self.speed = Some((self.bytes as f64 / beginning.elapsed().as_secs_f64()) as u64);
         self.begin_period();
     }
 }
@@ -226,6 +264,44 @@ mod tests {
             meter.start(1000).count(1000);
         }
         assert_eq!(meter.progress().unwrap(), "50 MB left, at 5 MB/s");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn real_files_say_more_than_what_we_knew_before() {
+        let traffic = Traffic::default();
+        assert_eq!(traffic.line(), Line::default());
+        let line = |sending, receiving| Line {
+            sending: Some(megabytes(sending)),
+            receiving: Some(megabytes(receiving)),
+        };
+        let tested = line(90, 80);
+        for newer in [line(5, 4), tested] {
+            traffic.learn(newer);
+            assert_eq!(traffic.line(), newer);
+        }
+        traffic.learn(Line::default());
+        assert_eq!(traffic.line(), tested, "this was no news");
+
+        let mut transfer = traffic.sending.start(megabytes(20));
+        assert!(traffic.is_busy());
+        travel(&mut transfer, 10, 2).await;
+        assert!(!traffic.is_busy(), "all has arrived");
+        drop(transfer);
+        assert_eq!(traffic.line(), line(10, 80));
+    }
+
+    #[test]
+    fn a_line_is_as_fast_as_both_directions_allow() {
+        let line = |sending, receiving| Line { sending, receiving };
+        let from_the_fastest = [
+            line(Some(100), Some(100)),
+            // A state has to come back too.
+            line(Some(1000), Some(20)),
+            line(Some(10), Some(10)),
+            line(Some(1000), None),
+        ];
+        let times = from_the_fastest.map(Line::time_there_and_back);
+        assert!(times.is_sorted_by(|one, other| one < other), "{times:?}");
     }
 
     #[tokio::test(start_paused = true)]

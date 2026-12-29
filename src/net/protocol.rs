@@ -12,8 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::fs::File;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::timeout;
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Instant, timeout};
 use tokio_util::io::InspectReader;
 
 use super::speed::Traffic;
@@ -67,6 +67,14 @@ pub enum Message {
     DescribeMachine,
     /// The answer.
     Description(Box<Description>),
+    /// Whoever wants to know how fast the line is: let us test it.
+    TestLine,
+    /// The answer, once nothing else is in the way.
+    Ready,
+    /// Whoever measures: send me this many bytes, whatever they are.
+    SendBytes(u64),
+    /// Whoever has measured: this is how many of them arrive in a second.
+    Measured { speed: u64 },
 }
 
 /// The error of a requester whose unit was stopped by the owner of the worker.
@@ -86,7 +94,7 @@ pub struct Conversation {
     to: Box<dyn AsyncWrite + Send + Unpin>,
     /// Measures the files that travel between the two sides.
     pub traffic: Arc<Traffic>,
-    /// Whether a message was left halfway. The other side would take whatever
+    /// Whether something was left halfway. The other side would take whatever
     /// follows for the rest of it.
     is_interrupted: bool,
 }
@@ -103,9 +111,9 @@ impl Conversation {
 
     /// Both sides of a conversation that never leaves this computer.
     pub fn within_this_node() -> (Conversation, Conversation) {
-        let (one, other) = tokio::io::duplex(64 * 1024);
-        let (from, to) = tokio::io::split(one);
-        let (other_from, other_to) = tokio::io::split(other);
+        let (one, other) = io::duplex(64 * 1024);
+        let (from, to) = io::split(one);
+        let (other_from, other_to) = io::split(other);
         let ours = Conversation::new(from, to, Arc::default());
         (ours, Conversation::new(other_from, other_to, Arc::default()))
     }
@@ -113,7 +121,7 @@ impl Conversation {
     pub async fn say(&mut self, message: &Message) -> Result<()> {
         let text = serde_json::to_vec(message)?;
         ensure!(text.len() <= LONGEST_MESSAGE, "this unit has too many files to describe");
-        ensure!(!self.is_interrupted, "the message before this one was left halfway");
+        ensure!(!self.is_interrupted, "what came before this message was left halfway");
         // Whoever is waiting for this may give up at any moment.
         self.is_interrupted = true;
         let send = async {
@@ -195,7 +203,7 @@ impl Conversation {
             for file in missing {
                 let file = File::open(store.path(file.hash)).await?;
                 let count = |bytes: &[u8]| transfer.count(bytes.len());
-                tokio::io::copy(&mut InspectReader::new(file, count), &mut self.to).await?;
+                io::copy(&mut InspectReader::new(file, count), &mut self.to).await?;
             }
             Ok(self.to.flush().await?)
         };
@@ -204,6 +212,27 @@ impl Conversation {
         if let Err(error) = sent.flatten() {
             return Err(self.why_it_stopped_listening(error).await);
         }
+        Ok(())
+    }
+
+    /// Asks for this many bytes, and throws them away. Returns how long the others
+    /// took to arrive after the first.
+    pub async fn fetch_nothing(&mut self, size: u64) -> Result<Duration> {
+        self.say(&Message::SendBytes(size)).await?;
+        self.from.read_u8().await.context("the other node is gone")?;
+        let (start, others) = (Instant::now(), size - 1);
+        let received = io::copy(&mut (&mut self.from).take(others), &mut io::sink()).await?;
+        ensure!(received == others, "the other node is gone");
+        Ok(start.elapsed())
+    }
+
+    /// Sends this many bytes that mean nothing. They are encrypted like all others,
+    /// so nothing along the way can take advantage of it.
+    pub async fn send_nothing(&mut self, size: u64) -> Result<()> {
+        self.is_interrupted = true;
+        io::copy(&mut io::repeat(0).take(size), &mut self.to).await?;
+        self.to.flush().await?;
+        self.is_interrupted = false;
         Ok(())
     }
 
@@ -314,6 +343,10 @@ mod tests {
             })),
             // An owner can hide all this.
             describe(json!({})),
+            json!("TestLine"),
+            json!("Ready"),
+            json!({"SendBytes": 65536}),
+            json!({"Measured": {"speed": 98000000}}),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
         // This is the text inside the last message.

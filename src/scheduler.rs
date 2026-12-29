@@ -558,6 +558,7 @@ async fn run_and_check(
     tell: impl Fn(News),
 ) -> Result<EndOfRun> {
     let mut result = turn.run(&unit, &node.store, tell).await;
+    node.remember_line(turn.worker);
     if let Ok(delivery) = &mut result
         && let Some(failure) = find_fault(&node, &job, turn.worker, &unit, delivery).await?
     {

@@ -33,6 +33,7 @@ pub async fn serve(
     mut conversation: Conversation,
 ) -> Result<()> {
     let result = serve_one_unit(node, requester, &needs, &mut conversation).await;
+    node.remember_line(requester);
     if let Err(error) = &result {
         // The requester may be gone already, and then there is nobody to tell.
         let _ = conversation.say(&Message::Refuse { reason: format!("{error:#}") }).await;

@@ -16,6 +16,7 @@ use tokio::sync::watch;
 
 use crate::files;
 use crate::net::NodeId;
+use crate::net::speed::Line;
 use crate::net::waking::Waking;
 
 pub mod receipts;
@@ -29,7 +30,8 @@ const TABLES: &str = "
         name     TEXT NOT NULL,   -- what it calls itself
         address  TEXT,            -- only if the owner had to type it
         waking   TEXT,            -- how to wake it, if it lets us
-        nickname TEXT             -- what our owner calls it instead
+        nickname TEXT,            -- what our owner calls it instead
+        line     TEXT             -- how fast files travel to it and from it
     ) STRICT;
     CREATE TABLE IF NOT EXISTS history (
         node      TEXT PRIMARY KEY,
@@ -60,6 +62,8 @@ pub struct TrustedNode {
     pub address: Option<SocketAddr>,
     /// How to wake it when it is asleep, if its owner lets us.
     pub waking: Option<Waking>,
+    /// How fast files travel to it and from it, as we measured it last.
+    pub line: Line,
 }
 
 impl TrustedNode {
@@ -95,7 +99,7 @@ impl Ledger {
     pub fn open(path: &Path, key: SecretKey) -> Result<Ledger> {
         let database = files::open_database(path, TABLES)?;
         // The first ledgers did not have these.
-        files::add_columns(&database, "trusted", &["waking", "nickname"])?;
+        files::add_columns(&database, "trusted", &["waking", "nickname", "line"])?;
         database.execute_batch(receipts::TABLES)?;
         let us = key.public().to_string();
         let claim = "INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT * FROM identity)";
@@ -157,21 +161,32 @@ impl Ledger {
         Ok(())
     }
 
+    /// Remembers how fast files travel to a trusted node and from it.
+    pub fn remember_line(&self, node: NodeId, line: Line) -> Result<()> {
+        let query = "UPDATE trusted SET line = ?1 WHERE node = ?2 AND line IS NOT ?1";
+        let line = serde_json::to_string(&line)?;
+        self.database().execute(query, params![line, node.to_string()])?;
+        Ok(())
+    }
+
     pub fn trusted_nodes(&self) -> Result<Vec<TrustedNode>> {
         let database = self.database();
         let mut query =
-            database.prepare("SELECT node, name, nickname, address, waking FROM trusted")?;
+            database.prepare("SELECT node, name, nickname, address, waking, line FROM trusted")?;
         let mut rows = query.query([])?;
         let mut nodes = Vec::new();
         while let Some(row) = rows.next()? {
-            let (address, waking): (Option<String>, Option<String>) = (row.get(3)?, row.get(4)?);
+            let text = |column| row.get::<_, Option<String>>(column);
             nodes.push(TrustedNode {
                 id: row.get::<_, String>(0)?.parse()?,
                 own_name: row.get(1)?,
                 nickname: row.get(2)?,
-                address: address.map(|address| address.parse()).transpose()?,
-                // If this makes no sense, the node will tell us again.
-                waking: waking.and_then(|waking| serde_json::from_str(&waking).ok()),
+                address: text(3)?.map(|address| address.parse()).transpose()?,
+                // If these make no sense, we will soon know again.
+                waking: text(4)?.and_then(|waking| serde_json::from_str(&waking).ok()),
+                line: text(5)?
+                    .and_then(|line| serde_json::from_str(&line).ok())
+                    .unwrap_or_default(),
             });
         }
         nodes.sort_by(|one, other| one.name().cmp(other.name()));
@@ -338,7 +353,8 @@ mod tests {
 
     fn pc() -> TrustedNode {
         let own_name = "pc".into();
-        TrustedNode { id: someone(1), own_name, nickname: None, address: None, waking: None }
+        let line = Line::default();
+        TrustedNode { id: someone(1), own_name, nickname: None, address: None, waking: None, line }
     }
 
     #[test]
@@ -348,7 +364,7 @@ mod tests {
         let open = || Ledger::open(&path, key_of(0)).unwrap();
         open().trust(pc().id, "pc", None).unwrap();
         // This is what an earlier version leaves.
-        for column in ["waking", "nickname"] {
+        for column in ["waking", "nickname", "line"] {
             let forget = format!("ALTER TABLE trusted DROP COLUMN {column}");
             open().database().execute_batch(&forget).unwrap();
         }
@@ -362,6 +378,19 @@ mod tests {
         }
         open().database().execute("UPDATE trusted SET waking = 'nonsense'", []).unwrap();
         assert_eq!(open().trusted_nodes().unwrap(), [pc()], "it is still a friend");
+    }
+
+    #[test]
+    fn a_line_is_remembered_as_it_was_measured_last() {
+        let ledger = empty_ledger();
+        ledger.trust(pc().id, "pc", None).unwrap();
+        for speed in [90, 11] {
+            let line = Line { sending: Some(speed), receiving: None };
+            ledger.remember_line(pc().id, line).unwrap();
+            assert_eq!(ledger.trusted_nodes().unwrap(), [TrustedNode { line, ..pc() }]);
+        }
+        ledger.database().execute("UPDATE trusted SET line = 'nonsense'", []).unwrap();
+        assert_eq!(ledger.trusted_nodes().unwrap(), [pc()], "it is still a friend");
     }
 
     #[test]

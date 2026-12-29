@@ -41,13 +41,14 @@ network card. Here nothing is encrypted, but all that it says is that address,
 which every machine on the same network can see anyway. The code is in
 [waking.rs](../src/net/waking.rs).
 
-`revision` grows whenever there is something new to ask. A node only asks what
-the other one can answer, so machines with different versions of Mulo go on
-working together. Version 0.1.0 says nothing about it, which counts as 0:
+`revision` grows whenever there is something new to ask. A node waits for this
+introduction, and then only asks what the other one can answer. So machines with
+different versions of Mulo go on working together. Version 0.1.0 says nothing
+about it, which counts as 0:
 
 | Revision | What is new |
 |---|---|
-| 1 | [How is your machine?](#asking-how-a-machine-is) |
+| 1 | [How is your machine?](#asking-how-a-machine-is) and [how fast is our line?](#testing-the-line) |
 
 ## A whole conversation
 
@@ -142,6 +143,40 @@ describe itself:
 Whatever the owner of the machine hides is missing from `now`, like whatever
 nobody could measure. So the one that asks cannot tell which of the two it is.
 The code is in [statistics.rs](../src/statistics.rs).
+
+## Testing the line
+
+When an owner wants to know how fast the line to another machine is, the two
+nodes send each other bytes that mean nothing. Whoever receives them asks for
+them, and measures how long they take to arrive after the first one:
+
+    asking                                    asked
+
+    TestLine  ─────────────────────────────>  waits until nothing is in the way
+                                <───────────  Ready
+    SendBytes 1  ──────────────────────────>
+                                <───────────  one byte
+    and so on: how soon does it answer?
+    SendBytes 65536  ──────────────────────>
+                                <───────────  so many bytes
+    and so on, until the speed is steady
+    Measured {speed}  ─────────────────────>
+                                <───────────  SendBytes 65536
+    so many bytes  ────────────────────────>
+                                              and so on, until the speed is steady
+                                <───────────  Measured {speed}
+    closes
+
+Each time they ask for as much as should arrive in half a second, but not for
+more than four times as much as before. Two such measures that differ by less
+than 10% are enough, and after 3 seconds any will do. A speed is a number of
+bytes per second. The code is in [line.rs](../src/net/line.rs).
+
+A test must not become a nuisance. A node takes part in one at a time, of 10
+seconds at most, and then leaves its line alone for as long as the test took. It
+answers `Refuse {reason}` if its machine is not lent at the moment, or if the
+files of a job are travelling to or from it. If they begin to travel during a
+test, it ends at once.
 
 ## How it is written
 

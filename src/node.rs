@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
 use tokio::sync::watch;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::files;
 use crate::jobs::Jobs;
@@ -155,6 +155,15 @@ impl Node {
         let trusted = self.ledger.trusted_nodes().unwrap_or_default();
         let known = trusted.into_iter().find(|trusted| trusted.id == node);
         known.map_or_else(|| fingerprint(node), |trusted| trusted.name().to_owned())
+    }
+
+    /// Writes down how fast files travel to another machine and from it, so that
+    /// we still know after a restart.
+    pub fn remember_line(&self, other: NodeId) {
+        let line = self.network.traffic_with(other).line();
+        if let Err(error) = self.ledger.remember_line(other, line) {
+            warn!("cannot remember the line to {}: {error:#}", self.name_of(other));
+        }
     }
 
     pub fn names_of(&self, nodes: &BTreeSet<NodeId>) -> Vec<String> {

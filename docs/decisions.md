@@ -34,7 +34,8 @@ these choices.
 | Others may wake a computer only if its owner has said so, in the hours in which it is lent, and once for each job | It may be in somebody's bedroom. And whoever puts it back to sleep should not have to do it again and again |
 | A job wakes others only after half a minute, unless nobody else can do it | Many jobs are over before another computer is awake |
 | A node deletes the files that no job has used for a week, and has no setting for this | Much of what it keeps belongs to others, who should know how long it stays there, whoever the owner is |
-| The speed between two machines is measured on the files of jobs | A test made on purpose would keep the line busy, and say less |
+| The speed between two machines is measured on the files of jobs, and tested on purpose only if an owner asks | A test keeps the line busy for some seconds. This is a small price for whoever wants to know, but not one to pay every now and then for nothing |
+| Whoever receives the bytes of a test asks for them and measures | Whoever sends them also counts those that only fill the buffers along the way. And bytes that nobody has asked for would still be travelling when the test is over |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 | `mulo new` copies a small training that works, which is inside the program | Whoever begins can try it before changing anything, and the tests run it too |

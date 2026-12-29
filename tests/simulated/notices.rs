@@ -124,19 +124,27 @@ async fn a_machine_that_is_lent_again_is_used_at_once() {
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
-/// Waits until a machine asks us for a turn. It has other questions too, but we
-/// do not answer them.
+/// Waits until a machine asks us for a turn.
 pub async fn wait_to_be_asked(connection: &Connection) -> Conversation {
+    wait_for_question(connection, |message| matches!(message, Message::AskForTurn(_))).await
+}
+
+/// Waits until a machine asks us this. It has other questions too, but we do not
+/// answer them.
+pub async fn wait_for_question(
+    connection: &Connection,
+    is_this: impl Fn(&Message) -> bool,
+) -> Conversation {
     let listen = async {
         loop {
             let (to, from) = connection.accept_bi().await.unwrap();
             let mut conversation = Conversation::new(from, to, Arc::default());
-            if let Message::AskForTurn(_) = conversation.hear().await.unwrap() {
+            if is_this(&conversation.hear().await.unwrap()) {
                 return conversation;
             }
         }
     };
-    timeout(Duration::from_secs(10), listen).await.expect("nobody asks for a turn")
+    timeout(Duration::from_secs(10), listen).await.expect("nobody asks")
 }
 
 /// A refusal and the news that it is out of date may cross on the way, because

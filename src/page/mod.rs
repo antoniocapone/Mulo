@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use crate::commands;
 use crate::metrics::Table;
+use crate::net::line::{self, TestedLine};
 use crate::node::Node;
 use crate::recipe::Comparison;
 use crate::statistics;
@@ -32,7 +33,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 20] = [
+const FILES: [(&str, &str, &str); 21] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -45,6 +46,7 @@ const FILES: [(&str, &str, &str); 20] = [
     ("/lend.js", "text/javascript", include_str!("../../page/lend.js")),
     ("/machines.js", "text/javascript", include_str!("../../page/machines.js")),
     ("/statistics.js", "text/javascript", include_str!("../../page/statistics.js")),
+    ("/lines.js", "text/javascript", include_str!("../../page/lines.js")),
     ("/wishes.js", "text/javascript", include_str!("../../page/wishes.js")),
     ("/send.js", "text/javascript", include_str!("../../page/send.js")),
     ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
@@ -72,6 +74,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
         .route("/status", get(show_status))
         .route("/machine", get(describe_this_machine))
         .route("/machines", get(describe_all_machines))
+        .route("/lines", get(test_lines))
         .route("/metrics", get(show_metrics))
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
@@ -138,6 +141,11 @@ async fn describe_all_machines(
     State(node): State<Arc<Node>>,
 ) -> Json<BTreeMap<String, Vec<String>>> {
     Json(statistics::ask_everyone(&node).await)
+}
+
+/// Takes a few seconds for each machine.
+async fn test_lines(State(node): State<Arc<Node>>) -> Json<Vec<TestedLine>> {
+    Json(line::test_all(&node, node.network.connected()).await)
 }
 
 #[derive(Deserialize)]

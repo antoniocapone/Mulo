@@ -26,16 +26,17 @@ use crate::simulation::{
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 1", limits: "", verify: "" };
-const MEGABYTE: usize = 1 << 20;
+pub const MEGABYTE: usize = 1 << 20;
 /// How many bytes the slow line carries in a second.
 const SLOW: usize = 2 * MEGABYTE;
 
-/// Both sides of a conversation over a slow line.
-fn over_a_slow_line() -> (Conversation, Conversation) {
+/// Both sides of a conversation over a line that carries this many bytes in a
+/// second, from us and to us.
+pub fn over_a_line(sending: usize, receiving: usize) -> (Conversation, Conversation) {
     let [(our_end, one), (other, their_end)] = [(); 2].map(|()| tokio::io::duplex(MEGABYTE));
     let ((from_us, to_us), (from_them, to_them)) = (tokio::io::split(one), tokio::io::split(other));
-    tokio::spawn(carry(from_us, to_them));
-    tokio::spawn(carry(from_them, to_us));
+    tokio::spawn(carry(from_us, to_them, sending));
+    tokio::spawn(carry(from_them, to_us, receiving));
     let side = |end| {
         let (from, to) = tokio::io::split(end);
         Conversation::new(from, to, Arc::default())
@@ -43,11 +44,11 @@ fn over_a_slow_line() -> (Conversation, Conversation) {
     (side(our_end), side(their_end))
 }
 
-async fn carry(mut from: ReadHalf<DuplexStream>, mut to: WriteHalf<DuplexStream>) {
-    let mut buffer = vec![0; SLOW / 100];
+async fn carry(mut from: ReadHalf<DuplexStream>, mut to: WriteHalf<DuplexStream>, speed: usize) {
+    let mut buffer = vec![0; speed / 100];
     let mut end = Instant::now();
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
-        end = end.max(Instant::now()) + Duration::from_secs(1).mul_f64(count as f64 / SLOW as f64);
+        end = end.max(Instant::now()) + Duration::from_secs_f64(count as f64 / speed as f64);
         sleep_until(end).await;
         if to.write_all(&buffer[..count]).await.is_err() {
             break;
@@ -72,7 +73,7 @@ async fn news_of_a_unit<Work: Future>(
     store: &Arc<Store>,
     worker: impl FnOnce(Conversation) -> Work,
 ) -> Vec<(u64, String)> {
-    let (ours, theirs) = over_a_slow_line();
+    let (ours, theirs) = over_a_line(SLOW, SLOW);
     let (unit, news, start) = (unit_with(files), RefCell::new(Vec::new()), Instant::now());
     let tell = |told| {
         let text = match told {
@@ -159,6 +160,17 @@ async fn a_job_says_started_only_once_its_files_have_arrived() {
     assert!(!has_said_it());
     conversation.say(&Message::Started).await.unwrap();
     wait_until("the news", has_said_it).await;
+}
+
+#[tokio::test]
+async fn both_machines_write_down_how_fast_files_have_travelled() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    send_to_the_pc(&laptop, 30).await;
+    let line = |machine: &SimulatedNode| machine.node.ledger.trusted_nodes().unwrap()[0].line;
+    let is_written = || line(&laptop).sending.is_some() && line(&pc).receiving.is_some();
+    wait_until("both of them to write it down", is_written).await;
 }
 
 /// Sends the pc a unit whose code takes this many megabytes.

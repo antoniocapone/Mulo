@@ -75,11 +75,11 @@ pub async fn ask(node: &Arc<Node>, machine: NodeId) -> Vec<String> {
 }
 
 async fn try_to_ask(node: &Arc<Node>, machine: NodeId) -> Result<Description> {
-    ensure!(
-        machine == node.id || node.network.knows_our_questions(machine),
-        "it has an older version of Mulo, which says no more: update it"
-    );
     let ask = async {
+        ensure!(
+            machine == node.id || node.network.knows_our_questions(machine).await,
+            "it has an older version of Mulo, which says no more: update it"
+        );
         let mut conversation = node.talk_to(machine).await?;
         conversation.say(&Message::DescribeMachine).await?;
         match conversation.hear().await? {

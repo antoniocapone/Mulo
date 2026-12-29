@@ -5,6 +5,7 @@ import { showCredits } from "./credits.js";
 import { find, tell } from "./draw.js";
 import { showJobs, wantedLines } from "./jobs.js";
 import { showLending } from "./lend.js";
+import { offerTheTest } from "./lines.js";
 import { showMachines } from "./machines.js";
 import { askForMetrics } from "./metrics.js";
 import { showName } from "./name.js";
@@ -38,6 +39,7 @@ async function refresh() {
     showName(status);
     showLending(status);
     showMachines(status);
+    offerTheTest(status);
     showWishes(status);
     showSending(status);
     showJobs(status);

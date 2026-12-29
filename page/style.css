@@ -137,6 +137,10 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .description::first-letter { text-transform: uppercase; }
 .machine .code { white-space: nowrap; }
 
+#test-lines { margin: 12px 0 10px; }
+/* In a narrow window, the name goes above the rest. */
+#lines .row { flex-wrap: wrap; gap: 0 14px; }
+
 /* Jobs */
 .units { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 5px; margin: 12px 0; }
 .round { display: grid; gap: 5px; }

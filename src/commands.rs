@@ -19,7 +19,7 @@ use crate::load::Detail;
 use crate::log;
 use crate::metrics::{self, Table};
 use crate::naming;
-use crate::net::{self, fingerprint};
+use crate::net::{self, fingerprint, line};
 use crate::new_job;
 use crate::node::Node;
 use crate::progress::End;
@@ -77,6 +77,11 @@ pub enum Request {
         jobs: Vec<u32>,
     },
     ShowPeers,
+    /// Test how fast the lines to these machines are, or to all that can be
+    /// reached if there are none.
+    TestLines {
+        machines: Vec<String>,
+    },
     Trust {
         /// A fingerprint, or a whole key.
         node: String,
@@ -133,6 +138,7 @@ pub async fn carry_out(
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
         Request::ShowPeers => show_peers(node).await?,
+        Request::TestLines { machines } => test_lines(node, &machines).await?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
         Request::Rename { name } => {
@@ -378,6 +384,26 @@ async fn show_peers(node: &Arc<Node>) -> Result<Vec<String>> {
         ));
     }
     Ok(lines)
+}
+
+/// Tests the lines, and shows the fastest first.
+async fn test_lines(node: &Node, machines: &[String]) -> Result<Vec<String>> {
+    let mut chosen = naming::find_workers(node, machines)?;
+    if chosen.is_empty() {
+        chosen = node.network.connected();
+        ensure!(!chosen.is_empty(), "no other machine can be reached: see \"mulo peers\"");
+    }
+    let show = |line: line::TestedLine| {
+        let parts = [
+            line.sending.map(|speed| format!("{speed:>8} to it")),
+            line.receiving.map(|speed| format!("{speed:>8} from it")),
+            line.answers_in.map(|time| format!("answers in {time}")),
+            line.trouble,
+        ];
+        let parts: Vec<String> = parts.into_iter().flatten().collect();
+        format!("{:<20} {}", line.name, parts.join("   "))
+    };
+    Ok(line::test_all(node, chosen).await.into_iter().map(show).collect())
 }
 
 fn trust(node: &Node, other: &str, address: Option<SocketAddr>) -> Result<Vec<String>> {

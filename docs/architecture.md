@@ -277,9 +277,11 @@ discovery hears are only used for nodes that we do not trust, because there
 anyone could give another name to a machine of ours.
 
 [speed.rs](../src/net/speed.rs) measures how fast files travel between the two.
-It never sends anything to find out, because that would only keep the line busy.
 It counts the bytes of the files that jobs need anyway, except the first ones:
-they seem to leave at once, but only fill the buffers along the way.
+they seem to leave at once, but only fill the buffers along the way. If our owner
+wants to know before anything travels, [line.rs](../src/net/line.rs) tests the
+line, with rules that keep it from being a nuisance. The ledger remembers what
+was measured last, whichever way.
 
 [statistics.rs](../src/statistics.rs) asks the other machines what they are and
 how busy they are, but only while our owner is looking at them. When others ask,

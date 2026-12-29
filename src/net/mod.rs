@@ -18,6 +18,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, SecretKey, TransportAddr};
 use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
 use tracing::{debug, info};
 
 use crate::asking::Asking;
@@ -34,6 +35,7 @@ use waking::{Waking, WiredCard};
 
 pub mod discovery;
 mod introductions;
+pub mod line;
 pub mod names;
 pub mod protocol;
 mod receipts;
@@ -97,10 +99,13 @@ pub struct Network {
     connections: Mutex<Vec<Connection>>,
     /// Why some of the trusted nodes could not be reached.
     problems: Mutex<BTreeMap<NodeId, Problem>>,
-    /// What each of the other nodes has said last.
+    /// What each of the nodes that are connected has said last.
     said: Mutex<BTreeMap<NodeId, Said>>,
     /// How fast files travel between us and each of the other nodes.
     traffic: Mutex<BTreeMap<NodeId, Arc<Traffic>>>,
+    /// Whoever tests a line holds this, so there is only one test at a time. It
+    /// says from when another machine may test the line to this one.
+    tests: tokio::sync::Mutex<Instant>,
     cards: PathBuf,
     listens: Option<SocketAddr>,
     /// Changes whenever a node arrives, leaves, or is lent in another way.
@@ -163,6 +168,7 @@ impl Network {
             problems: Mutex::default(),
             said: Mutex::default(),
             traffic: Mutex::default(),
+            tests: tokio::sync::Mutex::new(Instant::now()),
             cards: options.cards.clone(),
             listens: options.listens,
             changes: watch::Sender::new(()),
@@ -195,8 +201,11 @@ impl Network {
         self.what_said(node).availability
     }
 
-    /// Whether another node can answer all that we may ask, and has told us so.
-    pub fn knows_our_questions(&self, node: NodeId) -> bool {
+    /// Whether a node that is connected can answer all that we may ask. If it has
+    /// only just arrived, this waits until it has introduced itself.
+    pub async fn knows_our_questions(&self, node: NodeId) -> bool {
+        let has_introduced_itself = |_: &()| self.said.lock().unwrap().contains_key(&node);
+        let _ = self.changes().wait_for(has_introduced_itself).await;
         self.what_said(node).revision >= REVISION
     }
 
@@ -213,6 +222,11 @@ impl Network {
     /// Measures the files that travel between us and another node.
     pub fn traffic_with(&self, node: NodeId) -> Arc<Traffic> {
         self.traffic.lock().unwrap().entry(node).or_default().clone()
+    }
+
+    /// Whether the files of a job are travelling between us and any other node.
+    pub fn files_are_travelling(&self) -> bool {
+        self.traffic.lock().unwrap().values().any(|traffic| traffic.is_busy())
     }
 
     /// The cards through which others could wake this machine. Inside Windows there
@@ -316,8 +330,11 @@ impl Network {
     fn remove(&self, connection: &Connection, name: &str) {
         let is_another = |other: &Connection| other.stable_id() != connection.stable_id();
         self.connections.lock().unwrap().retain(is_another);
-        if !self.connected().contains(&connection.remote_id()) {
+        let other = connection.remote_id();
+        if !self.connected().contains(&other) {
             info!("{name} is gone");
+            // When it comes back, it may have been updated.
+            self.said.lock().unwrap().remove(&other);
         }
         self.changes.send_replace(());
     }
@@ -335,6 +352,9 @@ impl Network {
 /// Keeps this node connected with those it trusts, and serves their requests,
 /// until the network is closed.
 pub async fn run(node: Arc<Node>) -> Result<()> {
+    for known in node.ledger.trusted_nodes()? {
+        node.network.traffic_with(known.id).learn(known.line);
+    }
     tokio::select! {
         result = keep_connected(&node) => result,
         () = accept_connections(&node) => Ok(()),
@@ -440,6 +460,7 @@ pub async fn answer(node: &Node, other: NodeId, mut conversation: Conversation) 
         Message::AskForTurn(needs) => worker::serve(node, other, needs, conversation).await,
         Message::ShowReceipts { after } => receipts::show_ours(node, after, conversation).await,
         Message::DescribeMachine => statistics::describe_ours(node, conversation).await,
+        Message::TestLine => line::serve(node, other, conversation).await,
         _ => bail!("it said something out of place"),
     }
 }

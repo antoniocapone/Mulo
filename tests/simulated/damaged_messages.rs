@@ -251,7 +251,7 @@ async fn a_damaged_description_can_always_be_shown() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     introduce_as(&connection, br#"{"name": "pc", "lent_for": null, "revision": 1}"#).await;
-    wait_until("the laptop to know us", || laptop.node.network.knows_our_questions(us.id())).await;
+    assert!(laptop.node.network.knows_our_questions(us.id()).await);
     let _about_receipts = connection.accept_bi().await.unwrap();
     let description = json!({"Description": {
         "processor": "a fast one", "gpu": "a faster one", "cpus": 12, "memory": "32GB",

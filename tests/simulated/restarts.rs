@@ -2,11 +2,15 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use mulo::jobs;
 use mulo::progress::End;
+use tokio::time::sleep;
 
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, next_end, wait_until};
+use crate::simulation::{
+    Job, Machine, SimulatedNode, done_so_far, has_said, introduce, next_end, wait_until,
+};
 
 /// The units run one at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -30,12 +34,12 @@ async fn a_training_goes_on_from_the_last_round_and_ends_as_if_nothing_had_happe
     let laptop = Machine::named("laptop").start().await;
     let undisturbed = laptop.submit(TRAINING).await.unwrap();
     let job = laptop.start_job(TRAINING);
-    wait_until("two rounds", || job.describe() == "2 of 4 rounds done").await;
+    wait_until("two rounds", || done_so_far(&job) >= 2).await;
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();
-    assert!(job.has_shown("going on: 2 of 4 rounds done"), "{:?}", job.lines);
-    assert_eq!(job.units_started_on("laptop"), 4);
+    assert!(job.done_before() >= 2, "{:?}", job.lines);
+    assert_eq!(job.units_started_on("laptop"), 2 * (4 - job.done_before()));
     assert_eq!(final_state(&job.results), final_state(&undisturbed.results));
 }
 
@@ -43,12 +47,12 @@ async fn a_training_goes_on_from_the_last_round_and_ends_as_if_nothing_had_happe
 async fn units_that_were_done_are_not_done_again() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    wait_until("two results", || job.describe() == "2 of 6 units done").await;
+    wait_until("two results", || done_so_far(&job) >= 2).await;
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();
-    assert!(job.has_shown("going on: 2 of 6 units done"), "{:?}", job.lines);
-    assert_eq!(job.units_started_on("laptop"), 4);
+    assert!(job.done_before() >= 2, "{:?}", job.lines);
+    assert_eq!(job.units_started_on("laptop"), 6 - job.done_before());
     for unit in 0..6 {
         assert!(job.results.join(format!("unit-{unit}/state.safetensors")).exists());
     }
@@ -58,7 +62,7 @@ async fn units_that_were_done_are_not_done_again() {
 async fn a_job_goes_on_as_it_was_sent_whatever_happens_to_its_files() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     fs::remove_dir_all(job.path.parent().unwrap().join("code")).unwrap();
     fs::write(&job.path, "this is no longer a manifest").unwrap();
 
@@ -82,7 +86,7 @@ fn damage_the_store_of(machine: &SimulatedNode) {
 async fn a_job_does_not_go_on_with_files_that_were_damaged_in_the_meantime() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     damage_the_store_of(&laptop);
 
     let laptop = laptop.crash_and_start_again().await;
@@ -129,7 +133,7 @@ async fn closing_the_node_only_interrupts_its_jobs() {
 async fn a_job_that_goes_on_after_a_restart_was_not_sent_just_now() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
 
     let laptop = laptop.crash_and_start_again().await;
     let mut ended = laptop.node.jobs.ended.subscribe();
@@ -144,7 +148,7 @@ async fn a_job_that_has_ended_is_still_there_but_does_not_start_again() {
     let laptop = Machine::named("laptop").start().await;
     let done = laptop.submit(TRAINING).await.unwrap();
     let cancelled = laptop.start_job(UNITS);
-    wait_until("the first result", || cancelled.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&cancelled) >= 1).await;
     cancelled.cancel();
     cancelled.progress.wait_for_the_end().await;
 
@@ -164,13 +168,22 @@ async fn a_job_that_has_ended_is_still_there_but_does_not_start_again() {
 #[tokio::test]
 async fn a_node_that_starts_again_waits_for_the_faster_machine() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = Machine { cpus: 16, speed: 4000.0, ..Machine::named("pc") }.start().await;
+    let pc = Machine { speed: 4000.0, ..Machine::named("pc") }.start().await;
     introduce(&laptop, &pc).await;
-    let one_unit = TRAINING.work.replace("units = 2", "units = 1");
-    let job = laptop.start_job(Job { work: &one_unit, ..TRAINING });
-    wait_until("the first round", || !job.describe().starts_with("0 of")).await;
+    let many_rounds = TRAINING.work.replace("rounds = 4", "rounds = 100");
+    let job = laptop.start_job(Job { work: &many_rounds, ..TRAINING });
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
 
+    let pc = pc.fall_asleep();
     let laptop = laptop.crash_and_start_again().await;
-    let job = laptop.wait_for(job.number).await.unwrap();
-    assert_eq!(job.units_started_on("laptop"), 0, "{:?}", job.lines);
+    let job = laptop.node.jobs.find(job.number).unwrap();
+    let is_waiting = || has_said(&job, "giving pc 30 seconds to arrive");
+    wait_until("the laptop to wait", is_waiting).await;
+    sleep(Duration::from_millis(300)).await;
+    assert!(!has_said(&job, "started"), "the laptop has begun by itself");
+
+    let pc = pc.wake_up().await;
+    introduce(&laptop, &pc).await;
+    // Long before those 30 seconds are over.
+    wait_until("the job to go on", || has_said(&job, "started")).await;
 }

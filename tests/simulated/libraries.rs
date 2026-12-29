@@ -4,7 +4,9 @@ use mulo::commands::{Request, answer};
 use mulo::job::UnitFile;
 use mulo::settings::Changes;
 
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until};
+use crate::simulation::{
+    Job, Machine, SimulatedNode, done_so_far, introduce, unit_with, wait_until,
+};
 
 /// Every machine runs one unit at a time, for a tenth of a second each.
 pub const WITH_TIMM: Job = Job {
@@ -115,7 +117,7 @@ async fn a_training_has_its_libraries_in_every_round_and_when_it_is_checked() {
 async fn a_job_that_goes_on_after_a_crash_has_the_libraries_that_it_had_before() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(WITH_TIMM);
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();

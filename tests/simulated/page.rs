@@ -10,7 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::libraries::WITH_TIMM;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until, wait_until_seen};
+use crate::simulation::{
+    Job, Machine, SimulatedNode, done_so_far, introduce, wait_until, wait_until_seen,
+};
 
 /// Half a second for each unit.
 const JOB: Job = Job {
@@ -118,7 +120,7 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     let submit = json!({"manifests": [manifest], "results": plan["results"], "follow": false});
     page.command(json!({"Submit": submit})).await.unwrap();
     let job = laptop.node.jobs.find(1).unwrap();
-    wait_until("the first result", || job.describe() == "1 of 4 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     let shown = &page.status().await["jobs"][0];
     assert_eq!(shown["units"][0][0], json!({"worker": "laptop", "is_done": true}));
     assert_eq!((&shown["is_running"], &shown["results"]), (&json!(true), &plan["results"]));
@@ -244,7 +246,7 @@ async fn the_machines_for_a_job_are_chosen_from_the_page() {
     page.command(json!({"Submit": submit})).await.unwrap();
 
     let job = laptop.node.jobs.find(1).unwrap();
-    wait_until("the first result", || job.describe() == "1 of 4 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     let shown = &page.status().await["jobs"][0];
     assert_eq!(shown["only_on"], json!([{"name": "pc", "fingerprint": code}]));
     assert_eq!(shown["units"][0][0], json!({"worker": "pc", "is_done": true}));
@@ -253,7 +255,8 @@ async fn the_machines_for_a_job_are_chosen_from_the_page() {
     page.command(json!({"Resume": {"job": 1, "on": [], "follow": false}})).await.unwrap();
     assert_eq!(page.status().await["jobs"][0]["only_on"], json!([]));
     let job = laptop.wait_for(1).await.unwrap();
-    assert!(job.units_started_on("laptop") > 0, "{:?}", job.lines);
+    // It may have done nothing but repeat the units of the pc.
+    assert!(job.has_shown("on laptop: "), "{:?}", job.lines);
 }
 
 #[tokio::test]

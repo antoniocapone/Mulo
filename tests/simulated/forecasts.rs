@@ -6,7 +6,7 @@ use mulo::progress::UnitState;
 use serde_json::json;
 
 use crate::page::Browser;
-use crate::simulation::{Job, Machine, introduce, wait_until};
+use crate::simulation::{Job, Machine, has_said, introduce, wait_until};
 
 /// The units run one at a time, for a second each.
 const UNITS: Job = Job {
@@ -63,8 +63,7 @@ async fn nobody_can_say_when_a_job_ends_while_no_machine_works_on_it() {
         let job = laptop.start_job_on(&[name], job).await;
         wait_until("a forecast", || job.time_left().is_some()).await;
         machine.pull_the_plug();
-        let is_waiting = |line: &String| line.contains("this job runs only there");
-        wait_until("the news", || job.progress.report().lines.iter().any(is_waiting)).await;
+        wait_until("the news", || has_said(&job, "this job runs only there")).await;
         assert_eq!(job.time_left(), None);
         job.cancel();
     }

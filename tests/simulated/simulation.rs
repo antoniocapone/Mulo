@@ -12,7 +12,7 @@ use anyhow::anyhow;
 use mulo::backup;
 use mulo::commands::{self, Request};
 use mulo::control;
-use mulo::job::{Limits, Needs, UnitFile, WorkUnit};
+use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs};
 use mulo::ledger::{History, TrustedNode};
 use mulo::machine::{self, Device};
@@ -23,7 +23,7 @@ use mulo::page::{
     self,
     access::{Access, OwnerOnly},
 };
-use mulo::progress::End;
+use mulo::progress::{End, UnitState};
 use mulo::quantity::{Hours, Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::requester::{self, Answer};
@@ -391,6 +391,13 @@ impl Drop for SimulatedNode {
 }
 
 impl FinishedJob {
+    /// How many units, or rounds, were already done when this job went on.
+    pub fn done_before(&self) -> usize {
+        let going_on = self.lines.iter().find_map(|line| line.strip_prefix("going on: "));
+        let done = going_on.unwrap_or_else(|| panic!("it did not go on: {:?}", self.lines));
+        done.split(' ').next().unwrap().parse().unwrap()
+    }
+
     pub fn units_started_on(&self, name: &str) -> usize {
         self.times_shown(&format!("on {name}: started"))
     }
@@ -402,6 +409,23 @@ impl FinishedJob {
     pub fn times_shown(&self, text: &str) -> usize {
         self.lines.iter().filter(|line| line.contains(text)).count()
     }
+}
+
+/// How many units of a job are done, or rounds if it has any. A test should wait for at
+/// least as many as it needs, never for an exact number: a virtual computer, like those
+/// of GitHub, can stop for a moment, and when the test looks again there is one more.
+/// If it needs a job that is still running, some tenths of a second should be left.
+pub fn done_so_far(job: &jobs::Job) -> usize {
+    let report = job.progress.report();
+    if matches!(job.manifest.work, Work::Rounds { .. }) {
+        return report.rounds_over() as usize;
+    }
+    let is_done = |unit: &&UnitState| matches!(unit, UnitState::DoneBy(_));
+    report.rounds.iter().flatten().filter(is_done).count()
+}
+
+pub fn has_said(job: &jobs::Job, text: &str) -> bool {
+    job.progress.report().lines.iter().any(|line| line.contains(text))
 }
 
 /// Waits for a job to end. If it never does, its test should fail instead of

@@ -5,7 +5,7 @@ use std::fs;
 use mulo::commands::Request;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, wait_until};
+use crate::simulation::{Job, Machine, done_so_far, wait_until};
 
 /// Each round takes a fifth of a second.
 const TRAINING: Job = Job {
@@ -27,7 +27,7 @@ fn read(log: &str) -> Vec<String> {
 async fn all_that_a_job_says_stays_next_to_its_results_whatever_happens_to_the_node() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(TRAINING);
-    wait_until("two rounds", || job.describe() == "2 of 4 rounds done").await;
+    wait_until("two rounds", || done_so_far(&job) >= 2).await;
     let laptop = laptop.crash_and_start_again().await;
     let last_part = laptop.wait_for(job.number).await.unwrap().lines;
 
@@ -39,8 +39,8 @@ async fn all_that_a_job_says_stays_next_to_its_results_whatever_happens_to_the_n
         let ends = lines.iter().filter(|line| line.contains(" is done, "));
         ends.map(|line| line[..7].to_owned()).collect::<Vec<_>>()
     };
-    assert_eq!(rounds(&log[..again]), ["round 0", "round 1"]);
-    assert_eq!(rounds(&log[again..]), ["round 2", "round 3"]);
+    assert!(rounds(&log[..again]).len() >= 2, "{log:#?}");
+    assert_eq!(rounds(&log), ["round 0", "round 1", "round 2", "round 3"]);
     assert_eq!(log[again + 1..log.len() - 1], last_part);
     assert_eq!(log.last().unwrap(), "--- done");
 }
@@ -80,7 +80,7 @@ async fn a_job_does_not_need_its_log_to_work() {
 async fn a_log_says_how_a_job_was_stopped_and_that_it_went_on() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(TRAINING);
-    wait_until("the first round", || job.describe() == "1 of 4 rounds done").await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
     job.cancel();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
     laptop.resume(job.number).await.unwrap();

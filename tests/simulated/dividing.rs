@@ -9,7 +9,7 @@ use mulo::progress::End;
 use mulo::quantity::Size;
 use mulo::settings::Changes;
 
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, introduce, wait_until};
 
 const PICTURES: u8 = 12;
 /// In bytes. All of them together take 4.8 MB, and one part in four takes 1.2.
@@ -124,9 +124,10 @@ async fn a_machine_without_room_for_the_files_of_two_units_runs_them_one_by_one(
 #[tokio::test]
 async fn what_is_done_is_of_no_use_once_there_are_other_items_to_divide() {
     let laptop = Machine::named("laptop").start().await;
-    let manifest = write_job(&laptop, DIVIDED);
+    // With units this long, it does not end before it is cancelled.
+    let manifest = write_job(&laptop, Job { run: r#"["list", "400"]"#, ..DIVIDED });
     let job = laptop.start_from(&manifest).unwrap();
-    wait_until("the first result", || job.describe() == "1 of 4 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     job.cancel();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
 
@@ -137,5 +138,5 @@ async fn what_is_done_is_of_no_use_once_there_are_other_items_to_divide() {
 
     fs::remove_file(one_more).unwrap();
     let job = laptop.resume(job.number).await.unwrap();
-    assert!(job.has_shown("going on: 1 of 4 units done"), "{:?}", job.lines);
+    assert!(job.done_before() >= 1, "{:?}", job.lines);
 }

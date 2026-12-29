@@ -12,7 +12,7 @@ use mulo::quantity::Size;
 use mulo::settings::Changes;
 use mulo::status::{self, PeerState};
 
-use crate::simulation::{Job, Machine, introduce, unit_with, wait_until};
+use crate::simulation::{Job, Machine, has_said, introduce, unit_with, wait_until};
 
 /// Eight units of half a second each, on the machines used here.
 const LONG_JOB: Job =
@@ -52,12 +52,10 @@ async fn a_job_survives_a_machine_that_loses_power() {
     let pc = Machine::doomed("pc").start().await;
     introduce(&laptop, &pc).await;
 
-    let accident = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        pc.pull_the_plug();
-    };
-    let (job, ()) = tokio::join!(laptop.submit(LONG_JOB), accident);
-    let job = job.unwrap();
+    let job = laptop.start_job(LONG_JOB);
+    wait_until("the pc to be busy", || has_said(&job, "on pc: started")).await;
+    pc.pull_the_plug();
+    let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown("pc failed to do unit"), "{:?}", job.lines);
     for unit in 0..8 {
         assert!(job.results.join(format!("unit-{unit}/state.safetensors")).exists());
@@ -74,9 +72,7 @@ async fn a_machine_that_is_soon_back_after_a_crash_goes_on_with_the_job() {
 
     let two_at_a_time = Job { limits: "cpus = 8", ..LONG_JOB };
     let job = laptop.start_job(two_at_a_time);
-    let has_started = |line: &String| line.starts_with("unit 1 on pc: started");
-    let is_busy = || job.progress.report().lines.iter().any(has_started);
-    wait_until("the pc to be busy", is_busy).await;
+    wait_until("the pc to be busy", || has_said(&job, "unit 1 on pc: started")).await;
     let _pc = pc.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown("pc failed to do unit"), "{:?}", job.lines);
@@ -95,12 +91,11 @@ async fn a_unit_that_someone_is_repeating_does_not_start_again_when_its_machine_
     // does, and half of that on the pc.
     let single_unit =
         Job { run: r#"["train", "6000"]"#, work: "kind = \"map\"\nunits = 1", ..LONG_JOB };
-    let accident = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        pc.pull_the_plug();
-    };
-    let (job, ()) = tokio::join!(laptop.submit(single_unit), accident);
-    let job = job.unwrap();
+    let job = laptop.start_job(single_unit);
+    let is_repeating = || has_said(&job, "unit 0 on laptop: repeating it");
+    wait_until("the laptop to repeat it", is_repeating).await;
+    pc.pull_the_plug();
+    let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown("pc failed to do unit 0"), "{:?}", job.lines);
     assert_eq!(job.times_shown("unit 0 on laptop: repeating it"), 1);
     assert_eq!(job.units_started_on("laptop"), 0);
@@ -111,15 +106,12 @@ async fn a_job_waits_until_a_machine_large_enough_arrives() {
     let laptop = Machine::named("laptop").start().await;
     let pc = Machine { cpus: 16, ..Machine::named("pc") }.start().await;
 
-    let arrival = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        introduce(&laptop, &pc).await;
-    };
-    let large = Job { limits: "cpus = 16", ..LONG_JOB };
-    let (job, ()) = tokio::join!(laptop.submit(large), arrival);
-    let job = job.unwrap();
+    let job = laptop.start_job(Job { limits: "cpus = 16", ..LONG_JOB });
+    let is_waiting = || has_said(&job, "waiting for a node that can run this job");
+    wait_until("the job to wait", is_waiting).await;
+    introduce(&laptop, &pc).await;
+    let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown("not using laptop: it lends 4 CPUs, but the job needs 16"));
-    assert!(job.has_shown("waiting for a node that can run this job"));
     let started = (job.units_started_on("laptop"), job.units_started_on("pc"));
     assert_eq!(started, (0, 8), "{:?}", job.lines);
 }
@@ -144,8 +136,8 @@ async fn a_machine_that_was_busy_in_the_first_round_helps_in_the_second() {
     // With the scripts, this is a little less than a whole megabyte.
     fs::write(manifest.with_file_name("code").join("words"), vec![0; (1 << 20) - 100]).unwrap();
     let job = laptop.start_from(&manifest).unwrap();
-    let is_second = |line: &String| line.starts_with("round 1, unit 0 on laptop: started");
-    wait_until("the second round", || job.progress.report().lines.iter().any(is_second)).await;
+    let is_second = || has_said(&job, "round 1, unit 0 on laptop: started");
+    wait_until("the second round", is_second).await;
     busy.cancel();
 
     let job = laptop.wait_for(job.number).await.unwrap();

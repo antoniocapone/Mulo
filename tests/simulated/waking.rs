@@ -13,7 +13,7 @@ use mulo::settings::Changes;
 use serde_json::json;
 
 use crate::page::Browser;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, has_said, introduce, wait_until};
 
 /// Two minutes, in which nothing happens.
 const LONG_JOB: Job = Job {
@@ -143,12 +143,11 @@ async fn whoever_puts_a_machine_to_sleep_during_a_job_is_not_disturbed_by_it() {
     introduce(&laptop, &pc).await;
     wait_until("the laptop to know how", || waking_known_to(&laptop).is_some()).await;
     let job = laptop.start_job_on(&["pc"], LONG_JOB).await;
-    let has_said = |text: &str| job.progress.report().lines.iter().any(|line| line.contains(text));
-    wait_until("the first unit", || has_said("on pc: started")).await;
+    wait_until("the first unit", || has_said(&job, "on pc: started")).await;
     let _asleep = pc.fall_asleep();
-    wait_until("the laptop to notice", || has_said("waiting for pc")).await;
+    wait_until("the laptop to notice", || has_said(&job, "waiting for pc")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(!has_said("waking pc") && listener.messages() == 0);
+    assert!(!has_said(&job, "waking pc") && listener.messages() == 0);
 }
 
 #[tokio::test]

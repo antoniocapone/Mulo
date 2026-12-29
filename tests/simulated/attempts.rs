@@ -6,7 +6,7 @@ use std::path::Path;
 use mulo::commands::Request;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, SimulatedNode, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, wait_until};
 
 /// The units run one at a time, for a tenth of a second each.
 const JOB: Job = Job {
@@ -60,8 +60,9 @@ async fn our_owner_knows_where_the_results_of_a_new_attempt_are() {
 #[tokio::test]
 async fn whoever_starts_again_by_mistake_hears_how_to_go_on() {
     let laptop = Machine::named("laptop").start().await;
-    let first = laptop.start_job(JOB);
-    wait_until("the first result", || first.describe() == "1 of 3 units done").await;
+    // With so many units, it does not end before it is cancelled.
+    let first = laptop.start_job(Job { work: "kind = \"map\"\nunits = 6", ..JOB });
+    wait_until("the first result", || done_so_far(&first) >= 1).await;
     first.cancel();
     assert_eq!(first.progress.wait_for_the_end().await, End::Cancelled);
 
@@ -70,7 +71,7 @@ async fn whoever_starts_again_by_mistake_hears_how_to_go_on() {
                   \"mulo resume 1\"";
     assert_eq!(second.progress.report().lines[1], advice);
     laptop.command(Request::Cancel { job: 2 }).await.unwrap();
-    assert!(laptop.resume(1).await.unwrap().has_shown("going on: 1 of 3 units done"));
+    assert!(laptop.resume(1).await.unwrap().done_before() >= 1);
 }
 
 #[tokio::test]
@@ -104,8 +105,9 @@ async fn attempts_are_compared_by_what_they_have_arrived_at() {
 #[tokio::test]
 async fn a_job_that_is_running_keeps_its_folder_even_if_someone_deletes_it() {
     let laptop = Machine::named("laptop").start().await;
-    let first = laptop.start_job(JOB);
-    wait_until("the first result", || first.describe() == "1 of 3 units done").await;
+    // With so many units, it does not end before it is cancelled.
+    let first = laptop.start_job(Job { work: "kind = \"map\"\nunits = 100", ..JOB });
+    wait_until("the first result", || done_so_far(&first) >= 1).await;
     fs::remove_dir_all(&first.results).unwrap();
     let second = laptop.start_from(&first.path).unwrap();
     assert_eq!(second.results, first.results.with_file_name("job-2"));

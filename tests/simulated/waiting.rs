@@ -13,7 +13,7 @@ use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::simulation::{Job, Machine, SimulatedNode, unit_with, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, unit_with, wait_until};
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 2", limits: "", verify: "" };
@@ -40,7 +40,7 @@ async fn a_machine_that_keeps_failing_is_tried_again_after_longer_and_longer_res
     let laptop = Machine::named("laptop").start_alone().await;
     let one_at_a_time = Job { run: r#"["infer", "2000"]"#, limits: "cpus = 4", ..JOB };
     let job = laptop.start_job(one_at_a_time);
-    wait_until("the first result", || job.describe() == "1 of 2 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
 
     // Its disk is away for five minutes.
     let (files, elsewhere) = (laptop.node.folder.join("files"), laptop.node.folder.join("away"));

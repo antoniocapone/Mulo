@@ -20,7 +20,9 @@ use tokio::time::{Instant, sleep, sleep_until};
 use crate::names::connect_to;
 use crate::notices::wait_to_be_asked;
 use crate::page::Browser;
-use crate::simulation::{Job, Machine, SimulatedNode, introduce, unit_with, wait_until, your_turn};
+use crate::simulation::{
+    Job, Machine, SimulatedNode, has_said, introduce, unit_with, wait_until, your_turn,
+};
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 1", limits: "", verify: "" };
@@ -145,8 +147,7 @@ async fn a_job_says_started_only_once_its_files_have_arrived() {
     let (_us, connection) = connect_to(&laptop).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
     let job = laptop.start_job_on(&["friend"], JOB).await;
-    let says_started = |line: &String| line.contains("on friend: started (cpu)");
-    let has_said_it = || job.progress.report().lines.iter().any(says_started);
+    let has_said_it = || has_said(&job, "on friend: started (cpu)");
 
     let mut conversation = wait_to_be_asked(&connection).await;
     conversation.say(&your_turn(1000.0)).await.unwrap();

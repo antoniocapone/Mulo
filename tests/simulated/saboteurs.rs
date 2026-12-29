@@ -35,7 +35,8 @@ pub fn finish_with(files: &[File], store: &Store) -> Outcome {
     Outcome::Finished { results: files.iter().map(keep).collect(), seconds: 1.0, memory: None }
 }
 
-/// Accepts every unit, and at once ends it in this way.
+/// Accepts every unit, and at once ends it in this way. If it is late, the other side has
+/// given up in the meantime, but there will be other units.
 async fn end_every_unit(connection: Connection, mut end: impl FnMut(&Store) -> Outcome) {
     let folder = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(folder.path().into(), Size::gigabytes(1)).unwrap());
@@ -43,12 +44,12 @@ async fn end_every_unit(connection: Connection, mut end: impl FnMut(&Store) -> O
         let mut conversation = Conversation::new(from, to, Arc::default());
         let Ok(Message::AskForTurn(_)) = conversation.hear().await else { continue };
         // So fast that it is always the first to get a unit.
-        conversation.say(&your_turn(100_000.0)).await.unwrap();
+        let Ok(()) = conversation.say(&your_turn(100_000.0)).await else { continue };
         let Ok(Message::Run(_)) = conversation.hear().await else { continue };
         let end = end(&store);
         let ended = Message::Ended(end.clone());
         for message in [Message::SendFiles(Vec::new()), Message::Started, ended] {
-            conversation.say(&message).await.unwrap();
+            let _ = conversation.say(&message).await;
         }
         let store = store.clone();
         tokio::spawn(async move {

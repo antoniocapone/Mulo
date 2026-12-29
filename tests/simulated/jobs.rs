@@ -8,7 +8,9 @@ use mulo::commands::Request;
 use mulo::control;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, SimulatedNode, next_end, remaining_error, wait_until};
+use crate::simulation::{
+    Job, Machine, SimulatedNode, done_so_far, next_end, remaining_error, wait_until,
+};
 
 const INFERENCE: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 6", limits: "", verify: "" };
@@ -108,7 +110,7 @@ async fn whoever_wants_to_know_hears_when_a_job_ends() {
 async fn a_job_goes_on_when_the_terminal_that_sent_it_is_closed() {
     let machine = Machine::named("laptop").start().await;
     let started = wait_until("the job to start", || {
-        machine.node.jobs.find(1).is_ok_and(|job| job.describe() == "1 of 10 units done")
+        machine.node.jobs.find(1).is_ok_and(|job| done_so_far(&job) >= 1)
     });
     // The command is dropped halfway, as when its terminal is closed.
     tokio::select! {

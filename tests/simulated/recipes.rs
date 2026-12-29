@@ -7,7 +7,7 @@ use mulo::commands::Request;
 use mulo::jobs;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, edit, wait_until};
+use crate::simulation::{Job, Machine, done_so_far, edit, wait_until};
 
 /// Each round takes a tenth of a second.
 const TRAINING: Job = Job {
@@ -69,19 +69,21 @@ async fn whoever_compares_two_jobs_sees_what_has_changed_between_them() {
 #[tokio::test]
 async fn a_training_that_goes_on_with_other_scripts_says_from_when() {
     let laptop = Machine::named("laptop").start().await;
-    let job = laptop.start_job(TRAINING);
-    wait_until("the first round", || job.describe() == "1 of 3 rounds done").await;
+    // With so many rounds, it does not end before it is cancelled.
+    let work = TRAINING.work.replace("rounds = 3", "rounds = 6");
+    let job = laptop.start_job(Job { work: &work, ..TRAINING });
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
     job.cancel();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
     edit(&job.path, "\"100\"", "\"60\"");
     let laptop = laptop.crash_and_start_again().await;
-    laptop.resume(job.number).await.unwrap();
+    let round = laptop.resume(job.number).await.unwrap().done_before();
 
     let [first, second] =
         ["", "-2"].map(|ending| fs::read_to_string(recipe_of(&job, ending)).unwrap());
     assert!(first.contains(r#"run = ["measure", "100"]"#), "{first}");
     assert!(second.contains(r#"run = ["measure", "60"]"#), "{second}");
-    assert!(second.contains("went on with from round 1, on "), "{second}");
+    assert!(second.contains(&format!("went on with from round {round}, on ")), "{second}");
 }
 
 #[tokio::test]

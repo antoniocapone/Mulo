@@ -7,7 +7,7 @@ use mulo::commands::Request;
 use mulo::metrics::{self, Value};
 use mulo::runner::fake::STATE;
 
-use crate::simulation::{FinishedJob, Job, Machine, edit, wait_until};
+use crate::simulation::{FinishedJob, Job, Machine, done_so_far, edit, wait_until};
 
 /// It learns all that it can in the first round. From there on, each round is a
 /// little better or a little worse than the one before: the best is number 2.
@@ -58,7 +58,7 @@ async fn a_node_that_stops_does_not_forget_the_best_round() {
     let laptop = Machine::named("laptop").start().await;
     let in_one_go = laptop.submit(TRAINING).await.unwrap();
     let job = laptop.start_job(TRAINING);
-    wait_until("round 3 to be done too", || job.describe() == "4 of 5 rounds done").await;
+    wait_until("round 3 to be done too", || done_so_far(&job) >= 4).await;
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.wait_for(job.number).await.unwrap();
     assert_eq!(news_of(&job), ["the best is round 2"]);

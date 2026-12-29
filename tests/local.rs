@@ -459,11 +459,14 @@ async fn a_unit_is_stopped_in_time_even_if_its_requester_does_not_listen() {
 #[ignore = "needs Docker and the torch image"]
 async fn a_unit_stops_at_once_when_the_owner_takes_the_machine_back() {
     let test = TestNode::start().await;
+    let folder = test.folder.path();
     let _stranger = test.run_for_a_stranger_who_does_not_listen("").await;
     let (start, now) = (Instant::now(), Some(TimeSpan(0)));
     test.node.share(&Changes { stop_in: now, ..Default::default() }).unwrap();
-    wait_until_no_container_is_left(test.folder.path()).await;
+    wait_until("no unit runs", || list_containers(folder, &[]).is_empty()).await;
     assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    // To delete what is left of it, a busy Docker needs some seconds more.
+    wait_until_no_container_is_left(folder).await;
 }
 
 /// The unit itself has no network, so the node has to get the library before.

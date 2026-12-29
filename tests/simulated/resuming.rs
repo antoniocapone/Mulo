@@ -6,7 +6,7 @@ use std::path::Path;
 use mulo::commands::{Request, answer};
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, edit, wait_until};
+use crate::simulation::{Job, Machine, done_so_far, edit, wait_until};
 
 /// The units run one at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -55,13 +55,14 @@ async fn a_training_that_is_done_can_do_more_rounds() {
 async fn a_cancelled_job_goes_on_when_its_owner_wants_even_after_a_restart() {
     let laptop = Machine::named("laptop").start().await;
     let job = laptop.start_job(UNITS);
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     job.cancel();
     assert_eq!(job.progress.wait_for_the_end().await, End::Cancelled);
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.resume(job.number).await.unwrap();
-    assert_eq!(job.units_started_on("laptop"), 5);
+    assert!(job.done_before() >= 1, "{:?}", job.lines);
+    assert_eq!(job.units_started_on("laptop"), 6 - job.done_before());
 }
 
 #[tokio::test]

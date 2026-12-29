@@ -7,7 +7,7 @@ use mulo::commands::Request;
 use mulo::jobs;
 use mulo::progress::End;
 
-use crate::simulation::{Job, Machine, SimulatedNode, edit, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, edit, wait_until};
 
 /// Each round takes a tenth of a second.
 const TRAINING: Job = Job {
@@ -49,7 +49,8 @@ async fn a_job_waits_for_the_one_that_makes_what_it_needs() {
     let [first, second] = [1, 2].map(|number| laptop.node.jobs.find(number).unwrap());
     wait_until("the second to wait", || second.describe() == "waiting for job 1").await;
     laptop.wait_for(1).await.unwrap();
-    wait_until("the second to start", || second.describe() == "0 of 1 unit done").await;
+    let is_waiting = || second.progress.report().waiting_for.is_some();
+    wait_until("the second to start", || !is_waiting()).await;
     let done = laptop.wait_for(2).await.unwrap();
     let state = first.results.join("state");
     let news = format!("in/state comes from job 1: {}", state.display());
@@ -132,10 +133,12 @@ async fn a_training_can_begin_where_its_last_attempt_has_arrived() {
 #[tokio::test]
 async fn a_training_that_was_stopped_early_can_still_be_used() {
     let laptop = Machine::named("laptop").start().await;
-    let first = laptop.start_job(TRAINING);
+    // With so many rounds, it does not end before it is cancelled.
+    let work = TRAINING.work.replace("rounds = 3", "rounds = 100");
+    let first = laptop.start_job(Job { work: &work, ..TRAINING });
     let next = write_next_to(&first.path, "job.toml/state");
     send(&laptop, &[&next]).await.unwrap();
-    wait_until("the first round", || first.describe() == "1 of 3 rounds done").await;
+    wait_until("the first round", || done_so_far(&first) >= 1).await;
     first.cancel();
     let error = laptop.wait_for(2).await.err().unwrap();
     assert_eq!(error, "it needs the results of job 1, which was cancelled");
@@ -199,7 +202,8 @@ async fn results_are_found_even_if_the_node_no_longer_remembers_their_job() {
 #[tokio::test]
 async fn an_input_that_is_nowhere_is_a_mistake_that_our_owner_hears_at_once() {
     let laptop = Machine::named("laptop").start().await;
-    let train = laptop.write_manifest(TRAINING);
+    let three_seconds = Job { run: r#"["train", "2000"]"#, ..TRAINING };
+    let train = laptop.write_manifest(three_seconds);
     laptop.start_from(&train).unwrap();
     for (input, explanation) in [
         ("jib.toml/state", "in/state comes from another job: cannot read the manifest "),

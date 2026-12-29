@@ -1,11 +1,10 @@
 //! What happens when an owner chooses the machines that work on a job.
 
 use mulo::commands::Request;
-use mulo::jobs;
 use mulo::runner::fake::Behaviour;
 
 use crate::cheaters::TRAINING;
-use crate::simulation::{Job, Machine, introduce, wait_until};
+use crate::simulation::{Job, Machine, done_so_far, has_said, introduce, wait_until};
 
 /// Every machine runs one unit at a time, for a tenth of a second each.
 const UNITS: Job = Job {
@@ -14,10 +13,6 @@ const UNITS: Job = Job {
     limits: "cpus = 4",
     verify: "",
 };
-
-fn has_said(job: &jobs::Job, text: &str) -> bool {
-    job.progress.report().lines.iter().any(|line| line.contains(text))
-}
 
 #[tokio::test]
 async fn only_the_chosen_machines_work_on_a_job() {
@@ -76,7 +71,7 @@ async fn the_choice_survives_a_crash_and_a_resume() {
     let pc = Machine::named("pc").start().await;
     introduce(&laptop, &pc).await;
     let job = laptop.start_job_on(&["pc"], UNITS).await;
-    wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
 
     let laptop = laptop.crash_and_start_again().await;
     let job = laptop.node.jobs.find(job.number).unwrap();
@@ -96,13 +91,14 @@ async fn a_job_whose_machine_is_gone_can_go_on_elsewhere() {
         let pc = Machine::named("pc").start().await;
         introduce(&laptop, &pc).await;
         let job = laptop.start_job_on(&["pc"], UNITS).await;
-        wait_until("the first result", || job.describe() == "1 of 6 units done").await;
+        wait_until("the first result", || done_so_far(&job) >= 1).await;
         pc.pull_the_plug();
         job.cancel();
         job.progress.wait_for_the_end().await;
 
         let job = laptop.resume_on(elsewhere, job.number).await.unwrap();
-        assert_eq!(job.units_started_on("laptop"), 5, "{:?}", job.lines);
+        assert!(job.done_before() >= 1, "{:?}", job.lines);
+        assert_eq!(job.units_started_on("laptop"), 6 - job.done_before(), "{:?}", job.lines);
     }
 }
 

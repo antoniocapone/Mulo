@@ -15,7 +15,8 @@ use tokio::time::timeout;
 
 use crate::names::{connect_to, say};
 use crate::simulation::{
-    FinishedJob, Job, Machine, SimulatedNode, introduce, wait_until, wait_until_seen,
+    FinishedJob, Job, Machine, SimulatedNode, done_so_far, has_said, introduce, wait_until,
+    wait_until_seen,
 };
 use crate::taking_back::{lend_again, share, take_back};
 
@@ -70,7 +71,7 @@ async fn whoever_connects_later_hears_the_notice_too() {
 async fn run_with_a_notice(pc: Machine) -> FinishedJob {
     let (laptop, pc) = laptop_and(pc).await;
     let job = laptop.start_job(JOB);
-    wait_until("the first result", || !job.describe().starts_with("0 of 8")).await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
     take_back(&pc, "5s").await;
     laptop.wait_for(job.number).await.unwrap()
 }
@@ -98,7 +99,7 @@ async fn a_machine_that_did_nothing_yet_is_judged_by_its_speed() {
     let (laptop, pc) = laptop_and(Machine::named("pc")).await;
     take_back(&pc, "0s").await;
     let job = laptop.start_job(JOB);
-    wait_until("the first result", || !job.describe().starts_with("0 of 8")).await;
+    wait_until("the first result", || done_so_far(&job) >= 1).await;
 
     let (hours, stop_in) = ("always".parse().ok(), "2s".parse().ok());
     share(&pc, Changes { hours, stop_in, ..Default::default() }).await;
@@ -114,8 +115,8 @@ async fn a_machine_that_is_lent_again_is_used_at_once() {
     let (laptop, pc) = laptop_and(Machine::named("pc")).await;
     take_back(&pc, "0s").await;
     let job = laptop.start_job_on(&["pc"], Job { run: r#"["infer"]"#, ..JOB }).await;
-    let says_why = |line: &String| line.starts_with("not using pc: its owner is not lending it");
-    wait_until("its refusal", || job.progress.report().lines.iter().any(says_why)).await;
+    let is_refused = || has_said(&job, "not using pc: its owner is not lending it");
+    wait_until("its refusal", is_refused).await;
 
     lend_again(&pc).await;
     let start = Instant::now();

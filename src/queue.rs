@@ -377,6 +377,8 @@ impl Queue {
             .is_some_and(|next| next.ticket == ticket && self.has_room_for(next, &state));
         if may_start {
             state.start(ticket);
+            // There may be room for the next one too, which has looked too early.
+            self.changed.notify_waiters();
         }
         may_start
     }
@@ -495,10 +497,14 @@ mod tests {
         Needs { image: "torch".into(), libraries: None, files: Size(0), limits }
     }
 
-    /// Any part of the machine does one credit of work in a second.
+    /// Any part of it does one credit of work in a second.
+    fn machine() -> MachineInfo {
+        MachineInfo { device: Device::Cpu, kind: "worker".into(), speed: 1.0 }
+    }
+
     async fn wait_for_turn(queue: &Arc<Queue>, requester: u8, cpus: u32) -> Result<Turn> {
-        let machine = MachineInfo { device: Device::Cpu, kind: "worker".into(), speed: 1.0 };
-        queue.wait_for_turn(someone(requester), &unit_with(limits(cpus)), &machine).await
+        let needs = unit_with(limits(cpus));
+        queue.wait_for_turn(someone(requester), &needs, &machine()).await
     }
 
     /// Uses the whole machine again and again, for a second each time.
@@ -590,6 +596,17 @@ mod tests {
         assert!(poll!(&mut theirs).is_pending() && poll!(&mut ours).is_pending());
         drop(running);
         assert!(poll!(&mut theirs).is_pending() && poll!(&mut ours).is_ready());
+    }
+
+    #[tokio::test]
+    async fn two_that_arrive_together_start_together_if_there_is_room() {
+        let queue = queue();
+        // The first has not even looked whether it is its turn, so the second waits.
+        let first = queue.join(someone(1), &limits(2), &machine());
+        let mut second = Box::pin(wait_for_turn(&queue, 2, 2));
+        assert!(poll!(&mut second).is_pending());
+        assert!(queue.start_if_next(first.ticket));
+        assert!(poll!(&mut second).is_ready(), "nobody has told it that it is its turn");
     }
 
     #[tokio::test(start_paused = true)]

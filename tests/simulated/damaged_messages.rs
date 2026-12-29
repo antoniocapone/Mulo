@@ -17,6 +17,7 @@ use mulo::receipt::Chain;
 use mulo::requester::{self, Answer, Delivery, Failure};
 use mulo::results;
 use mulo::runner::Outcome;
+use mulo::statistics;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::time::{sleep, timeout};
@@ -241,7 +242,33 @@ async fn introductions_that_make_no_sense_change_nothing_else() {
     introduce_as(&connection, br#"{"name": "office pc", "lent_for": null}"#).await;
     wait_until("the last name", || laptop.node.name_of(us.id()) == "office pc").await;
     let shown = laptop.command(Request::ShowPeers).await.unwrap();
-    assert!(shown.contains("trusted, connected") && shown.lines().count() == 2, "{shown}");
+    let machines = shown.lines().filter(|line| !line.starts_with(' '));
+    assert!(shown.contains("trusted, connected") && machines.count() == 2, "{shown}");
+}
+
+#[tokio::test]
+async fn a_damaged_description_can_always_be_shown() {
+    let laptop = Machine::named("laptop").start().await;
+    let (us, connection) = connect_to(&laptop).await;
+    introduce_as(&connection, br#"{"name": "pc", "lent_for": null, "revision": 1}"#).await;
+    wait_until("the laptop to know us", || laptop.node.network.knows_our_questions(us.id())).await;
+    let _about_receipts = connection.accept_bi().await.unwrap();
+    let description = json!({"Description": {
+        "processor": "a fast one", "gpu": "a faster one", "cpus": 12, "memory": "32GB",
+        "lent_cpus": 8, "lent_memory": "16GB", "lends_gpu": true,
+        "now": {"processor": 12, "free_memory": "20GB", "units": {"running": 1, "waiting": 2}},
+    }});
+    for case in 0..CASES {
+        let mut message = description.clone();
+        Damage::new(case).spoil_json(&mut message);
+        let answer = async {
+            let (mut to, _from) = connection.accept_bi().await.unwrap();
+            to.write_all(&encode(&message)).await.unwrap();
+        };
+        let (lines, ()) = tokio::join!(statistics::ask(&laptop.node, us.id()), answer);
+        assert!((1..=2).contains(&lines.len()), "case {case}: {lines:?}");
+        lines.iter().for_each(|line| assert_can_be_shown(line, case));
+    }
 }
 
 #[test]

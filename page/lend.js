@@ -2,9 +2,10 @@
 
 import { button, count, find, make, show } from "./draw.js";
 import { command } from "./node.js";
+import { describeMachine } from "./statistics.js";
 
 const form = find("lending");
-const { hours, from, to, cpus, memory, gpu, battery, wake, longest, cache, libraries } =
+const { hours, from, to, cpus, memory, gpu, battery, wake, longest, cache, libraries, told } =
   form.elements;
 
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
@@ -27,6 +28,7 @@ const changes = {
   cache: () => ({ cache: cache.value }),
   // What was there before goes away, unless it is still written.
   libraries: () => ({ forbid: allowed, allow: libraries.value.split(/[\s,]+/).filter(Boolean) }),
+  told: ({ checked, value }) => (checked ? { tell: [value] } : { hide: [value] }),
 };
 
 /** The libraries that our owner saw before writing others. */
@@ -42,7 +44,7 @@ form.oninput = describe;
 form.onchange = async ({ target }) => {
   changesOnTheirWay += 1;
   try {
-    await command({ Share: changes[target.name]() });
+    await command({ Share: changes[target.name](target) });
   } finally {
     changesOnTheirWay -= 1;
   }
@@ -54,7 +56,7 @@ form.onsubmit = (event) => {
   libraries.blur();
 };
 
-export function showLending({ lending, guests }) {
+export function showLending({ lending, guests, fingerprint }) {
   find("gpu-text").textContent = lending.gpu ?? lending.no_gpu;
   find("ring").classList.toggle("turning", lending.is_open);
   // A slider must not run away from whoever is moving it.
@@ -62,6 +64,7 @@ export function showLending({ lending, guests }) {
   stop = lending;
   describe();
   show(find("taking-back"), ...waysToTakeItBack(lending));
+  show(find("seen-by-others"), ...describeMachine({ fingerprint }));
 
   const nobody = make("p", { class: "soft" }, "Nobody. Your own jobs always come first.");
   show(find("guests"), ...(guests.length ? guests.map(rowOfGuest) : [nobody]));
@@ -80,6 +83,11 @@ function moveControls(lending) {
   // Nobody could wake it without a cable.
   wake.closest("label").hidden = !lending.has_cable && !lending.wakes;
   wake.checked = lending.wakes;
+  for (const detail of told) {
+    detail.checked = !lending.hidden.includes(detail.value);
+    const isAboutGpu = ["gpu", "temperature"].includes(detail.value);
+    detail.closest("label").hidden = isAboutGpu && !lending.gpu;
+  }
   offer(longest, LONGEST_UNITS, lending.longest_unit);
   offer(cache, DISK_SPACES, lending.cache);
   // The names must not change while our owner is writing them.

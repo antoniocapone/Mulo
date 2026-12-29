@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
@@ -14,6 +15,7 @@ use crate::desktop;
 use crate::job::Manifest;
 use crate::jobs;
 use crate::libraries::LibraryName;
+use crate::load::Detail;
 use crate::log;
 use crate::metrics::{self, Table};
 use crate::naming;
@@ -23,6 +25,7 @@ use crate::node::Node;
 use crate::progress::End;
 use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
+use crate::statistics;
 use crate::status::{self, PeerState, Wish};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,7 +132,7 @@ pub async fn carry_out(
         }
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
-        Request::ShowPeers => show_peers(node)?,
+        Request::ShowPeers => show_peers(node).await?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
         Request::Distrust { node: other } => distrust(node, &other)?,
         Request::Rename { name } => {
@@ -313,10 +316,16 @@ fn find_jobs(node: &Node, numbers: &[u32]) -> Result<Vec<Arc<jobs::Job>>> {
     numbers.iter().map(|job| node.jobs.find(*job)).collect()
 }
 
-fn show_peers(node: &Node) -> Result<Vec<String>> {
+async fn show_peers(node: &Arc<Node>) -> Result<Vec<String>> {
     let show = |name: &str, code: &str, state: &str| format!("{name:<20} {code}  {state}");
+    let descriptions = statistics::ask_everyone(node).await;
+    let describe = |code: &str| {
+        let description = descriptions.get(code).into_iter().flatten();
+        description.map(|line| format!("    {line}"))
+    };
     let own_code = fingerprint(node.id);
     let mut lines = vec![show(&node.name(), &own_code, "this node")];
+    lines.extend(describe(&own_code));
 
     let peers = status::peers(node)?;
     for peer in &peers {
@@ -348,6 +357,7 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
             None => peer.name.clone(),
         };
         lines.push(show(&names, &peer.fingerprint, &all.join(", ")));
+        lines.extend(describe(&peer.fingerprint));
     }
 
     if peers.iter().any(|peer| !peer.is_trusted) {
@@ -397,7 +407,7 @@ fn distrust(node: &Node, other: &str) -> Result<Vec<String>> {
 fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
     let (lent, machine) = (node.share(changes)?, &node.machine);
     let gpu = match &machine.gpu {
-        Ok(name) if lent.gpu => name.clone(),
+        Ok(gpu) if lent.gpu => gpu.to_string(),
         Ok(_) => "no".into(),
         Err(reason) => format!("{reason:#}"),
     };
@@ -424,6 +434,7 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
     if lent.wake {
         lines.push(format!("  asleep     {}", describe_waking(node)));
     }
+    lines.push(format!("  busy       {}", describe_hidden(&lent)));
     if lent.stop_at.is_some() {
         let lend_again = format!("mulo share --hours {}", lent.hours);
         lines.push(format!("\nIf you change your mind, run \"{lend_again}\"."));
@@ -459,6 +470,16 @@ fn describe_battery(lent: &Settings, end_on_battery: Option<DateTime<Local>>) ->
             format!("in use, so others have to stop at {}", on_the_clock(time))
         }
     }
+}
+
+/// What others see about how busy this machine is.
+fn describe_hidden(lent: &Settings) -> String {
+    if lent.hidden.len() == Detail::value_variants().len() {
+        return "others cannot see how busy this machine is".into();
+    }
+    let hidden: Vec<String> = lent.hidden.iter().map(ToString::to_string).collect();
+    let except = if hidden.is_empty() { "" } else { ", except " };
+    format!("others see how busy this machine is{except}{}", hidden.join(", "))
 }
 
 /// What happens while this machine is asleep, if its owner lets others wake it.

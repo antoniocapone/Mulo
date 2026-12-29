@@ -201,9 +201,9 @@ async fn trust_must_be_mutual() {
     assert!(matches!(problem(), Some(Problem::NotTrusted)), "{:?}", problem());
     assert!(!laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop));
 
-    let lines = answer(&laptop.node, Request::ShowPeers).await.unwrap();
+    let shown = laptop.command(Request::ShowPeers).await.unwrap();
     let advice = format!("run \"mulo trust {}\" there", fingerprint(laptop.node.id));
-    assert!(lines[1].contains(&advice), "{lines:?}");
+    assert!(shown.contains(&advice), "{shown}");
 }
 
 #[tokio::test]

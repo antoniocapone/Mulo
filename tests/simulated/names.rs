@@ -189,11 +189,11 @@ async fn a_machine_says_welcome_and_then_introduces_itself() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
     assert_eq!(hear(&connection).await, "welcome");
-    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null,"revision":1}"#);
     rename(&laptop, "old laptop").await.unwrap();
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null,"revision":1}"#);
     take_back(&laptop, "0s").await;
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s"}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","revision":1}"#);
 }
 
 #[tokio::test]

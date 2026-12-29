@@ -24,6 +24,7 @@ use crate::asking::Asking;
 use crate::availability::Availability;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
+use crate::statistics;
 use crate::windows;
 use crate::worker;
 use discovery::Neighbours;
@@ -47,6 +48,9 @@ pub const DEFAULT_PORT: u16 = 47600;
 /// Nodes only connect if this text is the same. Its number has to grow when a
 /// message changes so much that earlier versions would not understand it.
 pub const PROTOCOL: &[u8] = b"mulo/4";
+/// This one grows when there is something new to ask, which earlier versions could
+/// not answer. A node says its own when it introduces itself, so that others know.
+const REVISION: u32 = 1;
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one about its receipts, and one for every unit that
@@ -93,8 +97,8 @@ pub struct Network {
     connections: Mutex<Vec<Connection>>,
     /// Why some of the trusted nodes could not be reached.
     problems: Mutex<BTreeMap<NodeId, Problem>>,
-    /// Until when the other nodes are lent, as each of them said last.
-    availabilities: Mutex<BTreeMap<NodeId, Availability>>,
+    /// What each of the other nodes has said last.
+    said: Mutex<BTreeMap<NodeId, Said>>,
     /// How fast files travel between us and each of the other nodes.
     traffic: Mutex<BTreeMap<NodeId, Arc<Traffic>>>,
     cards: PathBuf,
@@ -102,6 +106,15 @@ pub struct Network {
     /// Changes whenever a node arrives, leaves, or is lent in another way.
     changes: watch::Sender<()>,
     trust_changed: Notify,
+}
+
+/// What we have to remember of an introduction.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    /// Until when the machine is lent.
+    availability: Availability,
+    /// The `REVISION` of the node.
+    revision: u32,
 }
 
 impl Default for NetworkOptions {
@@ -148,7 +161,7 @@ impl Network {
             asking: Asking::new(MOST_ASKING, TIME_TO_GIVE_UP),
             connections: Mutex::default(),
             problems: Mutex::default(),
-            availabilities: Mutex::default(),
+            said: Mutex::default(),
             traffic: Mutex::default(),
             cards: options.cards.clone(),
             listens: options.listens,
@@ -179,12 +192,21 @@ impl Network {
 
     /// Until when another machine is lent, as far as we know.
     pub fn availability_of(&self, node: NodeId) -> Availability {
-        self.availabilities.lock().unwrap().get(&node).copied().unwrap_or_default()
+        self.what_said(node).availability
     }
 
-    /// A node that is connected has said until when it is lent.
-    fn has_said(&self, node: NodeId, availability: Availability) {
-        self.availabilities.lock().unwrap().insert(node, availability);
+    /// Whether another node can answer all that we may ask, and has told us so.
+    pub fn knows_our_questions(&self, node: NodeId) -> bool {
+        self.what_said(node).revision >= REVISION
+    }
+
+    fn what_said(&self, node: NodeId) -> Said {
+        self.said.lock().unwrap().get(&node).copied().unwrap_or_default()
+    }
+
+    /// A node that is connected has introduced itself.
+    fn has_said(&self, node: NodeId, said: Said) {
+        self.said.lock().unwrap().insert(node, said);
         self.changes.send_replace(());
     }
 
@@ -417,6 +439,7 @@ pub async fn answer(node: &Node, other: NodeId, mut conversation: Conversation) 
     match conversation.hear().await? {
         Message::AskForTurn(needs) => worker::serve(node, other, needs, conversation).await,
         Message::ShowReceipts { after } => receipts::show_ours(node, after, conversation).await,
+        Message::DescribeMachine => statistics::describe_ours(node, conversation).await,
         _ => bail!("it said something out of place"),
     }
 }

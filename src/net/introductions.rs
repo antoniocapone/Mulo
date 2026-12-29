@@ -1,5 +1,6 @@
 //! What nodes tell each other about themselves: what they are called, for how long
-//! their machine is still lent, and how to wake it if that is allowed.
+//! their machine is still lent, how to wake it if that is allowed, and which
+//! questions they can answer.
 //!
 //! The connection proves who is speaking, so nobody can speak for someone else.
 //! Whatever makes no sense is ignored.
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use super::waking::Waking;
-use super::{NodeId, names};
+use super::{NodeId, REVISION, Said, names};
 use crate::availability::Availability;
 use crate::node::Node;
 use crate::quantity::TimeSpan;
@@ -18,7 +19,7 @@ use crate::quantity::TimeSpan;
 /// More than an introduction with the longest name can take.
 const MOST_BYTES: usize = 512;
 
-/// For example `{"name": "office pc", "lent_for": "10m"}`.
+/// For example `{"name": "office pc", "lent_for": "10m", "revision": 1}`.
 #[derive(Serialize, Deserialize)]
 struct Introduction {
     name: String,
@@ -28,6 +29,9 @@ struct Introduction {
     /// Missing if nobody may wake this machine, or if nobody could.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waking: Option<Waking>,
+    /// The first versions of Mulo do not say it.
+    #[serde(default)]
+    revision: u32,
 }
 
 /// Introduces us to the other node, and again whenever something changes, until
@@ -37,8 +41,8 @@ pub async fn tell_ours(node: &Node, connection: &Connection) {
     loop {
         let name = our_name.borrow_and_update().clone();
         let (availability, waking) = (node.queue.availability(), node.waking());
-        let ours =
-            Introduction { name, lent_for: availability.time_left(), waking: waking.clone() };
+        let lent_for = availability.time_left();
+        let ours = Introduction { name, lent_for, waking: waking.clone(), revision: REVISION };
         let has_changed = |now| now != availability || node.waking() != waking;
         if tell(&ours, connection).await.is_err() {
             return; // The connection has ended.
@@ -63,7 +67,8 @@ pub async fn learn_theirs(node: &Node, connection: &Connection) {
     while let Ok(mut stream) = connection.accept_uni().await {
         let Ok(text) = stream.read_to_end(MOST_BYTES).await else { continue };
         let Ok(theirs) = serde_json::from_slice::<Introduction>(&text) else { continue };
-        node.network.has_said(other, Availability::from_time_left(theirs.lent_for));
+        let availability = Availability::from_time_left(theirs.lent_for);
+        node.network.has_said(other, Said { availability, revision: theirs.revision });
         rename(node, other, &names::clean(&theirs.name, other));
         if let Err(error) = node.ledger.remember_waking(other, theirs.waking.as_ref()) {
             warn!("cannot remember how to wake {}: {error:#}", node.name_of(other));

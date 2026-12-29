@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::availability::{Availability, LONGEST_NOTICE};
 use crate::files;
 use crate::libraries::LibraryName;
+use crate::load::Detail;
 use crate::machine::{Device, Machine};
 use crate::quantity::{Hours, Size, TimeSpan, count};
 
@@ -51,6 +52,9 @@ pub struct Settings {
     /// they need. Our own jobs may bring any.
     #[serde(default)]
     pub libraries: BTreeSet<LibraryName>,
+    /// What others cannot know about how busy this machine is.
+    #[serde(default)]
+    pub hidden: BTreeSet<Detail>,
     /// The images that jobs may use. A job can only name one of these: it
     /// cannot bring its own.
     pub images: BTreeMap<String, ImageVariants>,
@@ -112,6 +116,12 @@ pub struct Changes {
     /// No longer let them bring these libraries
     #[arg(long, value_name = "LIBRARY", num_args = 1..)]
     pub forbid: Vec<LibraryName>,
+    /// Hide these details from others, who can see how busy this machine is
+    #[arg(long, value_name = "DETAIL", num_args = 1..)]
+    pub hide: Vec<Detail>,
+    /// Tell them to others again
+    #[arg(long, value_name = "DETAIL", num_args = 1..)]
+    pub tell: Vec<Detail>,
 }
 
 impl Settings {
@@ -153,6 +163,7 @@ impl Settings {
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             images: BTreeMap::from([("torch".into(), torch)]),
         }
     }
@@ -199,6 +210,8 @@ impl Settings {
         self.cache = changes.cache.unwrap_or(self.cache);
         self.libraries.retain(|name| !changes.forbid.contains(name));
         self.libraries.extend(changes.allow.iter().cloned());
+        self.hidden.retain(|detail| !changes.tell.contains(detail));
+        self.hidden.extend(&changes.hide);
         Ok(())
     }
 
@@ -245,6 +258,7 @@ mod tests {
 
     use super::*;
     use crate::job::{Limits, Manifest};
+    use crate::machine::Gpu;
 
     #[test]
     fn settings_are_read_back_as_they_were_saved() {
@@ -254,6 +268,7 @@ mod tests {
         settings.on_battery = true;
         settings.wake = true;
         settings.libraries = ["timm".parse().unwrap()].into();
+        settings.hidden = [Detail::Units].into();
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
     }
@@ -317,6 +332,24 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_tells_everything_until_they_hide_something() {
+        let mut settings = Settings::default_for(&machine());
+        assert!(settings.hidden.is_empty());
+        let steps: [(&[Detail], &[Detail], &[Detail]); 4] = [
+            (&[Detail::Units, Detail::Gpu], &[], &[Detail::Gpu, Detail::Units]),
+            (&[], &[Detail::Gpu, Detail::Memory], &[Detail::Units]),
+            (&[], &[], &[Detail::Units]),
+            // Whoever says both has made a mistake that must not reveal anything.
+            (&[Detail::Memory], &[Detail::Memory, Detail::Units], &[Detail::Memory]),
+        ];
+        for (hide, tell, expected) in steps {
+            let changes = Changes { hide: hide.into(), tell: tell.into(), ..Default::default() };
+            settings.change(&changes, &machine()).unwrap();
+            assert_eq!(settings.hidden, expected.iter().copied().collect());
+        }
+    }
+
+    #[test]
     fn a_machine_that_was_taken_back_is_lent_again_only_if_its_owner_says_so() {
         let machine = machine();
         let mut settings = Settings::default_for(&machine);
@@ -371,7 +404,8 @@ mod tests {
 
     #[test]
     fn a_node_that_moves_to_a_smaller_computer_lends_what_there_is() {
-        let large = Machine { gpu: Ok("RTX 4090".into()), ..machine() };
+        let gpu = Gpu { name: "RTX 4090".into(), driver: "580".into(), memory: None };
+        let large = Machine { gpu: Ok(gpu), ..machine() };
         let small = Machine { cpus: 2, memory: Size(7700 << 20), ..machine() };
         let everything =
             Changes { cpus: Some(8), memory: Some(large.memory), ..Default::default() };

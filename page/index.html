@@ -79,6 +79,17 @@
         <label class="row"><span>Disk for the files of jobs</span><select name="cache"></select></label>
         <label class="field">Libraries that their jobs may bring <input name="libraries" placeholder="None. Write their names, such as einops, timm" spellcheck="false" autocomplete="off"></label>
       </div>
+
+      <h2>What others can see</h2>
+      <div class="card">
+        <label class="row"><span>How busy the GPU is, and how much of its memory is free</span><input type="checkbox" role="switch" name="told" value="gpu"></label>
+        <label class="row"><span>How hot the GPU is</span><input type="checkbox" role="switch" name="told" value="temperature"></label>
+        <label class="row"><span>How busy the processor is</span><input type="checkbox" role="switch" name="told" value="processor"></label>
+        <label class="row"><span>How much memory is free</span><input type="checkbox" role="switch" name="told" value="memory"></label>
+        <label class="row"><span>How many units run here, and how many wait</span><input type="checkbox" role="switch" name="told" value="units"></label>
+      </div>
+      <p class="hint">Those that you trust always see what this machine is and how much of it you lend. The rest is up to you: what you hide never leaves this machine. This is what they see now:</p>
+      <div class="hint" id="seen-by-others"></div>
     </form>
 
     <h2>Working here now</h2>

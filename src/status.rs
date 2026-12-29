@@ -12,6 +12,7 @@ use crate::availability::{Availability, on_the_clock};
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
+use crate::load::Detail;
 use crate::log;
 use crate::machine::Device;
 use crate::merit;
@@ -70,6 +71,8 @@ pub struct Lending {
     pub cache: Size,
     /// Those that the jobs of others may bring.
     pub libraries: BTreeSet<LibraryName>,
+    /// What others cannot know about how busy it is.
+    pub hidden: BTreeSet<Detail>,
 }
 
 /// The libraries that someone would like to bring here, and may not.
@@ -229,13 +232,14 @@ fn lending(node: &Node) -> Lending {
         gigabytes: gigabytes(lent.memory),
         all_gigabytes: gigabytes(machine.memory),
         lends_gpu: lent.gpu,
-        gpu: machine.gpu.as_ref().ok().cloned(),
+        gpu: machine.gpu.as_ref().ok().map(ToString::to_string),
         no_gpu: machine.gpu.as_ref().err().map(|reason| format!("{reason:#}")),
         has_cable: !node.network.wired_cards().is_empty(),
         wakes: lent.wake,
         longest_unit: lent.longest_unit,
         cache: lent.cache,
         libraries: lent.libraries,
+        hidden: lent.hidden,
     }
 }
 

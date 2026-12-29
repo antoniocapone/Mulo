@@ -30,6 +30,7 @@ mod saboteurs;
 mod series;
 mod simulation;
 mod speed;
+mod statistics;
 mod steady;
 mod taking_back;
 mod waiting;

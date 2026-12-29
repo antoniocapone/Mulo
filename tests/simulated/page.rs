@@ -65,7 +65,7 @@ impl<'a> Browser<'a> {
         if is_good { Ok(body.into()) } else { Err(body.into()) }
     }
 
-    async fn ask(&self, path: &str) -> Value {
+    pub async fn ask(&self, path: &str) -> Value {
         serde_json::from_str(&self.send("GET", path, "").await.unwrap()).unwrap()
     }
 
@@ -73,7 +73,7 @@ impl<'a> Browser<'a> {
         self.ask("/status").await
     }
 
-    async fn command(&self, request: Value) -> Result<String, String> {
+    pub async fn command(&self, request: Value) -> Result<String, String> {
         self.send("POST", "/command", &request.to_string()).await
     }
 }
@@ -89,6 +89,8 @@ async fn the_page_works_only_for_whoever_has_the_key() {
         assert!(stranger.send("GET", "/", "").await.is_ok());
         for path in [
             "/status",
+            "/machine",
+            "/machines",
             "/metrics?job=1",
             "/comparison?job=1",
             "/folder",

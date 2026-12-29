@@ -15,12 +15,14 @@ pub mod availability;
 pub mod awake;
 pub mod backup;
 pub mod debts;
+pub mod load;
 pub mod machine;
 pub mod merit;
 pub mod power;
 pub mod queue;
 pub mod runner;
 pub mod settings;
+pub mod statistics;
 pub mod worker;
 
 // Using other machines.

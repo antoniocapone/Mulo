@@ -4,6 +4,7 @@ import { button, count, find, make, picture, show } from "./draw.js";
 import { recall, remember } from "./memory.js";
 import { command } from "./node.js";
 import { askForText, askOwner } from "./question.js";
+import { describeMachine } from "./statistics.js";
 
 /** The fingerprints of machines whose requests our owner does not want to see. */
 let refused = recall("refused", []);
@@ -43,7 +44,8 @@ function rowOf(peer, us) {
         "aria-label": `Give a nickname to ${peer.name}`,
       }, picture("pencil")),
       make("p", {}, describe(peer)),
-      peer.state.is === "waiting" && make("p", { class: "code" }, us.fingerprint)),
+      peer.state.is === "waiting" && make("p", { class: "code" }, us.fingerprint),
+      ...describeMachine(peer)),
     peer.is_trusted
       ? button("Stop trusting", () => stopTrusting(peer), "text")
       : button("Trust", () => trust(peer)));
@@ -73,7 +75,8 @@ async function trust({ name, fingerprint }) {
   const agrees = await askOwner({
     title: `Trust ${name}?`,
     text: "Look at the other machine: it must show this same code. You will run jobs on each "
-      + "other, in closed containers without network, and see how much others did for each of you.",
+      + "other, in closed containers without network, and see how busy each machine is and how "
+      + "much others did for each of you.",
     code: fingerprint,
     yes: "It is the same",
   });

@@ -182,12 +182,12 @@ async fn each_owner_sees_how_fast_files_travel() {
     send_to_the_pc(&laptop, 1).await;
     for machine in [&laptop, &pc] {
         let shown = machine.command(Request::ShowPeers).await.unwrap();
-        assert!(shown.ends_with("trusted, connected"), "{shown}");
+        assert!(shown.contains("trusted, connected\n"), "{shown}");
     }
     send_to_the_pc(&laptop, 30).await;
-    for (machine, direction) in [(&laptop, "B/s to it"), (&pc, "B/s from it")] {
+    for (machine, direction) in [(&laptop, "B/s to it\n"), (&pc, "B/s from it\n")] {
         let shown = machine.command(Request::ShowPeers).await.unwrap();
-        assert!(shown.ends_with(direction), "{shown}");
+        assert!(shown.contains(direction), "{shown}");
     }
     let shown = &Browser::open(&laptop).await.status().await["peers"][0];
     assert!(shown["sending"].as_str().unwrap().ends_with("B/s"), "{shown}");

@@ -7,9 +7,14 @@ see what, how much you lend, and what you get back.
 ## See what the others are doing
 
 `mulo peers` shows who is there, until when each machine is lent, and how fast
-files travel to it and from it:
+files travel to it and from it. Below, each machine says what it is and how busy:
 
     pc                   17f2-81f4-11e8-6651  trusted, connected, lent until 23:30, 11 MB/s to it
+        NVIDIA GeForce RTX 3060, 12 GB · AMD Ryzen 5 5600X · lends 8 of 12 CPUs, 16 GB of 32 GB
+        now: GPU 97%, 4 GB free, 71 °C · processor 12% · 20 GB of memory free · 1 unit running
+
+The page shows the same, and keeps it up to date. Machines only measure
+themselves while somebody looks, so a GPU that nobody uses can go on resting.
 
 A job with large files to send says how it is going:
 
@@ -69,6 +74,9 @@ with `--on`.
 which day, but not what the work was about. They need this to reward whoever
 helps their friends.
 
+**They also see how busy your machine is**, and so when you are using it
+yourself. You can [hide this](#choose-what-the-others-see).
+
 **Whoever you lend your machine to runs programs on it.** They run in closed
 containers, which cannot reach the network or your files, and cannot take more
 than you lend. But a container is not a perfect barrier, above all when it uses
@@ -123,6 +131,27 @@ The jobs of others may bring only the libraries that you allow:
 You do not have to guess which ones: `mulo share` and the page show who would
 like to bring what. `--forbid` takes back what you have allowed, and
 `mulo share --help` lists all that you can choose.
+
+## Choose what the others see
+
+The machines that you trust always see what yours is, how much of it you lend,
+and until when. How busy it is now is up to you. At first they see all of this:
+
+| | What they see |
+|---|---|
+| `processor` | How much of the processor is in use |
+| `memory` | How much memory is free |
+| `gpu` | How much of the GPU is in use, and how much of its memory is free |
+| `temperature` | How hot the GPU is |
+| `units` | How many work units run there, and how many wait |
+
+To hide something from everybody, use the switches of the page, or for example:
+
+    mulo share --hide processor temperature
+
+What you hide never leaves your machine, and you lose neither work nor credit.
+`mulo peers` and the page show you exactly what the others see of it. To show
+something again, use `--tell`.
 
 ## Keep the computer awake
 

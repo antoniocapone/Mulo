@@ -55,8 +55,8 @@ impl DockerRunner {
         let labels = details.config.and_then(|config| config.labels).unwrap_or_default();
         let contents = labels.get(CONTENTS_LABEL).unwrap_or(&id);
         let chip = match (device, &machine.gpu) {
-            (Device::Cpu, _) => &machine.processor,
-            (Device::Cuda, Ok(name)) => name,
+            (Device::Cpu, _) => machine.processor.clone(),
+            (Device::Cuda, Ok(gpu)) => format!("{}, {}", gpu.name, gpu.driver),
             (Device::Cuda, Err(reason)) => bail!("{reason:#}"),
         };
         let kind = format!("{chip}, {contents}");

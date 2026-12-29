@@ -10,6 +10,7 @@ import { askForMetrics } from "./metrics.js";
 import { showName } from "./name.js";
 import { ask, useCode } from "./node.js";
 import { showSending } from "./send.js";
+import { askForStatistics } from "./statistics.js";
 import { showWishes } from "./wishes.js";
 
 const TIME_BETWEEN_QUESTIONS = 1000;
@@ -32,6 +33,8 @@ async function refresh() {
   try {
     const status = await ask("/status", wantedLines());
     await askForMetrics(status);
+    // If this goes wrong, the next question about the status says why.
+    askForStatistics(status).catch(() => {});
     showName(status);
     showLending(status);
     showMachines(status);

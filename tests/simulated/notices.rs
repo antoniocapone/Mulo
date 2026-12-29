@@ -38,7 +38,7 @@ async fn laptop_and(pc: Machine) -> (SimulatedNode, SimulatedNode) {
 pub async fn wait_to_see(machine: &SimulatedNode, state: &str) {
     let is_shown = || async move {
         let shown = machine.command(Request::ShowPeers).await.unwrap();
-        shown.lines().nth(1).unwrap().contains(state)
+        shown.contains(state)
     };
     wait_until_seen(state, is_shown).await;
 }

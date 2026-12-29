@@ -1,5 +1,6 @@
 //! What this computer has: processors, memory and possibly a GPU or a battery.
 
+use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -24,10 +25,20 @@ pub struct Machine {
     pub processor: String,
     pub cpus: u32,
     pub memory: Size,
-    /// The GPU and the version of its driver, or why there is none to lend.
-    pub gpu: Result<String>,
+    /// The GPU, or why there is none to lend.
+    pub gpu: Result<Gpu>,
     /// Whether it can run without being plugged in.
     pub has_battery: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gpu {
+    /// Such as `NVIDIA GeForce RTX 3060`.
+    pub name: String,
+    /// The version of its driver.
+    pub driver: String,
+    /// Missing if it has none of its own.
+    pub memory: Option<Size>,
 }
 
 /// Before this version, a container could take over the machine through the
@@ -49,7 +60,7 @@ impl Machine {
         Machine {
             processor: value_in("/proc/cpuinfo", "model name").unwrap_or("unknown".into()),
             cpus: std::thread::available_parallelism().map_or(1, |count| count.get() as u32),
-            memory: total_memory().unwrap_or(Size::gigabytes(4)),
+            memory: memory("MemTotal").unwrap_or(Size::gigabytes(4)),
             gpu: find_gpu(),
             has_battery: power::has_battery(),
         }
@@ -63,13 +74,23 @@ fn value_in(file: &str, name: &str) -> Option<String> {
     Some(line.split_once(':')?.1.trim().to_owned())
 }
 
-fn total_memory() -> Option<Size> {
-    let kilobytes = value_in("/proc/meminfo", "MemTotal")?;
+impl fmt::Display for Gpu {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "{}", self.name)?;
+        self.memory.map_or(Ok(()), |memory| write!(formatter, ", {}", memory.in_words()))
+    }
+}
+
+/// How much memory the computer has, in one of the ways in which Linux counts
+/// it: for example `MemTotal`, or `MemAvailable` for what is free.
+pub fn memory(which: &str) -> Option<Size> {
+    let kilobytes = value_in("/proc/meminfo", which)?;
     kilobytes.to_uppercase().parse().ok()
 }
 
-fn find_gpu() -> Result<String> {
-    let name = ask_gpu("name,driver_version").context("no NVIDIA GPU found")?;
+fn find_gpu() -> Result<Gpu> {
+    let answer = ask_gpu("driver_version,memory.total,name").context("no NVIDIA GPU found")?;
+    let gpu = read_gpu(&answer).context("nvidia-smi gave a strange answer")?;
 
     let toolkit = output_of("nvidia-ctk", &["--version"])
         .context("containers cannot use the GPU: install nvidia-container-toolkit")?;
@@ -78,7 +99,20 @@ fn find_gpu() -> Result<String> {
         version >= SAFE_TOOLKIT,
         "nvidia-container-toolkit is too old to lend the GPU safely: update it to 1.17.8 or newer"
     );
-    Ok(name)
+    Ok(gpu)
+}
+
+/// Reads an answer such as `580.95.05, 12288 MiB, NVIDIA GeForce RTX 3060`.
+fn read_gpu(answer: &str) -> Option<Gpu> {
+    let mut parts = answer.splitn(3, ", ");
+    let (driver, memory, name) = (parts.next()?, parts.next()?, parts.next()?);
+    // A GPU that shares the memory of the computer says `[N/A]`.
+    let megabytes = memory.strip_suffix(" MiB").and_then(|count| count.parse::<u32>().ok());
+    Some(Gpu {
+        name: name.to_owned(),
+        driver: driver.to_owned(),
+        memory: megabytes.map(|count| Size(u64::from(count) << 20)),
+    })
 }
 
 /// What the driver knows about the first GPU, such as its `name`.
@@ -118,6 +152,16 @@ mod tests {
         assert!(version("NVIDIA Container Toolkit CLI version 1.17.8") >= SAFE_TOOLKIT);
         assert!(version("NVIDIA Container Toolkit CLI version 1.20.3") >= SAFE_TOOLKIT);
         assert_eq!(first_version_in("no version here"), None);
+    }
+
+    #[test]
+    fn a_gpu_is_known_by_its_name_and_its_memory() {
+        let gpu = read_gpu("580.95.05, 12288 MiB, NVIDIA GeForce RTX 3060").unwrap();
+        assert_eq!(gpu.to_string(), "NVIDIA GeForce RTX 3060, 12 GB");
+        assert_eq!(gpu.driver, "580.95.05");
+        let gpu = read_gpu("580.95.05, [N/A], NVIDIA GH200, or a similar one").unwrap();
+        assert_eq!(gpu.to_string(), "NVIDIA GH200, or a similar one");
+        assert_eq!(read_gpu("something else"), None);
     }
 
     #[test]

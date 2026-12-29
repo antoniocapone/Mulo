@@ -19,6 +19,7 @@ use crate::availability::Availability;
 use crate::job::{GpuUse, Limits, Needs};
 use crate::ledger::Ledger;
 use crate::libraries::LibraryName;
+use crate::load::Units;
 use crate::machine::Device;
 use crate::merit::{self, Road};
 use crate::net::NodeId;
@@ -284,6 +285,14 @@ impl Queue {
         of_others.filter_map(show).collect()
     }
 
+    /// How many units have a part of the machine, and how many wait for one.
+    pub fn units(&self) -> Units {
+        let state = self.state.lock().unwrap();
+        let running = state.claims.iter().filter(|claim| claim.usage.is_some()).count();
+        let waiting = state.claims.len() - running;
+        Units { running: running as u32, waiting: waiting as u32 }
+    }
+
     /// Whether a part of the machine is working for others, or about to: their
     /// files may still be arriving.
     pub fn is_used_by_others(&self) -> bool {
@@ -467,6 +476,7 @@ mod tests {
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             images: BTreeMap::new(),
         }
     }

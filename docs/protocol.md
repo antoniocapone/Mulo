@@ -23,11 +23,11 @@ Each conversation has a stream of its own, so many go on at the same time.
 
 ## An introduction
 
-It says what the node is called, for how long its machine is still lent, and how
-to wake it:
+It says what the node is called, for how long its machine is still lent, how to
+wake it, and which questions it can answer:
 
     {"name": "office pc", "lent_for": "10m",
-     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"}}
+     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"}, "revision": 1}
 
 `lent_for` is `null` if no end is in sight, and `"0s"` if the machine is not
 lent now. It is not a time of the day, because the clocks of two machines may
@@ -40,6 +40,14 @@ all machines around: six bytes `ff`, and then 16 times the address of the
 network card. Here nothing is encrypted, but all that it says is that address,
 which every machine on the same network can see anyway. The code is in
 [waking.rs](../src/net/waking.rs).
+
+`revision` grows whenever there is something new to ask. A node only asks what
+the other one can answer, so machines with different versions of Mulo go on
+working together. Version 0.1.0 says nothing about it, which counts as 0:
+
+| Revision | What is new |
+|---|---|
+| 1 | [How is your machine?](#asking-how-a-machine-is) |
 
 ## A whole conversation
 
@@ -114,6 +122,26 @@ This reader knew number 53 already. It asks for the last one again to see
 whether it is still the same. The first answer comes at once, even if there is
 nothing to show, and an answer has 100 receipts at most. The code is in
 [net/receipts.rs](../src/net/receipts.rs).
+
+## Asking how a machine is
+
+When an owner looks at the other machines, the node asks each of them to
+describe itself:
+
+    asking                                    asked
+
+    DescribeMachine  ──────────────────────>  measures itself
+                                <───────────  Description {what it is, what it lends, now}
+    closes
+
+    {"processor": "AMD Ryzen 5 5600X", "gpu": "NVIDIA GeForce RTX 3060, 12 GB",
+     "cpus": 12, "memory": "32GB", "lent_cpus": 8, "lent_memory": "16GB", "lends_gpu": true,
+     "now": {"processor": 12, "free_memory": "20GB", "gpu": 97, "free_gpu_memory": "4GB",
+             "temperature": 71, "units": {"running": 1, "waiting": 0}}}
+
+Whatever the owner of the machine hides is missing from `now`, like whatever
+nobody could measure. So the one that asks cannot tell which of the two it is.
+The code is in [statistics.rs](../src/statistics.rs).
 
 ## How it is written
 

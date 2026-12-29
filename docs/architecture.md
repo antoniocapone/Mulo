@@ -281,6 +281,12 @@ It never sends anything to find out, because that would only keep the line busy.
 It counts the bytes of the files that jobs need anyway, except the first ones:
 they seem to leave at once, but only fill the buffers along the way.
 
+[statistics.rs](../src/statistics.rs) asks the other machines what they are and
+how busy they are, but only while our owner is looking at them. When others ask,
+[load.rs](../src/load.rs) measures this machine. It keeps the answer for two
+seconds, because several of them may ask at once. What our owner hides is taken
+out before anything is sent, so nobody has to be trusted not to look.
+
 A node that we do not trust is turned away, but
 [asking.rs](../src/asking.rs) remembers it for a while. If it called, its
 owner trusts us already, so all that is missing is a decision of ours. The page

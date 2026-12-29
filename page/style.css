@@ -134,6 +134,7 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 /* Its edges, which nobody sees, take no room but can be pressed. */
 .pencil { min-height: 0; margin: -11px 0; padding: 11px; background: none; color: var(--soft); vertical-align: middle; }
 .pencil svg { display: block; width: 18px; height: 18px; }
+.description::first-letter { text-transform: uppercase; }
 .machine .code { white-space: nowrap; }
 
 /* Jobs */

@@ -20,6 +20,7 @@ use super::speed::Traffic;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
 use crate::receipt::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome};
+use crate::statistics::Description;
 use crate::store::{FileHash, Store};
 use crate::text::printable;
 
@@ -62,6 +63,10 @@ pub enum Message {
     ShowReceipts { after: u32 },
     /// The answer, as often as there are more.
     Receipts(Vec<SignedReceipt>),
+    /// Whoever wants to know more about a machine: say what it is, and how busy.
+    DescribeMachine,
+    /// The answer.
+    Description(Box<Description>),
 }
 
 /// The error of a requester whose unit was stopped by the owner of the worker.
@@ -279,6 +284,12 @@ mod tests {
             "job": "unet-train-5d1c9a02", "unit": 0, "units": 4, "round": 3, "seed": 7,
             "needs": needs, "run": ["python", "/job/train.py"], "files": [file],
         });
+        let describe = |now: Value| {
+            json!({"Description": {
+                "processor": "a fast one", "gpu": "a faster one", "cpus": 12, "memory": "32GB",
+                "lent_cpus": 8, "lent_memory": "16GB", "lends_gpu": true, "now": now,
+            }})
+        };
         let messages = [
             json!({"AskForTurn": needs}),
             json!({"Refuse": {"reason": "it lends no GPU"}}),
@@ -296,6 +307,13 @@ mod tests {
             json!({"Accept": {"credits": 6012.5}}),
             json!({"ShowReceipts": {"after": 53}}),
             json!({"Receipts": [{"text": "{}", "signature": vec![0; 64]}]}),
+            json!("DescribeMachine"),
+            describe(json!({
+                "processor": 12, "free_memory": "20GB", "gpu": 97, "free_gpu_memory": "4GB",
+                "temperature": 71, "units": {"running": 1, "waiting": 2},
+            })),
+            // An owner can hide all this.
+            describe(json!({})),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
         // This is the text inside the last message.

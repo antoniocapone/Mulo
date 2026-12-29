@@ -14,7 +14,8 @@ use tracing::info;
 use crate::files;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
-use crate::machine::Machine;
+use crate::load::Gauges;
+use crate::machine::{self, Machine};
 use crate::net::protocol::Conversation;
 use crate::net::waking::Waking;
 use crate::net::{self, Network, NetworkOptions, NodeId, fingerprint, names};
@@ -37,6 +38,8 @@ pub struct Node {
     /// same time, one could undo the other.
     pub changing_settings: Mutex<()>,
     pub machine: Machine,
+    /// How busy the machine is.
+    pub gauges: Gauges,
     pub store: Arc<Store>,
     pub ledger: Arc<Ledger>,
     pub queue: Arc<Queue>,
@@ -68,6 +71,7 @@ impl Node {
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
             access: Access::new(&key),
+            gauges: Gauges::new(machine.gpu.is_ok().then_some(machine::ask_gpu)),
             id,
             network: Network::start(key, name.subscribe(), network).await?,
             name,

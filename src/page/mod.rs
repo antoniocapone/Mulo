@@ -4,6 +4,7 @@
 //! second, and sends the same commands as the terminal. `access.rs` decides who
 //! may use it, and `chooser.rs` helps to find a job to send.
 
+use std::collections::BTreeMap;
 use std::iter;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ use crate::commands;
 use crate::metrics::Table;
 use crate::node::Node;
 use crate::recipe::Comparison;
+use crate::statistics;
 use crate::status::{self, Status};
 use access::OwnerOnly;
 
@@ -30,7 +32,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 19] = [
+const FILES: [(&str, &str, &str); 20] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -42,6 +44,7 @@ const FILES: [(&str, &str, &str); 19] = [
     ("/name.js", "text/javascript", include_str!("../../page/name.js")),
     ("/lend.js", "text/javascript", include_str!("../../page/lend.js")),
     ("/machines.js", "text/javascript", include_str!("../../page/machines.js")),
+    ("/statistics.js", "text/javascript", include_str!("../../page/statistics.js")),
     ("/wishes.js", "text/javascript", include_str!("../../page/wishes.js")),
     ("/send.js", "text/javascript", include_str!("../../page/send.js")),
     ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
@@ -67,6 +70,8 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
     let only_with_the_key = middleware::from_fn_with_state(node.clone(), ask_for_the_key);
     let app = Router::new()
         .route("/status", get(show_status))
+        .route("/machine", get(describe_this_machine))
+        .route("/machines", get(describe_all_machines))
         .route("/metrics", get(show_metrics))
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
@@ -122,6 +127,17 @@ async fn show_status(
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Status>, Refusal> {
     status::status(&node, wanted.lines_of).map(Json).map_err(refuse)
+}
+
+/// What others see of this machine.
+async fn describe_this_machine(State(node): State<Arc<Node>>) -> Json<Vec<String>> {
+    Json(statistics::ask(&node, node.id).await)
+}
+
+async fn describe_all_machines(
+    State(node): State<Arc<Node>>,
+) -> Json<BTreeMap<String, Vec<String>>> {
+    Json(statistics::ask_everyone(&node).await)
 }
 
 #[derive(Deserialize)]

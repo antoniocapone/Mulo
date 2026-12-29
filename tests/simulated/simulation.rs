@@ -15,7 +15,8 @@ use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs};
 use mulo::ledger::History;
-use mulo::machine::{self, Device};
+use mulo::load::{AskGpu, Gauges};
+use mulo::machine::{self, Device, Gpu};
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::{self, Node};
@@ -55,6 +56,9 @@ pub struct Machine {
     pub card: Option<&'static str>,
     /// Who hears what it says to wake others. The real network never does.
     pub listens: SocketAddr,
+    /// What its GPU says when it is asked how busy it is, if it has one. No job
+    /// uses it.
+    pub ask_gpu: Option<AskGpu>,
 }
 
 /// A machine that is not running now, but still has its disk.
@@ -100,6 +104,7 @@ impl Machine {
             longest_silence: NetworkOptions::default().longest_silence,
             card: None,
             listens: ([127, 0, 0, 1], 9).into(),
+            ask_gpu: None,
         }
     }
 
@@ -154,6 +159,7 @@ impl Machine {
             longest_unit: TimeSpan::minutes(60),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
+            hidden: BTreeSet::new(),
             images: BTreeMap::new(),
         };
         // After a crash, its owner's choices are still there.
@@ -165,7 +171,10 @@ impl Machine {
             processor: self.kind.into(),
             cpus: self.cpus,
             memory: settings.memory,
-            gpu: Err(anyhow!("simulated machines have none")),
+            gpu: match self.ask_gpu {
+                Some(_) => Ok(Gpu { name: "a GPU".into(), driver: "1".into(), memory: None }),
+                None => Err(anyhow!("this machine has none")),
+            },
             has_battery: self.kind.contains("laptop"),
         };
         let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
@@ -188,6 +197,7 @@ impl Machine {
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
         Arc::new(Node {
             id,
+            gauges: Gauges::new(self.ask_gpu),
             network: Network::start(key, name.subscribe(), &options).await.unwrap(),
             name,
             lock: node::lock(&folder).unwrap(),

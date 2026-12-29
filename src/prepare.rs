@@ -37,9 +37,9 @@ const FOR_OLDER_GPUS: Variant =
 /// a second.
 pub async fn build_image() -> Result<()> {
     docker::connect().await?;
-    let for_the_gpu = Machine::inspect().gpu.and_then(|name| {
+    let for_the_gpu = Machine::inspect().gpu.and_then(|gpu| {
         let variant = variant_for(&machine::ask_gpu("driver_version,compute_cap")?)?;
-        Ok((variant, format!("the {name}")))
+        Ok((variant, format!("the {}", gpu.name)))
     });
     // Without a GPU to lend, there are still the processors.
     let (variant, device) =

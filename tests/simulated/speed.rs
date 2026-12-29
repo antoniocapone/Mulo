@@ -17,7 +17,7 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use tokio::time::{Instant, sleep, sleep_until};
 
-use crate::names::connect_to;
+use crate::names::{OLD_VERSION, connect_to, say};
 use crate::notices::wait_to_be_asked;
 use crate::page::Browser;
 use crate::simulation::{
@@ -85,7 +85,7 @@ async fn news_of_a_unit<Work: Future>(
     let send = async {
         let id = iroh::SecretKey::generate().public();
         let turn = requester::ask_for_turn(id, ours, &unit.needs).await;
-        let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused a turn") };
+        let Ok(Answer::Yes(mut turn)) = turn else { panic!("it was refused a turn") };
         turn.run(&unit, store, tell).await.unwrap();
     };
     tokio::join!(worker(theirs), send);
@@ -146,6 +146,7 @@ async fn large_results_are_seen_to_travel_too() {
 async fn a_job_says_started_only_once_its_files_have_arrived() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
+    say(&connection, OLD_VERSION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
     let job = laptop.start_job_on(&["friend"], JOB).await;
     let has_said_it = || has_said(&job, "on friend: started (cpu)");

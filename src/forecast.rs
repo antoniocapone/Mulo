@@ -28,9 +28,9 @@ pub struct Place {
 }
 
 impl Rounds {
-    /// The first of them starts now.
-    pub fn start() -> Rounds {
-        Rounds { times: Vec::new(), last_end: Instant::now() }
+    /// The first of them has started at this moment.
+    pub fn since(start: Instant) -> Rounds {
+        Rounds { times: Vec::new(), last_end: start }
     }
 
     /// One of them is over. Returns when the last one is going to be, if this many
@@ -93,7 +93,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_next_rounds_take_as_long_as_those_before() {
-        let mut rounds = Rounds::start();
+        let mut rounds = Rounds::since(Instant::now());
         advance(MINUTE * 2).await;
         assert_eq!(minutes_until(rounds.one_is_over(10)), 20.0);
         // Its machine went away, and someone else had to do it again.
@@ -106,7 +106,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_faster_machine_that_arrives_soon_counts() {
-        let mut rounds = Rounds::start();
+        let mut rounds = Rounds::since(Instant::now());
         for _ in 0..20 {
             advance(MINUTE * 10).await;
             rounds.one_is_over(0);

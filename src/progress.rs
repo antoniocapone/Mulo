@@ -29,7 +29,8 @@ pub struct Report {
     pub rounds: Vec<Vec<UnitState>>,
     /// Missing if the job does not look for it, or has not found it yet.
     pub best: Option<BestRound>,
-    /// The number of the job whose results this one needs before it can start.
+    /// The number of the job that has to end before this one can go on, because it
+    /// makes what this one needs, or uses the machine where this one goes.
     pub waiting_for: Option<u32>,
     /// Missing if nobody can tell, for example because nobody is working on it.
     pub expected_end: Option<Instant>,

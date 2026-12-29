@@ -6,7 +6,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use tokio::time::{Instant, timeout};
 
 use crate::job::{Needs, UnitFile, WorkUnit};
@@ -27,8 +27,6 @@ const DELAYS: Duration = Duration::from_secs(60);
 const TIME_TO_WONDER: Duration = Duration::from_secs(5);
 /// How long to wait before saying again how the files are doing.
 const TIME_BETWEEN_REPORTS: Duration = Duration::from_secs(30);
-/// Far more than any machine can do, in billions of multiplications per second.
-const TOO_FAST: f64 = 1e6;
 
 /// A worker is ready to run one unit for us, or has done so and waits to be
 /// paid. Dropping this ends the conversation with it.
@@ -39,10 +37,11 @@ pub struct GrantedTurn {
     conversation: Conversation,
 }
 
-pub enum Answer {
-    Granted(GrantedTurn),
+/// What a worker answers when we ask it for something.
+pub enum Answer<T> {
+    Yes(T),
     /// This worker cannot run such a unit, for this reason.
-    Refused(String),
+    No(String),
 }
 
 /// What happens to a unit that we have given to a worker.
@@ -94,16 +93,15 @@ pub async fn ask_for_turn(
     worker: NodeId,
     mut conversation: Conversation,
     needs: &Needs,
-) -> Result<Answer> {
+) -> Result<Answer<GrantedTurn>> {
     conversation.say(&Message::AskForTurn(needs.clone())).await?;
     match conversation.hear().await? {
         Message::YourTurn(machine) => {
-            let is_possible = machine.speed > 0.0 && machine.speed < TOO_FAST;
-            ensure!(is_possible, "it says that its speed is {}", machine.speed);
+            machine.check()?;
             let ready_since = Instant::now();
-            Ok(Answer::Granted(GrantedTurn { worker, machine, ready_since, conversation }))
+            Ok(Answer::Yes(GrantedTurn { worker, machine, ready_since, conversation }))
         }
-        Message::Refuse { reason } => Ok(Answer::Refused(printable(&reason))),
+        Message::Refuse { reason } => Ok(Answer::No(printable(&reason))),
         other => Err(instead_of_an_answer(other)),
     }
 }
@@ -223,7 +221,7 @@ mod tests {
     }
 
     /// Also returns the side of the worker.
-    async fn answer_of_a_worker_with(speed: f64) -> (Result<Answer>, Conversation) {
+    async fn answer_of_a_worker_with(speed: f64) -> (Result<Answer<GrantedTurn>>, Conversation) {
         let (needs, (ours, mut theirs)) = (needs(), Conversation::within_this_node());
         let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed };
         let answer = async {
@@ -248,7 +246,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(folder.path().into(), Size::gigabytes(1)).unwrap());
         let (answer, mut theirs) = answer_of_a_worker_with(1.0).await;
-        let Ok(Answer::Granted(mut turn)) = answer else { panic!("it gives us no turn") };
+        let Ok(Answer::Yes(mut turn)) = answer else { panic!("it gives us no turn") };
         let (job, run, files) = ("job".into(), Vec::new(), [].into());
         let unit =
             WorkUnit { job, unit: 0, units: 1, round: 0, seed: 0, needs: needs(), run, files };

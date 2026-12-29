@@ -25,6 +25,7 @@ use crate::asking::Asking;
 use crate::availability::Availability;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
+use crate::offers;
 use crate::statistics;
 use crate::windows;
 use crate::worker;
@@ -461,6 +462,7 @@ pub async fn answer(node: &Node, other: NodeId, mut conversation: Conversation) 
         Message::ShowReceipts { after } => receipts::show_ours(node, after, conversation).await,
         Message::DescribeMachine => statistics::describe_ours(node, conversation).await,
         Message::TestLine => line::serve(node, other, conversation).await,
+        Message::AskForOffer(needs) => offers::show_ours(node, other, &needs, conversation).await,
         _ => bail!("it said something out of place"),
     }
 }

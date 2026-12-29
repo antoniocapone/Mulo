@@ -68,6 +68,15 @@ impl Line {
     pub fn time_there_and_back(self) -> f64 {
         [self.sending, self.receiving].map(|speed| 1.0 / speed.unwrap_or(0) as f64).iter().sum()
     }
+
+    /// How many seconds these bytes take, some to go there and others to come back.
+    /// As long as we do not know the line, they seem to take none.
+    pub fn seconds_for(self, there: u64, back: u64) -> f64 {
+        let seconds = |bytes: u64, speed: Option<u64>| {
+            speed.filter(|speed| *speed > 0).map_or(0.0, |speed| bytes as f64 / speed as f64)
+        };
+        seconds(there, self.sending) + seconds(back, self.receiving)
+    }
 }
 
 impl Traffic {

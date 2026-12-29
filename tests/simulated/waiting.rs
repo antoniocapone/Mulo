@@ -13,10 +13,20 @@ use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, unit_with, wait_until};
+use crate::series::write_next_to;
+use crate::simulation::{
+    Job, Machine, SimulatedNode, done_so_far, has_said, unit_with, wait_until,
+};
 
 const JOB: Job =
     Job { run: r#"["infer"]"#, work: "kind = \"map\"\nunits = 2", limits: "", verify: "" };
+/// Only one machine at a time can do it, and it takes ten seconds.
+const TRAINING: Job = Job {
+    run: r#"["train", "20000"]"#,
+    work: "kind = \"rounds\"\nrounds = 1\nunits = 1\nstate = \"state.safetensors\"",
+    limits: "cpus = 2",
+    verify: "",
+};
 
 #[tokio::test(start_paused = true)]
 async fn a_machine_that_refused_is_asked_again_in_case_its_owner_lends_more() {
@@ -32,6 +42,45 @@ async fn a_machine_that_refused_is_asked_again_in_case_its_owner_lends_more() {
     assert_eq!(job.times_shown("not using laptop: it lends itself for 1h at most"), 1);
     assert_eq!(job.times_shown("waiting for a node that can run this job"), 1);
     assert_eq!(job.units_started_on("laptop"), 2);
+}
+
+/// A machine says what it could do only when it is asked.
+#[tokio::test(start_paused = true)]
+async fn a_training_that_waits_soon_knows_that_the_owner_lends_more() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let lend = |cpus| {
+        laptop.node.share(&Changes { cpus: Some(cpus), ..Default::default() }).unwrap();
+    };
+    lend(2);
+    let long = Job { run: r#"["train", "2000000"]"#, ..TRAINING };
+    let [_first, second] = [(); 2].map(|()| laptop.start_job(long));
+    wait_until("the second to wait", || second.describe() == "waiting for job 1").await;
+    lend(4);
+    sleep(Duration::from_secs(61)).await;
+    assert!(has_said(&second, "on laptop: started"), "{:?}", second.progress.report().lines);
+}
+
+/// A training leaves a moment to those that were sent before it, so that they choose
+/// first. But these have nothing to choose.
+#[tokio::test(start_paused = true)]
+async fn a_training_does_not_wait_for_one_that_has_ended_or_cannot_begin() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let starts_at_once = async || {
+        let (start, job) = (Instant::now(), laptop.start_job(TRAINING));
+        wait_until("it to start", || has_said(&job, "on laptop: started")).await;
+        assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
+        job
+    };
+    let manifest = laptop.write_manifest(TRAINING);
+    laptop.start_from(&manifest).unwrap();
+    // This one needs what the first makes, and there is room for one more.
+    let waiting = laptop.start_from(&write_next_to(&manifest, "job.toml/state")).unwrap();
+    starts_at_once().await;
+    assert_eq!(waiting.describe(), "waiting for job 1");
+    for job in laptop.node.jobs.list() {
+        laptop.wait_for(job.number).await.unwrap();
+    }
+    starts_at_once().await;
 }
 
 /// Without this, a problem that lasts a minute would cost a night.

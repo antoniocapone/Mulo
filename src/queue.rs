@@ -391,14 +391,43 @@ impl Queue {
     }
 
     fn has_room_for(&self, claim: &Claim, state: &State) -> bool {
+        let running = |other: &&Claim| other.usage.is_some();
+        self.is_there_room(&claim.limits, claim.device, state.claims.iter().filter(running))
+    }
+
+    /// Whether a unit can run here together with all of `these`.
+    fn is_there_room<'a>(
+        &self,
+        limits: &Limits,
+        device: Device,
+        these: impl Iterator<Item = &'a Claim> + Clone,
+    ) -> bool {
         let settings = self.settings();
-        let running = || state.claims.iter().filter(|other| other.usage.is_some());
-        let cpus: u32 = running().map(|other| other.limits.cpus).sum();
-        let memory: u64 = running().map(|other| other.limits.memory.0).sum();
-        let is_gpu_in_use = running().any(|other| other.device == Device::Cuda);
-        cpus + claim.limits.cpus <= settings.cpus
-            && Size(memory + claim.limits.memory.0) <= settings.memory
-            && !(claim.device == Device::Cuda && is_gpu_in_use)
+        let cpus: u32 = these.clone().map(|other| other.limits.cpus).sum();
+        let memory: u64 = these.clone().map(|other| other.limits.memory.0).sum();
+        let is_gpu_in_use = these.into_iter().any(|other| other.device == Device::Cuda);
+        cpus + limits.cpus <= settings.cpus
+            && Size(memory + limits.memory.0) <= settings.memory
+            && !(device == Device::Cuda && is_gpu_in_use)
+    }
+
+    /// How much of the time this machine would work for a requester that has such
+    /// units, from 0 to 1, if all those that are here now go on wanting it.
+    pub fn share_for(&self, requester: NodeId, limits: &Limits, device: Device) -> f64 {
+        let state = self.state.lock().unwrap();
+        let others = state.claims.iter().filter(|claim| claim.requester != requester);
+        if requester == self.us || self.is_there_room(limits, device, others.clone()) {
+            return 1.0;
+        }
+        // Our own jobs come first, for as long as they need.
+        let (ours, others): (Vec<_>, Vec<_>) = others.partition(|claim| claim.requester == self.us);
+        if !self.is_there_room(limits, device, ours.into_iter()) {
+            return 0.0;
+        }
+        let others = others.into_iter().map(|claim| claim.requester);
+        let requesters = others.chain([requester]).collect();
+        let debts = self.ledger.debts().unwrap_or_default();
+        merit::shares(&debts.split_among(&requesters))[&requester]
     }
 
     /// Counts the work done until now, and moves the requesters along the road
@@ -607,6 +636,35 @@ mod tests {
         assert!(poll!(&mut second).is_pending());
         assert!(queue.start_if_next(first.ticket));
         assert!(poll!(&mut second).is_ready(), "nobody has told it that it is its turn");
+    }
+
+    #[tokio::test]
+    async fn those_that_want_the_machine_leave_a_part_of_it_to_whoever_asks() {
+        let queue = queue();
+        let share = |who, cpus| queue.share_for(someone(who), &limits(cpus), Device::Cpu);
+        assert_eq!(share(1, 4), 1.0, "nobody is here");
+        let _running = wait_for_turn(&queue, 1, 2).await.unwrap();
+        assert_eq!(share(2, 2), 1.0, "there is room for both");
+        assert_eq!(share(2, 4), 0.5, "they take turns");
+        let small = wait_for_turn(&queue, 2, 1).await.unwrap();
+        assert_eq!(share(1, 3), 1.0, "there is room next to the others, without its own units");
+        drop(small);
+        let mut waiting = Box::pin(wait_for_turn(&queue, 3, 4));
+        assert!(poll!(&mut waiting).is_pending());
+        assert!((0.33..0.34).contains(&share(2, 4)), "who is waiting counts too");
+        queue.ledger.record_received(someone(2), 100.0).unwrap();
+        assert!(share(2, 4) > 0.9, "it has earned more than the others");
+    }
+
+    #[tokio::test]
+    async fn our_own_jobs_leave_to_others_only_what_they_do_not_need() {
+        let queue = queue();
+        let share = |who, cpus| queue.share_for(someone(who), &limits(cpus), Device::Cpu);
+        let _theirs = wait_for_turn(&queue, 1, 1).await.unwrap();
+        let _ours = wait_for_turn(&queue, 0, 2).await.unwrap();
+        assert_eq!(share(2, 3), 0.0);
+        assert_eq!((share(2, 2), share(2, 1)), (0.5, 1.0));
+        assert_eq!(share(0, 4), 1.0);
     }
 
     #[tokio::test(start_paused = true)]

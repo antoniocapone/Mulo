@@ -256,6 +256,11 @@ impl Manifest {
         }
     }
 
+    /// Whether one machine at a time does all of it. Otherwise it is split.
+    pub fn is_whole(&self) -> bool {
+        self.units_per_round() == 1
+    }
+
     /// The inputs of which each unit gets only a part.
     pub fn divide(&self) -> &[String] {
         match &self.work {

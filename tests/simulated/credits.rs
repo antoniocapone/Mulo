@@ -207,7 +207,7 @@ async fn nobody_is_paid_for_more_time_than_we_have_waited() {
     };
     let using = async {
         let turn = requester::ask_for_turn(laptop.node.id, ours, &unit.needs).await;
-        let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused") };
+        let Ok(Answer::Yes(mut turn)) = turn else { panic!("it was refused") };
         turn.run(&unit, store, |_| {}).await.unwrap()
     };
     let ((), delivery) = tokio::join!(boasting, using);

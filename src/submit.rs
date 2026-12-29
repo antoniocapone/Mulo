@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::audit::Opinion;
 use crate::best;
+use crate::dispatcher;
 use crate::forecast::Rounds;
 use crate::inputs;
 use crate::job::{UnitFile, Work};
@@ -25,10 +26,7 @@ use crate::reduce;
 use crate::saving::{BEST, ResultsFolder};
 use crate::scheduler::Scheduler;
 use crate::store::{Reservation, Store};
-use crate::units::{Division, Units};
-
-/// Where the units of a round find the state left by the previous one.
-const STATE_FOLDER: &str = "in/state/";
+use crate::units::{Division, STATE_FOLDER, Units};
 
 /// Runs a job, or what is left of it. Dropping the future stops it.
 pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
@@ -47,6 +45,9 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
         job.progress.tell(line);
     }
 
+    if job.manifest.is_whole() {
+        dispatcher::wait_for_earlier_jobs(&node, &job).await;
+    }
     let mut scheduler = Scheduler::new(node.clone(), job.clone(), results);
     match &job.manifest.work {
         Work::Map { .. } => run_units(&job, files, &division, &mut scheduler).await?,
@@ -185,7 +186,7 @@ async fn run_rounds(
     }
 
     let name = new_name(job);
-    let mut rounds = Rounds::start();
+    let mut rounds = None;
     for round in done..all {
         scheduler.results.discard_round(round)?;
         let files = [inputs.as_slice(), &state].concat();
@@ -197,6 +198,8 @@ async fn run_rounds(
         let news = best::compare(job, &scheduler.results, round, &average)?;
         state = vec![as_input(average)];
         let left = all - round - 1;
+        // How long the job has waited for its first machine says nothing about the rest.
+        let rounds = rounds.get_or_insert_with(|| Rounds::since(scheduler.first_start()));
         job.progress.show_expected_end(Some(rounds.one_is_over(left)));
         let time = job.time_left().map_or_else(String::new, |time| format!(" in {time}"));
         job.progress.tell(format!("round {round} is done, {left} to go{time}{news}"));

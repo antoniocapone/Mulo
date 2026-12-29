@@ -166,6 +166,10 @@ pub async fn connect_again(us: &Endpoint, machine: &SimulatedNode) -> Connection
     us.connect(address, PROTOCOL).await.unwrap()
 }
 
+/// How a machine with the first version of Mulo introduces itself. It does not answer
+/// the questions that came later, such as what it could do for a unit.
+pub const OLD_VERSION: &[u8] = br#"{"name": "friend", "lent_for": null}"#;
+
 /// Says something on a stream that goes one way, as machines do to introduce
 /// themselves.
 pub async fn say(connection: &Connection, text: &[u8]) {

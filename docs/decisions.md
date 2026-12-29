@@ -19,6 +19,9 @@ these choices.
 | Each owner allows libraries by name | Jobs change more often than images, and owners should know what their machine is used for |
 | The author of a job says which data to divide, with a pattern such as `pictures/*` | A node does not know what a job computes, so it cannot tell what each unit is going to read |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
+| A job that only one machine at a time can do goes where it ends first, and waits for those that were sent there before | A fast machine may be done with three of them before a slow one is done with one. If they took turns there, the first ones would end later, and the last one no sooner |
+| Such a job moves only between two rounds, and only if elsewhere the rest takes less than half the time | We can only guess how fast a machine will be with a job that it has never done. If a small gain were enough, jobs would jump back and forth, and their files with them |
+| A machine says in which part of its time it would work for whoever asks | Only its own node knows who else is there, and what it owes them. A friend can guess from this that someone else is using the machine, but it could already tell from how long it waits for a turn |
 | All that a job says goes to a file next to its results, not among them | A folder of results can be what another job works on, and that job would take the file for data |
 | Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
 | A job can use what another one leaves by naming its manifest, as in `train.toml/best`. This means the last attempt | A path such as `results/unet-train/best` belongs to the first attempt. Whoever trained again would go on using the old network, and might never notice |
@@ -69,5 +72,7 @@ these choices.
   with short units there is less to lose.
 - **Moving a unit in time.** If it turns out that it will not end before its
   machine is taken back, it goes on until then, and only then starts elsewhere.
-- **Choosing machines by the speed of their line.** First we need numbers from
-  some real networks.
+- **Choosing a machine by the memory of its GPU.** A manifest does not say how much
+  of it a job needs.
+- **Changing the order of jobs that wait for the same machine.** They go in the
+  order in which they were sent.

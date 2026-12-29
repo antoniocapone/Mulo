@@ -40,8 +40,8 @@ pub async fn find_fault(
 
     let conversation = node.talk_to(node.id).await?;
     let mut turn = match requester::ask_for_turn(node.id, conversation, &unit.needs).await? {
-        Answer::Granted(turn) => turn,
-        Answer::Refused(reason) => bail!("this machine cannot run the job's check: {reason}"),
+        Answer::Yes(turn) => turn,
+        Answer::No(reason) => bail!("this machine cannot run the job's check: {reason}"),
     };
     match turn.run(&unit, &node.store, |_| {}).await {
         Ok(_) => Ok(None),

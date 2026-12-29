@@ -11,6 +11,7 @@ use iroh::SecretKey;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use crate::dispatcher::Dispatcher;
 use crate::files;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
@@ -47,6 +48,8 @@ pub struct Node {
     pub network: Network,
     /// What this node is doing for its owner.
     pub jobs: Jobs,
+    /// Where the jobs go that only one machine at a time can do.
+    pub dispatcher: Dispatcher,
     /// Who may use the page.
     pub access: Access,
 }
@@ -84,6 +87,7 @@ impl Node {
             ledger,
             runner: Arc::new(runner),
             jobs,
+            dispatcher: Dispatcher::default(),
         }))
     }
 

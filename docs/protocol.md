@@ -48,7 +48,7 @@ about it, which counts as 0:
 
 | Revision | What is new |
 |---|---|
-| 1 | [How is your machine?](#asking-how-a-machine-is) and [how fast is our line?](#testing-the-line) |
+| 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
 
 ## A whole conversation
 
@@ -123,6 +123,32 @@ This reader knew number 53 already. It asks for the last one again to see
 whether it is still the same. The first answer comes at once, even if there is
 nothing to show, and an answer has 100 receipts at most. The code is in
 [net/receipts.rs](../src/net/receipts.rs).
+
+## Asking what a machine could do
+
+If only one machine at a time works on a job, it matters which one. So the
+requester first asks all of them what they could do for one of its units:
+
+    requester                                 worker
+
+    AskForOffer {what the unit needs}  ────>
+                                <───────────  Offer {machine, share, cpus, memory}
+    closes
+
+    {"machine": {"device": "cuda", "kind": "a fast one", "speed": 950.5},
+     "share": 0.25, "cpus": 8, "memory": "16GB"}
+
+`machine` is what a `YourTurn` would say. `share` is the part of its time, from 0
+to 1, in which the machine would work for this requester. It is 1 if there is room
+for the unit next to all others. If they have to take turns, it depends on who they
+are, and on the [credit](merit.md) of each. `cpus` and `memory` are all that the
+machine lends, which says how many such units it could run together.
+
+A machine answers at once, even if it is busy, and promises nothing: the requester
+still has to ask for a turn. If it could not run the unit, it says
+`Refuse {reason}`, as it would when asked for a turn, and its owner gets to know
+which libraries were wanted. The requester asks again after a minute, because by
+then others may have come or gone. The code is in [offers.rs](../src/offers.rs).
 
 ## Asking how a machine is
 

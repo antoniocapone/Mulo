@@ -28,12 +28,14 @@ pub mod worker;
 // Using other machines.
 pub mod best;
 pub mod diary;
+pub mod dispatcher;
 pub mod forecast;
 pub mod inputs;
 pub mod jobs;
 pub mod log;
 pub mod metrics;
 pub mod naming;
+pub mod offers;
 pub mod price;
 pub mod progress;
 pub mod receipt;

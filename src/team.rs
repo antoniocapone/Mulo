@@ -1,5 +1,5 @@
-//! The machines that may work on a job: which ones to ask for a turn, and which
-//! ones to leave out.
+//! The machines that may work on a job: which ones to ask for an offer or for a
+//! turn, and which ones to leave out.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -19,6 +19,7 @@ use crate::ledger::TrustedNode;
 use crate::net::waking::Waking;
 use crate::net::{self, NodeId};
 use crate::node::Node;
+use crate::offers::{self, Offer};
 use crate::quantity::TimeSpan;
 use crate::requester::{self, Answer, GrantedTurn};
 use crate::runner::MachineInfo;
@@ -26,7 +27,8 @@ use crate::runner::MachineInfo;
 /// A worker that fails this many times in a row gets a rest.
 const MOST_FAILURES: u32 = 2;
 /// A worker that refuses is asked again after this time. Its owner may lend
-/// more by then, or the hours in which it lends may have begun.
+/// more by then, or the hours in which it lends may have begun. An offer is not
+/// good for longer either, because others may have arrived there.
 const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
 /// However often a worker fails, it does not rest for longer than this.
 const LONGEST_REST: Duration = Duration::from_secs(3600);
@@ -41,8 +43,10 @@ pub struct Team {
     members: BTreeMap<NodeId, Member>,
     /// Those that gave a wrong result. They get nothing more from this job.
     liars: BTreeSet<NodeId>,
-    /// The answers that we are waiting for, and when we asked for a turn.
-    answers: JoinSet<(NodeId, Instant, Result<Answer>)>,
+    /// The turns that we are waiting for.
+    turns: Questions<GrantedTurn>,
+    /// The offers that we are waiting for. Only whole jobs need them.
+    offers: Questions<Option<Offer>>,
     /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
     /// Those that were away when the job began, and that we may wake. Each of them is
@@ -51,11 +55,18 @@ pub struct Team {
     time_to_wake: Instant,
 }
 
+/// Those that we have asked for something, and when.
+type Questions<T> = JoinSet<(NodeId, Instant, Result<Answer<T>>)>;
+
 #[derive(Default)]
 struct Member {
     /// We are waiting for this worker to give us a turn.
     asked: bool,
-    /// Known once it has given us the first turn.
+    /// We are waiting to hear what it could do.
+    asked_for_offer: bool,
+    /// What it has said that it could do, if we have asked.
+    said: Option<Said>,
+    /// Known once it has given us the first offer or turn.
     machine: Option<MachineInfo>,
     /// Until when it was lent when we asked, as far as we knew.
     availability: Availability,
@@ -72,6 +83,12 @@ struct Member {
     has_lacked_room: bool,
     /// Why it gets no units, if so.
     problem: Option<Problem>,
+}
+
+struct Said {
+    /// Missing if its version of Mulo is too old to say.
+    offer: Option<Offer>,
+    ask_again: Instant,
 }
 
 struct Problem {
@@ -93,40 +110,29 @@ impl Team {
             job,
             members: BTreeMap::new(),
             liars: BTreeSet::new(),
-            answers: JoinSet::new(),
+            turns: JoinSet::new(),
+            offers: JoinSet::new(),
             changes: node.network.changes(),
             node,
         }
     }
 
     /// Asks for a turn every worker that `can_help`, unless it has not answered
-    /// yet. We know nothing about its machine until it gives us the first turn.
+    /// yet. We know nothing about its machine until it gives us the first answer.
     pub fn ask_for_turns(
         &mut self,
         needs: &Needs,
         can_help: impl Fn(NodeId, Option<&MachineInfo>) -> bool,
     ) {
-        let mut present = self.node.workers();
-        present.retain(|worker| self.job.may_run_on(*worker));
-        if present.is_empty() || Instant::now() >= self.time_to_wake {
-            self.wake_others();
-        }
-        // Whoever leaves and comes back later starts afresh.
-        self.members.retain(|worker, member| member.asked || present.contains(worker));
-        for worker in present {
+        for worker in self.look_around() {
             let member = self.members.entry(worker).or_default();
-            let availability = self.node.network.availability_of(worker);
-            if member.availability != availability {
-                member.may_have_changed_its_mind();
-            }
-            let is_welcome = member.is_welcome() && !self.liars.contains(&worker);
-            if member.asked || !is_welcome || !can_help(worker, member.machine.as_ref()) {
+            if member.asked || !can_help(worker, member.machine.as_ref()) {
                 continue;
             }
             member.asked = true;
-            member.availability = availability;
+            member.availability = self.node.network.availability_of(worker);
             let (node, needs, asked_at) = (self.node.clone(), needs.clone(), Instant::now());
-            self.answers.spawn(async move {
+            self.turns.spawn(async move {
                 let answer = match node.talk_to(worker).await {
                     Ok(talk) => requester::ask_for_turn(worker, talk, &needs).await,
                     Err(error) => Err(error),
@@ -134,6 +140,43 @@ impl Team {
                 (worker, asked_at, answer)
             });
         }
+    }
+
+    /// Asks the workers what they could do for a unit, unless they have said it less
+    /// than a minute ago.
+    pub fn ask_for_offers(&mut self, needs: &Needs) {
+        for worker in self.look_around() {
+            let member = self.members.entry(worker).or_default();
+            let is_fresh = |said: &Said| said.ask_again > Instant::now();
+            if member.asked_for_offer || member.said.as_ref().is_some_and(is_fresh) {
+                continue;
+            }
+            member.asked_for_offer = true;
+            member.availability = self.node.network.availability_of(worker);
+            let (node, needs, asked_at) = (self.node.clone(), needs.clone(), Instant::now());
+            self.offers
+                .spawn(async move { (worker, asked_at, offers::ask(&node, worker, &needs).await) });
+        }
+    }
+
+    /// Finds out who is here. Returns those that we may ask for something.
+    fn look_around(&mut self) -> BTreeSet<NodeId> {
+        let mut present = self.node.workers();
+        present.retain(|worker| self.job.may_run_on(*worker));
+        if present.is_empty() || Instant::now() >= self.time_to_wake {
+            self.wake_others();
+        }
+        // Whoever leaves and comes back later starts afresh.
+        let is_asked = |member: &Member| member.asked || member.asked_for_offer;
+        self.members.retain(|worker, member| is_asked(member) || present.contains(worker));
+        for worker in &present {
+            let member = self.members.entry(*worker).or_default();
+            if member.availability != self.node.network.availability_of(*worker) {
+                member.may_have_changed_its_mind();
+            }
+        }
+        present.retain(|worker| self.is_welcome(*worker));
+        present
     }
 
     /// Wakes the machines that are asleep, if this is a time when they are lent.
@@ -153,7 +196,7 @@ impl Team {
 
     /// Takes back our requests that nobody has answered yet.
     pub fn stop_waiting_for_turns(&mut self) {
-        self.answers = JoinSet::new();
+        self.turns = JoinSet::new();
         self.members.values_mut().for_each(|member| member.asked = false);
     }
 
@@ -165,9 +208,14 @@ impl Team {
         let times = self.members.values().flat_map(Member::times_to_ask_again);
         let ask_again = times.chain([self.time_to_wake]).filter(|time| *time > now).min();
         tokio::select! {
-            Some(answer) = self.answers.join_next() => {
+            Some(answer) = self.turns.join_next() => {
                 let (worker, asked_at, answer) = answer?;
-                Ok(self.handle_answer(worker, asked_at, answer, usual_work))
+                Ok(self.hear_turn(worker, asked_at, answer, usual_work))
+            }
+            Some(answer) = self.offers.join_next() => {
+                let (worker, asked_at, answer) = answer?;
+                self.hear_offer(worker, asked_at, answer);
+                Ok(None)
             }
             Ok(()) = self.changes.changed() => Ok(None),
             () = tokio::time::sleep_until(ask_again.unwrap_or(now)), if ask_again.is_some() => {
@@ -176,43 +224,65 @@ impl Team {
         }
     }
 
-    fn handle_answer(
+    fn hear_turn(
         &mut self,
         worker: NodeId,
         asked_at: Instant,
-        answer: Result<Answer>,
+        answer: Result<Answer<GrantedTurn>>,
         usual_work: f64,
     ) -> Option<GrantedTurn> {
-        let availability = self.node.network.availability_of(worker);
+        self.members.entry(worker).or_default().asked = false;
+        let turn = self.what_it_grants(worker, asked_at, answer)?;
         let member = self.members.entry(worker).or_default();
-        member.asked = false;
-        // Something may have gone wrong there since we asked for this turn, which
-        // must not bring it back.
-        if !member.is_welcome() {
+        member.machine = Some(turn.machine.clone());
+        let seconds = member.last_work.unwrap_or(usual_work) / turn.machine.speed;
+        if let Some(reason) = lack_of_time(self.node.network.availability_of(worker), seconds) {
+            self.leave_out(worker, reason, Some(Instant::now() + TIME_TO_ASK_AGAIN));
             return None;
         }
-        let reason = match answer {
-            Ok(Answer::Granted(turn)) => {
-                member.machine = Some(turn.machine.clone());
-                let work = member.last_work.unwrap_or(usual_work);
-                let Some(reason) = lack_of_time(availability, work / turn.machine.speed) else {
-                    member.problem = None;
-                    return Some(turn);
-                };
-                reason
+        member.problem = None;
+        Some(turn)
+    }
+
+    fn hear_offer(
+        &mut self,
+        worker: NodeId,
+        asked_at: Instant,
+        answer: Result<Answer<Option<Offer>>>,
+    ) {
+        self.members.entry(worker).or_default().asked_for_offer = false;
+        if let Some(offer) = self.what_it_grants(worker, asked_at, answer) {
+            let member = self.members.entry(worker).or_default();
+            if let Some(offer) = &offer {
+                member.machine = Some(offer.machine.clone());
             }
-            Ok(Answer::Refused(reason)) => reason,
+            let ask_again = Instant::now() + TIME_TO_ASK_AGAIN;
+            member.said = Some(Said { offer, ask_again });
+        }
+    }
+
+    /// What we have asked a worker for, if it says yes. Otherwise takes note of what
+    /// is wrong.
+    fn what_it_grants<T>(
+        &mut self,
+        worker: NodeId,
+        asked_at: Instant,
+        answer: Result<Answer<T>>,
+    ) -> Option<T> {
+        // Something may have gone wrong there since we asked, and a yes must not
+        // bring it back.
+        if !self.members.entry(worker).or_default().is_welcome() {
+            return None;
+        }
+        match answer {
+            Ok(Answer::Yes(granted)) => return Some(granted),
+            Ok(Answer::No(reason)) => {
+                self.leave_out(worker, reason, Some(Instant::now() + TIME_TO_ASK_AGAIN));
+            }
             // Its owner has just stopped it, so there is nothing wrong with it.
-            Err(error) if net::means_goodbye(&error) => {
-                self.leave_alone(worker);
-                return None;
-            }
-            Err(error) => {
-                self.count_failure(worker, asked_at, &error);
-                return None;
-            }
-        };
-        self.leave_out(worker, reason, Some(Instant::now() + TIME_TO_ASK_AGAIN));
+            Err(error) if net::means_goodbye(&error) => self.leave_alone(worker),
+            Err(error) => self.count_failure(worker, asked_at, &error),
+        }
         None
     }
 
@@ -288,12 +358,29 @@ impl Team {
         !self.is_liar(worker) && self.members.get(&worker).is_none_or(Member::is_welcome)
     }
 
-    /// Whether some other machine has shown that it can work on this job.
+    /// Whether some other machine has shown that it can work on this job, or has said
+    /// so.
     pub fn has_someone_besides(&self, worker: NodeId) -> bool {
         let mut members = self.members.iter();
         members.any(|(other, member)| {
             *other != worker && member.machine.is_some() && self.is_welcome(*other)
         })
+    }
+
+    /// The workers that could run a unit, with what they offer. This is missing if
+    /// their version of Mulo is too old to say.
+    pub fn offers(&self) -> impl Iterator<Item = (NodeId, Option<&Offer>)> {
+        let welcome = self.members.iter().filter(|(worker, _)| self.is_welcome(**worker));
+        welcome.filter_map(|(worker, member)| Some((*worker, member.said.as_ref()?.offer.as_ref())))
+    }
+
+    pub fn is_waiting_for_offers(&self) -> bool {
+        !self.offers.is_empty()
+    }
+
+    /// How much work the last unit of a worker took, if it has done one.
+    pub fn last_work_of(&self, worker: NodeId) -> Option<f64> {
+        self.members.get(&worker)?.last_work
     }
 
     /// The names of the workers that have not answered yet.
@@ -302,8 +389,8 @@ impl Team {
         asked.map(|(worker, _)| self.node.name_of(*worker)).collect()
     }
 
-    pub fn is_waiting_for_answers(&self) -> bool {
-        !self.answers.is_empty()
+    pub fn is_waiting_for_turns(&self) -> bool {
+        !self.turns.is_empty()
     }
 
     /// Whether at least one of the workers that are here `can_help`.
@@ -323,8 +410,9 @@ impl Member {
     }
 
     fn times_to_ask_again(&self) -> impl Iterator<Item = Instant> {
-        let problem = self.problem.as_ref();
-        self.resting_until.into_iter().chain(problem.and_then(|problem| problem.ask_again))
+        let problem = self.problem.as_ref().and_then(|problem| problem.ask_again);
+        let offer = self.said.as_ref().map(|said| said.ask_again);
+        [self.resting_until, problem, offer].into_iter().flatten()
     }
 
     /// Its owner now lends it in another way than when we asked. So it is worth

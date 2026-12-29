@@ -18,6 +18,7 @@ use tokio_util::io::InspectReader;
 
 use super::speed::Traffic;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
+use crate::offers::Offer;
 use crate::receipt::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome};
 use crate::statistics::Description;
@@ -75,6 +76,10 @@ pub enum Message {
     SendBytes(u64),
     /// Whoever has measured: this is how many of them arrive in a second.
     Measured { speed: u64 },
+    /// Whoever has a unit that needs this: what could your machine do for it?
+    AskForOffer(Needs),
+    /// The answer, unless it is a refusal.
+    Offer(Offer),
 }
 
 /// The error of a requester whose unit was stopped by the owner of the worker.
@@ -347,6 +352,11 @@ mod tests {
             json!("Ready"),
             json!({"SendBytes": 65536}),
             json!({"Measured": {"speed": 98000000}}),
+            json!({"AskForOffer": needs}),
+            json!({"Offer": {
+                "machine": {"device": "cuda", "kind": "a fast one", "speed": 950.5},
+                "share": 0.25, "cpus": 8, "memory": "16GB",
+            }}),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
         // This is the text inside the last message.

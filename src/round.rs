@@ -105,6 +105,12 @@ impl Round {
         self.units.iter().flat_map(|progress| &progress.runs)
     }
 
+    /// Who is doing a unit, unless it is done or still to do.
+    pub fn run_of(&self, unit: u32) -> Option<&Run> {
+        let progress = &self.units[unit as usize];
+        progress.runs.first().filter(|_| progress.done.is_none())
+    }
+
     /// How many units nobody has begun, or has to begin again.
     pub fn units_to_do(&self) -> usize {
         self.units.iter().filter(|progress| progress.is_to_do()).count()

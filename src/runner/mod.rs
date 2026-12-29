@@ -3,7 +3,7 @@
 //! There are two runners: `docker` for real, and `fake` for tests that need
 //! neither Docker nor PyTorch.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -35,13 +35,25 @@ pub enum Outcome {
 }
 
 /// What a requester gets to know about the machine that will run its unit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MachineInfo {
     pub device: Device,
     /// Machines with the same text here produce identical results.
     pub kind: String,
     /// Billions of multiplications per second. Credit is speed times seconds.
     pub speed: f64,
+}
+
+/// Far more than any machine can do, in billions of multiplications per second.
+const TOO_FAST: f64 = 1e6;
+
+impl MachineInfo {
+    /// Fails if a machine says something absurd about itself.
+    pub fn check(&self) -> Result<()> {
+        let is_possible = self.speed > 0.0 && self.speed < TOO_FAST;
+        ensure!(is_possible, "it says that its speed is {}", self.speed);
+        Ok(())
+    }
 }
 
 #[async_trait]

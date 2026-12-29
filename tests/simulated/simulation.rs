@@ -12,6 +12,7 @@ use anyhow::anyhow;
 use mulo::backup;
 use mulo::commands::{self, Request};
 use mulo::control;
+use mulo::dispatcher::Dispatcher;
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs};
 use mulo::ledger::History;
@@ -209,6 +210,7 @@ impl Machine {
             queue: Queue::new(id, ledger, settings),
             runner: Arc::new(runner),
             jobs,
+            dispatcher: Dispatcher::default(),
             access,
         })
     }
@@ -308,7 +310,7 @@ impl SimulatedNode {
         let (ours, theirs) = Conversation::within_this_node();
         let send = async {
             let turn = requester::ask_for_turn(self.node.id, ours, announced).await;
-            let Ok(Answer::Granted(mut turn)) = turn else { panic!("it was refused a turn") };
+            let Ok(Answer::Yes(mut turn)) = turn else { panic!("it was refused a turn") };
             turn.run(unit, &self.node.store, |_| {}).await
         };
         let (_, result) = tokio::join!(net::answer(&self.node, stranger, theirs), send);

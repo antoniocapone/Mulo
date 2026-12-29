@@ -16,8 +16,10 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | job | What a manifest such as `examples/unet/train.toml` describes |
 | work unit | A piece of a job: one run of its program, in one container |
 | round | A set of units that start from the same state |
+| whole job | One whose rounds have a single unit, so that one machine at a time does it. Any other job is split |
 | state | What one round leaves to the next, such as a network's weights |
 | recipe | What a job was made from: its scripts, and a manifest that sends them again |
+| offer | What a worker says that it could do for a unit, without promising it |
 | turn | Permission to run one unit on a worker |
 | credit | The work of a billion multiplications |
 | receipt | A signed text in which a requester says how much it owes a worker for some work |
@@ -71,6 +73,9 @@ a worker those that it had in earlier rounds, because it already has their
 files. From how long the units and rounds so far have taken,
 [forecast.rs](../src/forecast.rs) works out when the job is going to end.
 
+If a round has a single unit, only one machine at a time can work on the job. How
+Mulo chooses it is explained [below](#where-a-whole-job-goes).
+
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
 is the other, and [protocol.rs](../src/net/protocol.rs) holds what they can
@@ -95,8 +100,8 @@ brings what it leaves in `/out` to the store, and
 [results.rs](../src/results.rs) only lets plain data pass.
 
 **7. The results come back, are checked, and are paid.** The requester fetches
-the files it does not have. The next two sections explain how it knows that they
-are right, and what the worker gets for them.
+the files it does not have. How it knows that they are right, and what the worker
+gets for them, is explained [below](#checking-the-others).
 
 **8. The results are saved.** As soon as nobody is going to question a result
 any more, `settle` in `scheduler.rs` saves it in the job's folder, with the help
@@ -118,6 +123,43 @@ every job that ends to whoever wants to know.
 the desktop, unless the job was sent so recently that its owner must still be
 looking. In the tests nobody wants to know, so nothing appears on the screen of
 whoever runs them.
+
+## Where a whole job goes
+
+The units of a split job go to whoever is free. A whole job, like any common
+training, has nothing to give to a second machine, so it should be on the right
+one. And if there are several such jobs, they should not get in each other's way.
+
+**Asking.** When the job begins, `ask_for_offers` in `team.rs` asks each worker
+what it could do, and [offers.rs](../src/offers.rs) has both sides of this
+question. The worker says how fast it is, and in which part of its time it would
+work for us: `share_for` in `queue.rs` works this out from who else is there, and
+from the credit of each.
+
+**Deciding.** [dispatcher.rs](../src/dispatcher.rs) knows all the whole jobs of our
+owner. Every time that something changes, it makes one `Plan` for all of them:
+
+1. Whatever has begun keeps its machine.
+2. Between two rounds a job may move, but only if the rest takes less than half the
+   time elsewhere.
+3. The others follow in the order in which they were sent. Each goes where it ends
+   first, after those that are already there. Two run together only if there is room
+   for both, and never on the same GPU.
+
+How long a job takes follows from the work of its last units, from the speed of the
+machine and our part of its time, and from the files that have to travel, if anyone
+has ever measured the line. As long as nobody knows how much work a job is, it counts
+as much as the others.
+
+**Going there.** In every round `find_a_place` in `scheduler.rs` tells the
+dispatcher how the job is doing, and reads where it goes. It asks only that machine
+for a turn, once no other job comes first. If the machine leaves, the job goes on
+elsewhere from its last whole round. If a round goes wrong there, another machine
+tries, as long as one is free.
+
+A machine that has a whole job to do gives no second opinions, unless we have to find
+out who is wrong. One with version 0.1.0 of Mulo cannot say what it could do, so it
+gets a whole job only if nobody else can do it.
 
 ## Checking the others
 
@@ -266,8 +308,8 @@ where to call.
 [net/mod.rs](../src/net/mod.rs) keeps a connection open with every node that our
 owner trusts, as recorded in the [ledger](../src/ledger/mod.rs). The connection
 proves who is on the other side. `serve` then waits for the other node to start
-conversations. Those about a unit go to `worker.rs`, and the one about our
-receipts to `net/receipts.rs`.
+conversations. Those about a unit go to `worker.rs`, the one about our receipts to
+`net/receipts.rs`, and the short questions to the files that have their answers.
 
 The two nodes also introduce themselves to each other, and again whenever
 something changes: what they are called, and for how long their machine is still

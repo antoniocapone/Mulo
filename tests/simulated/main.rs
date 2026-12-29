@@ -1,6 +1,6 @@
-//! Whole jobs on simulated machines. The nodes and their connections are real,
-//! but they only pretend to compute, so these tests are fast and need nothing
-//! installed.
+//! Jobs from the beginning to the end, on simulated machines. The nodes and their
+//! connections are real, but they only pretend to compute, so these tests are fast
+//! and need nothing installed.
 
 mod attempts;
 mod backups;
@@ -12,6 +12,7 @@ mod credits;
 mod damage;
 mod damaged_messages;
 mod damaged_results;
+mod dispatching;
 mod dividing;
 mod forecasts;
 mod jobs;

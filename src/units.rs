@@ -12,6 +12,9 @@ use anyhow::{Result, ensure};
 use crate::job::{Manifest, Needs, UnitFile, Work, WorkUnit, total_size};
 use crate::quantity::count;
 
+/// Where the units of a round find the state left by the previous one.
+pub const STATE_FOLDER: &str = "in/state/";
+
 /// The units of a round. They differ only in their number and in their files.
 pub struct Units {
     /// What is the same for all of them, also among the files.

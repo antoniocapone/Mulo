@@ -19,7 +19,7 @@ const TRAINING: Job = Job {
 
 /// Writes a job that goes on with this network for a tenth of a second, next to
 /// another one.
-fn write_next_to(manifest: &Path, input: &str) -> PathBuf {
+pub fn write_next_to(manifest: &Path, input: &str) -> PathBuf {
     let next = manifest.with_file_name("next.toml");
     let program = "name = \"next\"\nimage = \"fake\"\ncode = \"code\"\nrun = [\"train\", \"200\"]";
     let work = "kind = \"map\"\nunits = 1";

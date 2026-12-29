@@ -201,8 +201,8 @@ async fn a_requester_accepts_only_what_makes_sense_whatever_a_worker_says() {
         let (ours, theirs) = conversation();
         let run = async {
             match requester::ask_for_turn(worker, ours, &unit.needs).await? {
-                Answer::Granted(mut turn) => turn.run(&unit, store, |_| {}).await,
-                Answer::Refused(reason) => Err(Failure::Unit(reason)),
+                Answer::Yes(mut turn) => turn.run(&unit, store, |_| {}).await,
+                Answer::No(reason) => Err(Failure::Unit(reason)),
             }
         };
         tokio::join!(run, play(script, theirs, silence)).0

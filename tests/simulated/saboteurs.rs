@@ -14,7 +14,7 @@ use safetensors::{Dtype, tensor::TensorView};
 use tokio::task::JoinHandle;
 
 use crate::cheaters::TRAINING;
-use crate::names::connect_to;
+use crate::names::{OLD_VERSION, connect_to, say};
 use crate::simulation::{FinishedJob, Job, Machine, SimulatedNode, wait_until, your_turn};
 
 const UNITS: Job = Job {
@@ -68,6 +68,7 @@ pub async fn laptop_with_a_saboteur(
 ) -> (SimulatedNode, JoinHandle<()>) {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
+    say(&connection, OLD_VERSION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
     let saboteur = async move {
         end_every_unit(connection, end).await;
@@ -134,7 +135,7 @@ async fn states_that_cannot_be_averaged_do_not_stop_a_training() {
         let give_back = move |store: &Store| finish_with(&[make(units.next().unwrap())], store);
         let job = run(TRAINING, give_back).await;
         assert!(job.has_shown(reason), "{:?}", job.lines);
-        assert!(job.has_shown("not using friend: round 0, unit"), "{:?}", job.lines);
+        assert!(job.has_shown("always fails there"), "{:?}", job.lines);
     }
 }
 

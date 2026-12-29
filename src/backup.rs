@@ -181,6 +181,7 @@ fn move_aside(node: &Path) -> Result<Option<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+    use std::iter;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -310,9 +311,13 @@ mod tests {
         };
         let half = whole[..whole.len() / 2].to_vec();
         let key = laptop.key();
+        let restore = || restore(&laptop.backup(), &laptop.node()).err().unwrap().to_string();
         for bytes in [b"a text".to_vec(), Vec::new(), half, damaged, with_a_path_that_leads_out] {
             fs::write(laptop.backup(), &bytes).unwrap();
-            let error = restore(&laptop.backup(), &laptop.node()).err().unwrap().to_string();
+            // For an instant, a program that another test starts holds the lock of the last
+            // attempt too.
+            let mut attempts = iter::repeat_with(restore);
+            let error = attempts.find(|error| !error.contains("already running")).unwrap();
             assert!(error.ends_with("is no backup of a node"), "{error}");
             assert_eq!(laptop.key(), key);
         }

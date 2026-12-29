@@ -114,6 +114,13 @@ enum Command {
         /// The new name, such as "office pc"
         name: String,
     },
+    /// Choose what you call another machine. Nobody else will know
+    Nickname {
+        /// The machine, as named by "mulo peers", or its fingerprint
+        machine: String,
+        /// Such as "attic". Leave it out to call the machine as others do
+        nickname: Option<String>,
+    },
     /// Choose how much of this machine to lend. Without options, show it
     Share(Changes),
     /// Show how much work the other nodes did for this one, and the opposite
@@ -177,6 +184,7 @@ async fn main() -> Result<()> {
         Command::Trust { node, address } => Request::Trust { node, address },
         Command::Distrust { node } => Request::Distrust { node },
         Command::Rename { name } => Request::Rename { name },
+        Command::Nickname { machine, nickname } => Request::Nickname { machine, nickname },
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
     };
@@ -327,7 +335,7 @@ fn tell_what_came_back(node: &Restored) {
     println!("This machine is now {}, with the fingerprint {}.", node.name, fingerprint(node.id));
     println!("Do not use the old one any more: to the others, the two would be the same.");
     if !node.trusted.is_empty() {
-        let names: Vec<&str> = node.trusted.iter().map(|other| other.name.as_str()).collect();
+        let names: Vec<&str> = node.trusted.iter().map(|other| other.name()).collect();
         println!("As on the day of the backup, it trusts {}.", names.join(", "));
     }
     if let Some(earlier) = &node.earlier {

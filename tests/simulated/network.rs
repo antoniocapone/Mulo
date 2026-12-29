@@ -6,7 +6,6 @@ use std::time::Duration;
 use iroh::Endpoint;
 use iroh::endpoint::presets;
 use mulo::commands::{Request, answer};
-use mulo::ledger::TrustedNode;
 use mulo::net::{Problem, fingerprint};
 use mulo::quantity::Size;
 use mulo::settings::Changes;
@@ -231,8 +230,8 @@ async fn an_owner_hears_that_another_machine_has_another_version() {
     let pc = Endpoint::builder(presets::Minimal).alpns(another_version).bind().await.unwrap();
     let port = pc.bound_sockets().iter().find(|socket| socket.is_ipv4()).unwrap().port();
     let address = Some(([127, 0, 0, 1], port).into());
-    let trusted = TrustedNode { id: pc.id(), name: "pc".into(), address, waking: None };
-    laptop.node.ledger.trust(&trusted).unwrap();
+    let id = pc.id();
+    laptop.node.ledger.trust(id, "pc", address).unwrap();
     // It refuses by itself, but only if someone takes the call.
     tokio::spawn(async move {
         while let Some(call) = pc.accept().await {
@@ -240,7 +239,7 @@ async fn an_owner_hears_that_another_machine_has_another_version() {
         }
     });
 
-    let problem = || laptop.node.network.problem_with(trusted.id);
+    let problem = || laptop.node.network.problem_with(id);
     wait_until("the connection to fail", || problem().is_some()).await;
     let shown = laptop.command(Request::ShowPeers).await.unwrap();
     let advice = "trusted, but it has another version of Mulo: update both machines";

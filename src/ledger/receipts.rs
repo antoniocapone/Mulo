@@ -242,7 +242,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::ledger::{History, TrustedNode};
+    use crate::ledger::History;
     use crate::round::tests::{key_of, someone};
 
     const US: u8 = 0;
@@ -258,9 +258,7 @@ mod tests {
     }
 
     fn trust(ledger: &Ledger, node: u8) {
-        let (id, name) = (someone(node), "friend".into());
-        let node = TrustedNode { id, name, address: None, waking: None };
-        ledger.trust(&node).unwrap();
+        ledger.trust(someone(node), "friend", None).unwrap();
     }
 
     /// Lets one node read all the receipts of another, from the last one that it

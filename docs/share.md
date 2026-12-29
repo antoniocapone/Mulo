@@ -24,6 +24,15 @@ the one that its page shows, or run this on it:
 
 The others see the new name at once, or when they are back.
 
+What you call the machines of others is up to you. With the pencil next to a
+name, or with this command, you give it a nickname that nobody else sees:
+
+    mulo nickname pc attic
+
+`mulo peers` shows it as `attic (pc)`, and from now on you can write
+`--on attic`. It keeps the nickname even if its owner renames it. To take it
+back, leave it out: `mulo nickname attic`.
+
 ## Choose who does the work
 
 A job goes to all the machines that are free. If you would rather choose, name the

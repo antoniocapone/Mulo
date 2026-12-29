@@ -31,9 +31,10 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 **1. The command meets the node.** [main.rs](../src/main.rs) reads the command
 and passes it on, because the work is done by the node that is already running.
 They talk through a socket file, see [control.rs](../src/control.rs), and
-[commands.rs](../src/commands.rs) lists all that the node can be asked. It also
-finds the machines that our owner names with `--on`. The page in the browser
-asks for the same things, as explained [below](#the-page).
+[commands.rs](../src/commands.rs) lists all that the node can be asked, and
+[naming.rs](../src/naming.rs) finds the machines that our owner names, for
+example with `--on`. The page in the browser asks for the same things, as
+explained [below](#the-page).
 
 From here on the job belongs to the node: [jobs.rs](../src/jobs.rs) gives it a
 new folder for its results, and keeps it going even if you close the terminal, or

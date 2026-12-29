@@ -150,7 +150,7 @@ impl Node {
         }
         let trusted = self.ledger.trusted_nodes().unwrap_or_default();
         let known = trusted.into_iter().find(|trusted| trusted.id == node);
-        known.map_or_else(|| fingerprint(node), |trusted| trusted.name)
+        known.map_or_else(|| fingerprint(node), |trusted| trusted.name().to_owned())
     }
 
     pub fn names_of(&self, nodes: &BTreeSet<NodeId>) -> Vec<String> {

@@ -74,7 +74,7 @@ pub async fn learn_theirs(node: &Node, connection: &Connection) {
 fn rename(node: &Node, other: NodeId, name: &str) {
     let before = node.name_of(other);
     match node.ledger.rename(other, name) {
-        Ok(true) => info!("{before} is now called {name}"),
+        Ok(true) => info!("{before} now calls itself {name}"),
         Ok(false) => {}
         Err(error) => warn!("cannot remember that {before} is now {name}: {error:#}"),
     }

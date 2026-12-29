@@ -6,7 +6,6 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use mulo::commands::Request;
-use mulo::ledger::TrustedNode;
 use mulo::net::{PROTOCOL, fingerprint};
 use mulo::settings::Changes;
 use serde_json::json;
@@ -73,11 +72,89 @@ async fn a_new_name_survives_a_crash_on_both_sides() {
     assert_eq!(laptop.calls(&pc), "office pc");
 }
 
+async fn give_nickname(
+    owner: &SimulatedNode,
+    machine: &str,
+    nickname: Option<&str>,
+) -> Result<String, String> {
+    let nickname = nickname.map(str::to_owned);
+    owner.command(Request::Nickname { machine: machine.into(), nickname }).await
+}
+
+#[tokio::test]
+async fn a_machine_that_changes_its_name_keeps_our_nickname() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let answer = give_nickname(&laptop, "pc", Some(" attic ")).await.unwrap();
+    assert_eq!(answer, "You see pc as \"attic\" from now on, and only you do.");
+    let shown = laptop.command(Request::ShowPeers).await.unwrap();
+    assert!(shown.contains("\nattic (pc) "), "{shown}");
+
+    rename(&pc, "office pc").await.unwrap();
+    let hears_it = || {
+        let friend = laptop.node.ledger.trusted_nodes().unwrap().pop().unwrap();
+        friend.own_name == "office pc"
+    };
+    wait_until("the laptop to hear the new name", hears_it).await;
+    assert_eq!(laptop.calls(&pc), "attic");
+    let shown = laptop.command(Request::ShowPeers).await.unwrap();
+    assert!(shown.contains("\nattic (office pc) "), "{shown}");
+    for name in ["attic", "office pc"] {
+        let job = laptop.start_job_on(&[name], JOB).await;
+        let job = laptop.wait_for(job.number).await.unwrap();
+        assert_eq!(job.units_started_on("attic"), 2, "{:?}", job.lines);
+    }
+
+    let laptop = laptop.crash_and_start_again().await;
+    assert_eq!(laptop.calls(&pc), "attic");
+    let answer = give_nickname(&laptop, "attic", None).await.unwrap();
+    assert_eq!(answer, "You see this machine as \"office pc\" again, as others do.");
+    assert_eq!(laptop.calls(&pc), "office pc");
+}
+
+#[tokio::test]
+async fn trusting_a_machine_again_keeps_its_nickname() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    give_nickname(&laptop, "pc", Some("attic")).await.unwrap();
+
+    // The owner does this, for example, to write its address by hand.
+    let address = Some(([127, 0, 0, 1], pc.node.network.port()).into());
+    let trust = Request::Trust { node: pc.node.id.to_string(), address };
+    let answer = laptop.command(trust).await.unwrap();
+    assert!(answer.starts_with("attic is trusted."), "{answer}");
+    assert_eq!(laptop.calls(&pc), "attic");
+}
+
+#[tokio::test]
+async fn two_machines_cannot_have_the_same_nickname() {
+    let laptop = Machine::named("laptop").start().await;
+    let (pc, mac) = (Machine::named("pc").start().await, Machine::named("mac").start().await);
+    introduce(&laptop, &pc).await;
+    introduce(&laptop, &mac).await;
+    give_nickname(&laptop, "pc", Some("attic")).await.unwrap();
+
+    for taken in ["attic", "Attic", "pc", "laptop"] {
+        let advice = give_nickname(&laptop, "mac", Some(taken)).await.unwrap_err();
+        let expected = format!("another machine is called \"{taken}\" already");
+        assert!(advice.contains(&expected), "{advice}");
+    }
+    assert_eq!(laptop.calls(&mac), "mac");
+    // This is no change, or a small one.
+    for own in ["attic", "Attic", "pc"] {
+        give_nickname(&laptop, "pc", Some(own)).await.unwrap();
+        assert_eq!(laptop.calls(&pc), own);
+    }
+    let advice = give_nickname(&laptop, "laptop", Some("mine")).await.unwrap_err();
+    assert!(advice.contains("\"mulo rename\" changes what it is called"), "{advice}");
+}
+
 /// Connects to a machine that trusts us, without being a node.
 pub async fn connect_to(machine: &SimulatedNode) -> (Endpoint, Connection) {
     let us = Endpoint::builder(presets::Minimal).bind().await.unwrap();
-    let friend = TrustedNode { id: us.id(), name: "friend".into(), address: None, waking: None };
-    machine.node.ledger.trust(&friend).unwrap();
+    machine.node.ledger.trust(us.id(), "friend", None).unwrap();
     let connection = connect_again(&us, machine).await;
     (us, connection)
 }

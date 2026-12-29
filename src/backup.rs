@@ -202,9 +202,7 @@ mod tests {
             let disk = Disk::new();
             let settings = Settings::load(&disk.node()).unwrap();
             Settings { name: "pc".into(), ..settings }.save(&disk.node()).unwrap();
-            let (id, name) = (someone(1), "friend".into());
-            let friend = TrustedNode { id, name, address: None, waking: None };
-            disk.ledger().trust(&friend).unwrap();
+            disk.ledger().trust(someone(1), "friend", None).unwrap();
             disk.ledger().record_received(someone(1), 100.0).unwrap();
             disk
         }

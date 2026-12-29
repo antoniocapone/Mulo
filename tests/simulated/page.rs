@@ -270,6 +270,24 @@ async fn the_name_of_this_machine_is_changed_from_the_page() {
 }
 
 #[tokio::test]
+async fn a_machine_is_given_a_nickname_from_the_page() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let page = &Browser::open(&laptop).await;
+    let names = || async move {
+        let peer = &page.status().await["peers"][0];
+        (peer["name"].clone(), peer["own_name"].clone())
+    };
+    assert_eq!(names().await, (json!("pc"), json!(null)));
+    let code = fingerprint(pc.node.id);
+    page.command(json!({"Nickname": {"machine": code, "nickname": "attic"}})).await.unwrap();
+    assert_eq!(names().await, (json!("attic"), json!("pc")));
+    page.command(json!({"Nickname": {"machine": code, "nickname": null}})).await.unwrap();
+    assert_eq!(names().await, (json!("pc"), json!(null)));
+}
+
+#[tokio::test]
 async fn the_page_shows_who_is_using_this_machine() {
     let laptop = Machine::named("laptop").start().await;
     let pc = Machine::named("pc").start().await;

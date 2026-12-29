@@ -91,7 +91,10 @@ pub struct Guest {
 /// Another node.
 #[derive(Serialize)]
 pub struct Peer {
+    /// What our owner calls it.
     pub name: String,
+    /// What it calls itself, if our owner has given it a nickname.
+    pub own_name: Option<String>,
     pub fingerprint: String,
     pub is_trusted: bool,
     pub state: PeerState,
@@ -245,7 +248,8 @@ pub fn wishes(node: &Node) -> Result<Vec<Wish>> {
     }
     let trusted = node.ledger.trusted_nodes()?.into_iter();
     let wish = |other: TrustedNode| {
-        Some(Wish { name: other.name, libraries: libraries.remove(&other.id)? })
+        let libraries = libraries.remove(&other.id)?;
+        Some(Wish { name: other.name().to_owned(), libraries })
     };
     Ok(trusted.filter_map(wish).collect())
 }
@@ -289,7 +293,8 @@ fn trusted_peers(node: &Node, trusted: Vec<TrustedNode>) -> Result<Vec<Peer>> {
         let traffic = node.network.traffic_with(other.id);
         let speed = |meter: &Meter| meter.speed().filter(|_| connected.contains(&other.id));
         Ok(Peer {
-            name: other.name,
+            name: other.name().to_owned(),
+            own_name: other.nickname.is_some().then(|| other.own_name.clone()),
             fingerprint: fingerprint(other.id),
             is_trusted: true,
             can_be_woken: other.waking.is_some() && state.is_out_of_reach(),
@@ -326,6 +331,7 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
 
     let describe = |(id, name)| Peer {
         name,
+        own_name: None,
         fingerprint: fingerprint(id),
         is_trusted: false,
         state: if asking.contains(&id) { PeerState::Asking } else { PeerState::Stranger },

@@ -14,7 +14,7 @@ use mulo::commands::{self, Request};
 use mulo::control;
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs};
-use mulo::ledger::{History, TrustedNode};
+use mulo::ledger::History;
 use mulo::machine::{self, Device};
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
@@ -320,9 +320,7 @@ impl SimulatedNode {
     /// Decides to trust another node, as its owner would.
     pub fn trust(&self, other: &SimulatedNode) {
         let address = Some(([127, 0, 0, 1], other.node.network.port()).into());
-        let (id, name) = (other.node.id, other.node.name());
-        let other = TrustedNode { id, name, address, waking: None };
-        self.node.ledger.trust(&other).unwrap();
+        self.node.ledger.trust(other.node.id, &other.node.name(), address).unwrap();
         self.node.network.trust_has_changed();
     }
 

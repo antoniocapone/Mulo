@@ -3,7 +3,7 @@
 import { button, count, find, make, picture, show } from "./draw.js";
 import { recall, remember } from "./memory.js";
 import { command } from "./node.js";
-import { askOwner } from "./question.js";
+import { askForText, askOwner } from "./question.js";
 
 /** The fingerprints of machines whose requests our owner does not want to see. */
 let refused = recall("refused", []);
@@ -37,6 +37,11 @@ function rowOf(peer, us) {
     picture("machine"),
     make("div", {},
       make("b", {}, peer.name),
+      peer.own_name && ` (${peer.own_name})`,
+      peer.is_trusted && make("button", {
+        type: "button", class: "pencil", onclick: () => giveNickname(peer),
+        "aria-label": `Give a nickname to ${peer.name}`,
+      }, picture("pencil")),
       make("p", {}, describe(peer)),
       peer.state.is === "waiting" && make("p", { class: "code" }, us.fingerprint)),
     peer.is_trusted
@@ -76,6 +81,17 @@ async function trust({ name, fingerprint }) {
   await command({ Trust: { node: fingerprint } });
   refused = refused.filter((other) => other !== fingerprint);
   remember("refused", refused);
+}
+
+async function giveNickname({ name, own_name, fingerprint }) {
+  const itself = own_name ?? name;
+  const nickname = await askForText(own_name ? name : "", {
+    title: `What do you call ${itself}?`,
+    text: `Nobody else sees this nickname. Without one, it is called ${itself}.`,
+    yes: "Save",
+  });
+  if (nickname === undefined) return;
+  await command({ Nickname: { machine: fingerprint, nickname: nickname.trim() || null } });
 }
 
 function refuse({ fingerprint }) {

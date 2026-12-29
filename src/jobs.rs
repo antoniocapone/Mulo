@@ -197,7 +197,7 @@ async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let names_of_the_missing = || {
         let connected = node.network.connected();
         let missing = helpers.iter().filter(|other| !connected.contains(&other.id));
-        missing.map(|other| other.name.as_str()).collect::<Vec<_>>().join(" and ")
+        missing.map(|other| other.name()).collect::<Vec<_>>().join(" and ")
     };
     let (names, seconds) = (names_of_the_missing(), TIME_TO_ARRIVE.as_secs());
     if !names.is_empty() {

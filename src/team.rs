@@ -144,7 +144,8 @@ impl Team {
         for other in self.asleep.extract_if(.., to_wake) {
             // In the meantime it may have come by itself.
             if let Some(waking) = other.waking.filter(|_| !connected.contains(&other.id)) {
-                self.job.progress.tell(format!("waking {}, in case it is asleep", other.name));
+                let name = self.node.name_of(other.id);
+                self.job.progress.tell(format!("waking {name}, in case it is asleep"));
                 self.node.network.wake(waking);
             }
         }

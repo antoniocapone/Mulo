@@ -1,7 +1,5 @@
 //! What the owner can ask of a running node.
 
-use std::collections::BTreeSet;
-use std::iter;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,11 +13,11 @@ use crate::availability::on_the_clock;
 use crate::desktop;
 use crate::job::Manifest;
 use crate::jobs;
-use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
 use crate::log;
 use crate::metrics::{self, Table};
-use crate::net::{self, NodeId, fingerprint};
+use crate::naming;
+use crate::net::{self, fingerprint};
 use crate::new_job;
 use crate::node::Node;
 use crate::progress::End;
@@ -47,8 +45,8 @@ pub enum Request {
         /// If this is missing, they go next to the manifest. Two jobs cannot have
         /// the same place.
         results: Option<PathBuf>,
-        /// The only machines that may work on it, by name or by fingerprint.
-        /// If there are none, all may.
+        /// The only machines that may work on it, each as our owner calls it or by
+        /// its fingerprint. If there are none, all may.
         #[serde(default)]
         on: Vec<String>,
         /// Whether to show how it goes, until it ends.
@@ -88,6 +86,12 @@ pub enum Request {
     Rename {
         name: String,
     },
+    /// Change what our owner calls another machine, which nobody else will know.
+    Nickname {
+        machine: String,
+        /// If this is missing, it is called again as it calls itself.
+        nickname: Option<String>,
+    },
     /// Change what this node lends, if anything is to be changed, and show it.
     Share(Changes),
     ShowCredits,
@@ -116,7 +120,7 @@ pub async fn carry_out(
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
         Request::Resume { job, on, follow } => {
-            let only_on = on.map(|on| find_workers(node, &on)).transpose()?;
+            let only_on = on.map(|on| naming::find_workers(node, &on)).transpose()?;
             let job = jobs::resume(node, job, only_on)?;
             if follow {
                 return show_until_the_end(&job, listener).await;
@@ -130,6 +134,9 @@ pub async fn carry_out(
         Request::Distrust { node: other } => distrust(node, &other)?,
         Request::Rename { name } => {
             vec![format!("Others see this machine as \"{}\" from now on.", node.rename(&name)?)]
+        }
+        Request::Nickname { machine, nickname } => {
+            vec![naming::give_nickname(node, &machine, nickname.as_deref())?]
         }
         Request::Share(changes) => share(node, &changes)?,
         Request::ShowCredits => show_credits(node)?,
@@ -160,7 +167,7 @@ fn submit(
     results: Option<&Path>,
     on: &[String],
 ) -> Result<Vec<Arc<jobs::Job>>> {
-    let only_on = find_workers(node, on)?;
+    let only_on = naming::find_workers(node, on)?;
     if manifests.len() > 1 {
         ensure!(results.is_none(), "each job needs a folder of its own: send them one at a time");
         // Better to know of a mistake before the first of them has started.
@@ -168,39 +175,6 @@ fn submit(
     }
     let start = |manifest: &PathBuf| jobs::start(node, manifest, results, only_on.clone());
     manifests.iter().map(start).collect()
-}
-
-/// Finds the machines that our owner has chosen for a job. They can be this one
-/// and those that we trust.
-fn find_workers(node: &Node, chosen: &[String]) -> Result<BTreeSet<NodeId>> {
-    let trusted = node.ledger.trusted_nodes()?.into_iter().map(|other| (other.id, other.name));
-    let known: Vec<_> = iter::once((node.id, node.name())).chain(trusted).collect();
-    chosen.iter().map(|text| find_worker(text, &known)).collect()
-}
-
-/// Finds a machine by its name, or by its fingerprint if others are called the
-/// same.
-fn find_worker(text: &str, known: &[(NodeId, String)]) -> Result<NodeId> {
-    let is_meant = |(id, name): &&(NodeId, String)| {
-        name.eq_ignore_ascii_case(text) || fingerprint(*id).eq_ignore_ascii_case(text)
-    };
-    let found: Vec<NodeId> = known.iter().filter(is_meant).map(|(id, _)| *id).collect();
-    match found.as_slice() {
-        [id] => Ok(*id),
-        [] => {
-            let names: Vec<&str> = known.iter().map(|(_, name)| name.as_str()).collect();
-            bail!("you trust no machine called \"{text}\": you can choose {}", names.join(" or "))
-        }
-        several => {
-            let fingerprints: Vec<String> = several.iter().copied().map(fingerprint).collect();
-            bail!(
-                "{} machines are called \"{text}\": write the fingerprint of the one that you \
-                 mean, {}, or run \"mulo rename\" on one of them",
-                several.len(),
-                fingerprints.join(" or ")
-            )
-        }
-    }
 }
 
 async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
@@ -369,7 +343,11 @@ fn show_peers(node: &Node) -> Result<Vec<String>> {
         let waking = peer.can_be_woken.then(|| "a job will wake it if it is asleep".into());
         let all = [Some(state), waking, sending, receiving, wrong].into_iter().flatten();
         let all: Vec<String> = all.collect();
-        lines.push(show(&peer.name, &peer.fingerprint, &all.join(", ")));
+        let names = match &peer.own_name {
+            Some(own_name) => format!("{} ({own_name})", peer.name),
+            None => peer.name.clone(),
+        };
+        lines.push(show(&names, &peer.fingerprint, &all.join(", ")));
     }
 
     if peers.iter().any(|peer| !peer.is_trusted) {
@@ -398,10 +376,11 @@ fn trust(node: &Node, other: &str, address: Option<SocketAddr>) -> Result<Vec<St
     let id = net::find(other, around)?;
     ensure!(id != node.id, "this is the fingerprint of this node itself");
     let name = neighbours.get(&id).map_or_else(|| fingerprint(id), |other| other.name.clone());
-    node.ledger.trust(&TrustedNode { id, name: name.clone(), address, waking: None })?;
+    node.ledger.trust(id, &name, address)?;
     node.network.trust_has_changed();
     Ok(vec![format!(
-        "{name} is trusted. If you have not done it yet, run \"mulo trust {}\" there too.",
+        "{} is trusted. If you have not done it yet, run \"mulo trust {}\" there too.",
+        node.name_of(id),
         fingerprint(node.id)
     )])
 }
@@ -543,30 +522,4 @@ fn describe_doubt(name: &str, code: &str, why: &str) -> String {
          reason, such as an old copy of its folder, run \"mulo distrust {code}\" and then \
          \"mulo trust {code}\" to start again."
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::round::tests::someone;
-
-    #[test]
-    fn a_machine_is_found_by_its_name_or_by_its_fingerprint() {
-        let known = [(someone(1), "laptop".into()), (someone(2), "Work PC".into())];
-        for text in ["Work PC", "work pc", &fingerprint(someone(2))] {
-            assert_eq!(find_worker(text, &known).unwrap(), someone(2));
-        }
-        let error = find_worker("tablet", &known).unwrap_err().to_string();
-        let advice = "no machine called \"tablet\": you can choose laptop or Work PC";
-        assert!(error.contains(advice), "{error}");
-    }
-
-    #[test]
-    fn machines_with_the_same_name_are_told_apart_by_their_fingerprints() {
-        let known = [1, 2, 3].map(|number| (someone(number), "pc".to_owned()));
-        let error = find_worker("pc", &known[1..]).unwrap_err().to_string();
-        let [two, three] = [2, 3].map(|number| fingerprint(someone(number)));
-        assert!(error.contains(&format!("you mean, {two} or {three}")), "{error}");
-        assert_eq!(find_worker(&three, &known).unwrap(), someone(3));
-    }
 }

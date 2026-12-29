@@ -8,7 +8,7 @@ use std::time::Duration;
 use iroh::SecretKey;
 use mulo::commands::Request;
 use mulo::job::{UnitFile, WorkUnit};
-use mulo::ledger::{Ledger, TrustedNode};
+use mulo::ledger::Ledger;
 use mulo::merit;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, NodeId};
@@ -273,9 +273,7 @@ fn absurd_credits_leave_a_part_of_the_machine_to_everyone() {
         let mut damage = Damage::new(case);
         let ledger = Ledger::open(Path::new(":memory:"), SecretKey::generate()).unwrap();
         for (friend, id) in friends.iter().zip(ids) {
-            ledger
-                .trust(&TrustedNode { id, name: "friend".into(), address: None, waking: None })
-                .unwrap();
+            ledger.trust(id, "friend", None).unwrap();
             ledger.record_received(id, 100.0).unwrap();
             let mut chain = Chain::default();
             let mut sign = |_| {

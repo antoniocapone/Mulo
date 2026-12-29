@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use mulo::commands::Request;
-use mulo::ledger::TrustedNode;
 use mulo::net::waking::Waking;
 use mulo::quantity::Hours;
 use mulo::settings::Changes;
@@ -113,11 +112,7 @@ async fn only_a_job_that_takes_long_wakes_others_and_only_once() {
     let trust = |hours| {
         let waking = Some(Waking { cards: vec![CARD.parse().unwrap()], hours });
         let id = iroh::SecretKey::from_bytes(&[7; 32]).public();
-        laptop
-            .node
-            .ledger
-            .trust(&TrustedNode { id, name: "pc".into(), address: None, waking: None })
-            .unwrap();
+        laptop.node.ledger.trust(id, "pc", None).unwrap();
         laptop.node.ledger.remember_waking(id, waking.as_ref()).unwrap();
     };
     trust(Hours::Always);

@@ -48,7 +48,7 @@ working together. Version 0.1.0 says nothing about it, which counts as 0:
 | Revision | What is new |
 |---|---|
 | 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
-| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended |
+| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended. [A training that goes on without its requester](#going-on-without-the-requester) |
 
 ## A whole conversation
 
@@ -120,9 +120,66 @@ The conversation above is one that goes well. It may also end in another way:
   `Accept`.
 
 Either side can also leave at any moment. The other one notices and cleans up:
-a worker stops the container, a requester gives the unit to someone else. A node
-that is stopped says goodbye by closing its connections, so nobody takes it for
-one that has failed.
+a worker stops the container, a requester gives the unit to someone else. Only [a
+training that can go on by itself](#going-on-without-the-requester) does so. A
+node that is stopped says goodbye by closing its connections, so nobody takes it
+for one that has failed.
+
+## Going on without the requester
+
+A requester decides about each round of a training. But if one machine at a time
+does all of it, the requester also says how it goes on, in case they lose sight
+of each other. These instructions come with the unit, and here they are together
+with the few other things that matter:
+
+    {"job": "unet-train-5d1c9a02", "round": 3, "run": ["python", "/job/train.py"],
+     "errand": {"rounds": 40, "state": "state.safetensors",
+                "search": {"goal": "lowest loss", "patience": 10, "since": 0,
+                           "best": {"round": 2, "goal": "lowest loss", "value": 0.0595}}}}
+
+This is all that the worker needs: how many rounds there are, which of the results
+the next round starts from, and, if the manifest says what makes a round good, when
+to stop and which state to keep. The code is in [errands.rs](../src/errands.rs).
+
+If the requester is gone, the worker finishes the round, and does those that
+follow in the same way. Whoever closes a conversation without a word about a unit
+no longer wants it, but whoever loses the connection may only be asleep. When the
+two are connected again, the requester asks for all that it does not have:
+
+    requester                                 worker
+
+    Collect {job, from: 4}  ───────────────>
+                                <───────────  StillRunning {round: 9, machine}
+                                <───────────  Screen {all that is there}
+                                <───────────  Screen {what is new there}
+                                <───────────  Rounds [4 to 9, with their results]
+    SendFiles [the ones it is missing]  ───>
+                                <───────────  the results of round 4
+    SendFiles [the one it is missing]  ────>
+                                <───────────  what round 4 has printed
+    and so on, up to round 9
+    checks and saves them
+    Accept {credits}  ─────────────────────>  forgets these rounds
+    closes
+
+If no round is running, the answer begins with `Rounds`. If it is an empty list,
+the next round is for the requester to hand out, as usual. When something went wrong
+there, `Rounds` also has the `problem`. The state is only among the results of
+the last round and of the best one, because nobody needs the others.
+
+The worker keeps everything until it hears `Accept`. If the connection is lost
+before, the requester asks again. If it hears `Refuse {reason}`, it forgets the
+training, and so it does if the requester no longer wants it. A job may have been
+cancelled, or gone on elsewhere, while the two could not talk. So a requester asks
+as soon as they are connected, and every time that this changes:
+
+    ShowErrands  ──────────────────────────>
+                                <───────────  Errands [unet-train-5d1c9a02]
+    Forget [those that it no longer wants]  >
+    closes
+
+The code is in [collecting.rs](../src/collecting.rs) and
+[unwanted.rs](../src/net/unwanted.rs).
 
 ## Showing receipts
 
@@ -287,6 +344,11 @@ Nobody has to believe the other side:
   Python objects can carry code, and Python has many ways to describe them;
 - a worker cannot claim to have worked for longer than the requester waited, nor
   to be faster than any machine, nor that a unit held more memory than it could;
+- the rounds that a worker has done by itself must follow the last one that the
+  requester has, one after the other. All together cannot have taken longer than
+  the time since it got the training. Each is checked like any other result;
+- a worker keeps 50 trainings of the same requester at most, and shows each only to
+  the one that has sent it;
 - a receipt must be signed by the node that shows it, and fit after those that
   it has shown before, unless it is a total. Otherwise, neither what this node
   owes to others nor what they owe to it counts until its receipts make sense
@@ -308,4 +370,6 @@ Nobody can keep the other side waiting forever either:
   before must read them as fast, to see whether they are still whole;
 - a unit waits for 45 seconds at most while another one receives files;
 - a unit is stopped when it reaches its limits, even if the requester has
-  stopped listening.
+  stopped listening;
+- nobody goes on for longer than a day with the training of a requester that does
+  not come back.

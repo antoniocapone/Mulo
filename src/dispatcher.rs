@@ -208,11 +208,12 @@ impl Dispatcher {
     }
 
     /// The machines that are working on a job now. A whole one also has its machine between
-    /// a round and the next, when nothing is running.
+    /// a round and the next, when nothing is running. But if the job waits for that machine
+    /// to come back, nobody can see what is going on there.
     pub fn machines_of(&self, job: &Job) -> BTreeSet<NodeId> {
-        let running = job.runs_on();
+        let (running, is_waiting) = (job.runs_on(), job.progress.report().waiting_for.is_some());
         let between_two_rounds = || self.0.borrow().home_of(job.number).into_iter().collect();
-        if running.is_empty() { between_two_rounds() } else { running }
+        if running.is_empty() && !is_waiting { between_two_rounds() } else { running }
     }
 }
 

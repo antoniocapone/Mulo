@@ -49,7 +49,23 @@ pub async fn move_job(
             chosen.join(" or ")
         ));
     }
+    answer.extend(what_is_given_up(node, &job));
     Ok(answer)
+}
+
+/// If the machine that keeps the job is away, says what becomes of all that it may do in
+/// the meantime. Nobody knows how much this is.
+fn what_is_given_up(node: &Node, job: &Job) -> Option<String> {
+    let keeper = node.jobs.keepers.of(job.number)?;
+    let is_away = !node.network.connected().contains(&keeper.worker);
+    let has_to_come_back = job.only_on() == [keeper.worker].into();
+    let (round, name) = (job.progress.report().rounds_over(), node.name_of(keeper.worker));
+    (is_away && !has_to_come_back).then(|| {
+        format!(
+            "It goes on from round {round}. What {name} may have done since then by itself counts \
+             only if it is back before another machine begins."
+        )
+    })
 }
 
 /// Fails if a job that is running would have to wait there, or to begin from nothing

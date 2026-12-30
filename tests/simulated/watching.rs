@@ -134,7 +134,7 @@ async fn a_script_that_prints_too_fast_slows_nobody_down() {
 
     // Whatever has not arrived is counted.
     let log = fs::read_to_string(log::place(&job.results)).unwrap();
-    let gaps = log.lines().filter_map(|line| line.strip_suffix(" lines are missing here ──"));
+    let gaps = log.lines().filter_map(|line| line.strip_suffix(" lines missing here ──"));
     let missing: usize =
         gaps.map(|line| line.rsplit(' ').next().unwrap().parse::<usize>().unwrap()).sum();
     // Its first line says how many come.

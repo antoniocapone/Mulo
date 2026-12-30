@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 
 use crate::dispatcher::Dispatcher;
+use crate::errands::Errands;
 use crate::files;
 use crate::jobs::Jobs;
 use crate::ledger::Ledger;
@@ -50,6 +51,8 @@ pub struct Node {
     pub jobs: Jobs,
     /// Where the jobs go that only one machine at a time can do.
     pub dispatcher: Dispatcher,
+    /// What this node does for others while they are away.
+    pub errands: Errands,
     /// Who may use the page.
     pub access: Access,
 }
@@ -88,6 +91,7 @@ impl Node {
             runner: Arc::new(runner),
             jobs,
             dispatcher: Dispatcher::default(),
+            errands: Errands::default(),
         }))
     }
 
@@ -95,6 +99,10 @@ impl Node {
     /// goodbye to the other nodes.
     pub async fn close(&self) -> Result<()> {
         self.queue.close();
+        self.errands.forget_everything();
+        // This comes before our jobs stop. Otherwise the machines that work for them would
+        // believe that our owner has cancelled them.
+        self.network.say_goodbye();
         self.jobs.stop_everything().await;
         self.network.close().await;
         self.runner.stop_everything().await

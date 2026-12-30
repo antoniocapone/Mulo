@@ -58,13 +58,14 @@ async fn of_a_machine_that_has_just_begun_only_its_speed_is_known() {
 #[tokio::test]
 async fn nobody_can_say_when_a_job_ends_while_no_machine_works_on_it() {
     let laptop = Machine::doomed("laptop").start().await;
-    for (name, job) in [("pc", UNITS), ("tablet", TRAINING)] {
+    let news = ["pc: this job runs only there", "tablet: it can go on with this job by itself"];
+    for (name, job, news) in [("pc", UNITS, news[0]), ("tablet", TRAINING, news[1])] {
         let machine = Machine::doomed(name).start().await;
         introduce(&laptop, &machine).await;
         let job = laptop.start_job_on(&[name], job).await;
         wait_until("a forecast", || job.time_left().is_some()).await;
         machine.pull_the_plug();
-        wait_until("the news", || has_said(&job, "this job runs only there")).await;
+        wait_until("the news", || has_said(&job, &format!("waiting for {news}"))).await;
         assert_eq!(job.time_left(), None);
         job.cancel();
     }

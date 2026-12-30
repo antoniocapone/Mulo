@@ -25,7 +25,7 @@ pub async fn show_ours(node: &Node, mut after: u32, mut conversation: Conversati
         if are_all {
             tokio::select! {
                 Ok(()) = news.changed() => {}
-                () = conversation.other_side_left() => return Ok(()),
+                _ = conversation.other_side_left() => return Ok(()),
             }
         }
     }

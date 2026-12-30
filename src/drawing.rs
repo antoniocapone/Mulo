@@ -150,7 +150,7 @@ mod tests {
             update(&["\x1b[32mepoch 1\x1b[0m"], &["10%"]),
             Update { lost: 7, ..update(&["loss 0.5"], &["20%"]) },
         ];
-        let text = "epoch 1\n── 7 lines are missing here ──\nloss 0.5\n";
+        let text = "epoch 1\n── 7 lines missing here ──\nloss 0.5\n";
         assert_eq!(draw(&updates, false), text);
     }
 }

@@ -23,6 +23,8 @@ export function showJobs(status) {
     "No job was sent yet. ",
     make("a", { href: "#send" }, "Send one"));
   show(find("job-list"), ...(cards.length ? cards : [none]));
+  find("leaving").textContent = status.leaving ?? "";
+  find("leaving").hidden = !status.leaving;
 }
 
 function card(job, status) {

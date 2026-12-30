@@ -15,6 +15,7 @@ mod damaged_messages;
 mod damaged_results;
 mod dispatching;
 mod dividing;
+mod errands;
 mod forecasts;
 mod jobs;
 mod libraries;

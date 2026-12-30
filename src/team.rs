@@ -30,6 +30,8 @@ const MOST_FAILURES: u32 = 2;
 /// more by then, or the hours in which it lends may have begun. An offer is not
 /// good for longer either, because others may have arrived there.
 const TIME_TO_ASK_AGAIN: Duration = Duration::from_secs(60);
+/// A connection that has just broken may still seem to be there for a moment.
+const TIME_TO_TRY_AGAIN: Duration = Duration::from_millis(300);
 /// However often a worker fails, it does not rest for longer than this.
 const LONGEST_REST: Duration = Duration::from_secs(3600);
 /// A unit may take this many times longer than the ones before it.
@@ -279,6 +281,11 @@ impl Team {
         if !self.members.entry(worker).or_default().is_welcome() {
             return None;
         }
+        if answer.as_ref().is_err_and(net::is_out_of_reach) {
+            // The network may notice it only in a moment. By then, another machine could have
+            // begun with what this one is going to do by itself.
+            self.node.jobs.keepers.lose_sight(self.job.number, worker);
+        }
         match answer {
             Ok(Answer::Yes(granted)) => return Some(granted),
             Ok(Answer::No(reason)) => {
@@ -286,6 +293,12 @@ impl Team {
             }
             // Its owner has just stopped it, so there is nothing wrong with it.
             Err(error) if net::means_goodbye(&error) => self.leave_alone(worker),
+            // It had not begun to do anything for us, so nothing is lost. And it may be back
+            // already, even before we have noticed that it was gone.
+            Err(error) if net::is_out_of_reach(&error) => {
+                let member = self.members.entry(worker).or_default();
+                member.resting_until = Some(Instant::now() + TIME_TO_TRY_AGAIN);
+            }
             Err(error) => self.count_failure(worker, asked_at, &error),
         }
         None

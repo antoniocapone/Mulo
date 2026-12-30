@@ -29,6 +29,7 @@ pub mod merit;
 pub mod power;
 pub mod queue;
 pub mod runner;
+pub mod running;
 pub mod settings;
 pub mod statistics;
 pub mod worker;
@@ -53,13 +54,22 @@ pub mod progress;
 pub mod receipt;
 pub mod recipe;
 pub mod reduce;
+pub mod reporter;
 pub mod requester;
 pub mod round;
 pub mod saving;
 pub mod scheduler;
 pub mod submit;
+pub mod tally;
 pub mod team;
+pub mod training;
 pub mod units;
+
+// Going on with a training while its requester is away.
+pub mod collecting;
+pub mod errands;
+pub mod keepers;
+pub mod leaving;
 
 // Checking what they did.
 pub mod audit;

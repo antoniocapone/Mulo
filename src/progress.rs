@@ -82,6 +82,11 @@ impl Progress {
         });
     }
 
+    /// Nobody is working on any unit now. Those that were running are still to do.
+    pub fn show_nothing_running(&self) {
+        self.0.send_modify(Report::stop_all);
+    }
+
     pub fn show_best(&self, best: BestRound) {
         self.0.send_modify(|report| report.best = Some(best));
     }
@@ -97,11 +102,7 @@ impl Progress {
     /// To be called once, when nothing of the job is running any more.
     pub fn end(&self, end: End) {
         self.0.send_modify(|report| {
-            for unit in report.rounds.iter_mut().flatten() {
-                if matches!(unit, UnitState::RunningOn(_)) {
-                    *unit = UnitState::ToDo;
-                }
-            }
+            report.stop_all();
             if let Some(log) = report.log.take() {
                 // The job is over, so there is nothing to do if this fails.
                 let _ = log.close(&end.to_string());
@@ -154,6 +155,14 @@ impl Report {
         let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
         let is_over = |units: &&Vec<_>| !units.is_empty() && units.iter().all(is_done);
         self.rounds.iter().take_while(is_over).count() as u32
+    }
+
+    fn stop_all(&mut self) {
+        for unit in self.rounds.iter_mut().flatten() {
+            if matches!(unit, UnitState::RunningOn(_)) {
+                *unit = UnitState::ToDo;
+            }
+        }
     }
 
     fn add(&mut self, line: String) {

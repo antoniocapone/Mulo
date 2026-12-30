@@ -16,6 +16,7 @@ use crate::candidates::{self, Candidate, Candidates};
 use crate::desktop;
 use crate::job::Manifest;
 use crate::jobs::{self, Options};
+use crate::leaving;
 use crate::libraries::LibraryName;
 use crate::load::Detail;
 use crate::log;
@@ -319,6 +320,7 @@ fn show_jobs(node: &Node) -> Vec<String> {
         [Some(title), chosen, best, place].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
+    lines.extend(leaving::what_to_expect(node).map(|what| format!("\n{what}")));
     if jobs.iter().any(|job| job.has_ended() && !job.is_done()) {
         lines.push(
             "\nTo go on with a job that failed or was cancelled, run \"mulo resume NUMBER\"."

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::availability::{Availability, on_the_clock};
 use crate::jobs::Job;
+use crate::leaving;
 use crate::ledger::TrustedNode;
 use crate::libraries::LibraryName;
 use crate::load::Detail;
@@ -38,6 +39,8 @@ pub struct Status {
     pub guests: Vec<Guest>,
     pub peers: Vec<Peer>,
     pub jobs: Vec<JobStatus>,
+    /// What becomes of them if this machine is switched off, if any would go on.
+    pub leaving: Option<String>,
 }
 
 /// What this machine has, and how much of it others may use.
@@ -246,6 +249,7 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
         peers: peers(node)?,
         // The latest comes first.
         jobs: jobs.iter().rev().map(|job| job_status(node, &jobs, job, lines_of)).collect(),
+        leaving: leaving::what_to_expect(node),
     })
 }
 

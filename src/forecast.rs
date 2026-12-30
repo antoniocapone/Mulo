@@ -36,10 +36,14 @@ impl Rounds {
     /// One of them is over. Returns when the last one is going to be, if this many
     /// are left.
     pub fn one_is_over(&mut self, left: u32) -> Instant {
-        let now = Instant::now();
-        self.times.push(now - self.last_end);
-        self.last_end = now;
-        now + left * self.usual_time()
+        self.add([self.last_end.elapsed()], left)
+    }
+
+    /// The same for some that were over before we knew. Each has taken so long.
+    pub fn add(&mut self, times: impl IntoIterator<Item = Duration>, left: u32) -> Instant {
+        self.times.extend(times);
+        self.last_end = Instant::now();
+        self.last_end + left * self.usual_time()
     }
 
     /// The middle one of the last few. So one that has taken long, because its
@@ -102,6 +106,16 @@ mod tests {
         advance(MINUTE * 2).await;
         assert_eq!(minutes_until(rounds.one_is_over(8)), 16.0);
         assert_eq!(minutes_until(rounds.one_is_over(0)), 0.0);
+    }
+
+    /// As when a machine has done them without us.
+    #[tokio::test(start_paused = true)]
+    async fn rounds_that_we_have_not_seen_count_for_as_long_as_they_took() {
+        let mut rounds = Rounds::since(Instant::now());
+        advance(MINUTE * 500).await;
+        assert_eq!(minutes_until(rounds.add([MINUTE * 2, MINUTE * 3, MINUTE * 2], 10)), 20.0);
+        advance(MINUTE * 2).await;
+        assert_eq!(minutes_until(rounds.one_is_over(9)), 18.0);
     }
 
     #[tokio::test(start_paused = true)]

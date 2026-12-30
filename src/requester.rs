@@ -2,6 +2,7 @@
 //!
 //! `worker.rs` is the other side of the same conversation.
 
+use std::fmt;
 use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,7 +10,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use tokio::time::{Instant, timeout};
 
-use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::job::{Limits, Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
@@ -23,7 +24,7 @@ use crate::text::{printable, printable_lines};
 
 /// How much longer than its limit a unit may seem to take, because of the time
 /// to start it and to hear from it.
-const DELAYS: Duration = Duration::from_secs(60);
+pub const DELAYS: Duration = Duration::from_secs(60);
 /// Files that travel for longer than this make people wonder what is going on.
 const TIME_TO_WONDER: Duration = Duration::from_secs(5);
 /// How long to wait before saying again how the files are doing.
@@ -74,6 +75,11 @@ impl Delivery {
     /// The result with this name.
     pub fn find(&self, name: &str) -> Option<&UnitFile> {
         self.results.iter().find(|file| file.path == name)
+    }
+
+    /// The files are saved elsewhere, so they can make room for others.
+    pub fn leave_the_store(&mut self) {
+        self._kept = None;
     }
 }
 
@@ -140,17 +146,9 @@ impl GrantedTurn {
             }
         };
 
-        results::check(&results, limits.results)?;
-        let kept = Some(Arc::new(store.reserve(&results)?));
-        let receive = self.conversation.fetch_missing(&results, store);
-        follow(receive, "receiving results", &traffic.receiving, &mut tell).await?;
-        results::refuse_hidden_code(&results, store)?;
         // Nobody can have worked for longer than we have waited.
-        let seconds = seconds.min(started.elapsed().as_secs_f64()).max(0.0);
-        let work = seconds * self.machine.speed;
-        // Nor can a unit have held more than it was allowed.
-        let memory = memory.map(|memory| memory.min(limits.memory));
-        Ok(Delivery { results, work, seconds, memory, outline: None, _kept: kept })
+        let took = (&self.machine, seconds.min(started.elapsed().as_secs_f64()), memory);
+        Ok(receive(results, took, limits, store, &mut self.conversation, tell).await?)
     }
 
     /// Tells the worker that its results are good.
@@ -181,6 +179,30 @@ impl GrantedTurn {
     }
 }
 
+/// Brings the results of a unit into our store, and makes sure that they are of a kind that
+/// we accept. The worker says on which machine it ran, how many seconds it took, and how
+/// much memory.
+pub async fn receive(
+    results: Vec<UnitFile>,
+    (machine, seconds, memory): (&MachineInfo, f64, Option<Size>),
+    limits: &Limits,
+    store: &Arc<Store>,
+    conversation: &mut Conversation,
+    tell: impl FnMut(News),
+) -> Result<Delivery> {
+    results::check(&results, limits.results)?;
+    let kept = Some(Arc::new(store.reserve(&results)?));
+    let traffic = conversation.traffic.clone();
+    let transfer = conversation.fetch_missing(&results, store);
+    follow(transfer, "receiving results", &traffic.receiving, tell).await?;
+    results::refuse_hidden_code(&results, store)?;
+    // It may say something absurd.
+    let seconds = seconds.min(limits.timeout.as_duration().as_secs_f64()).max(0.0);
+    let memory = memory.map(|memory| memory.min(limits.memory));
+    let work = seconds * machine.speed;
+    Ok(Delivery { results, work, seconds, memory, outline: None, _kept: kept })
+}
+
 /// Waits for files to travel. If they take long, says how much is left, and how
 /// fast they go.
 async fn follow<T>(
@@ -203,6 +225,17 @@ async fn follow<T>(
     }
 }
 
+impl fmt::Display for Failure {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Unit(reason) => write!(text, "{reason}"),
+            Failure::Worker(error) => write!(text, "{error:#}"),
+            Failure::TakenBack => TakenBack.fmt(text),
+            Failure::NoRoom => NoRoom.fmt(text),
+        }
+    }
+}
+
 impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Failure {
         if error.is::<TakenBack>() || net::means_goodbye(&error) {
@@ -218,9 +251,7 @@ impl From<anyhow::Error> for Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::job::Limits;
     use crate::machine::Device;
-    use crate::quantity::Size;
     use crate::round::tests::someone;
 
     fn needs() -> Needs {
@@ -256,8 +287,9 @@ mod tests {
         let (answer, mut theirs) = answer_of_a_worker_with(1.0).await;
         let Ok(Answer::Yes(mut turn)) = answer else { panic!("it gives us no turn") };
         let (job, run, files) = ("job".into(), Vec::new(), [].into());
+        let (needs, errand) = (needs(), None);
         let unit =
-            WorkUnit { job, unit: 0, units: 1, round: 0, seed: 0, needs: needs(), run, files };
+            WorkUnit { job, unit: 0, units: 1, round: 0, seed: 0, needs, run, files, errand };
 
         let memory = Some(Size::gigabytes(999));
         let absurd = Outcome::Finished { results: Vec::new(), seconds: 1e6, memory };

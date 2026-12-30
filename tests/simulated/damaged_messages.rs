@@ -5,10 +5,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use iroh::SecretKey;
+use mulo::collecting::Collector;
 use mulo::commands::Request;
+use mulo::errands::RoundDone;
 use mulo::job::{UnitFile, WorkUnit};
+use mulo::keepers::Keeper;
 use mulo::ledger::Ledger;
+use mulo::machine::Device;
 use mulo::merit;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, NodeId};
@@ -16,7 +21,9 @@ use mulo::quantity::Size;
 use mulo::receipt::Chain;
 use mulo::requester::{self, Answer, Delivery, Failure, News};
 use mulo::results;
-use mulo::runner::Outcome;
+use mulo::runner::fake::STATE;
+use mulo::runner::{MachineInfo, Outcome};
+use mulo::saving::ResultsFolder;
 use mulo::screen::Update;
 use mulo::statistics;
 use serde_json::{Value, json};
@@ -25,10 +32,12 @@ use tokio::time::{sleep, timeout};
 
 use crate::damage::Damage;
 use crate::names::{connect_to, say as introduce_as};
-use crate::simulation::{Machine, SimulatedNode, unit_with, wait_until, your_turn};
+use crate::simulation::{Job, Machine, SimulatedNode, unit_with, wait_until, your_turn};
 
 /// So many damaged conversations, introductions and receipts.
 const CASES: u64 = 2000;
+/// The length of the trainings that go on without their requester.
+const ROUNDS: u32 = 4;
 
 /// What one side of a conversation does.
 #[derive(Clone)]
@@ -126,7 +135,25 @@ fn keep(node: &SimulatedNode, path: &str, content: &str) -> UnitFile {
 /// The requester's side of a conversation about a unit with this input.
 fn ask_for_a_unit(elsewhere: &SimulatedNode, input: &str) -> Vec<Step> {
     let file = keep(elsewhere, "in/data/a.txt", input);
-    let unit = WorkUnit { run: vec!["infer".into(), "10".into()], ..unit_with(&[file]) };
+    ask_for(WorkUnit { run: vec!["infer".into(), "10".into()], ..unit_with(&[file]) }, input)
+}
+
+/// The same about a round of a training that goes on when its requester is away.
+fn ask_for_a_training(elsewhere: &SimulatedNode, input: &str, name: &str) -> Vec<Step> {
+    let file = keep(elsewhere, "in/data/a.txt", input);
+    let search = json!({"goal": "lowest loss", "patience": 10, "since": 0, "best": null});
+    let errand = json!({"rounds": ROUNDS, "state": STATE, "search": search});
+    let unit = WorkUnit {
+        job: name.into(),
+        units: 1,
+        run: vec!["measure".into(), "10".into()],
+        errand: serde_json::from_value(errand).unwrap(),
+        ..unit_with(&[file])
+    };
+    ask_for(unit, input)
+}
+
+fn ask_for(unit: WorkUnit, input: &str) -> Vec<Step> {
     vec![
         say(Message::AskForTurn(unit.needs.clone())),
         Step::Listen,
@@ -160,7 +187,8 @@ async fn a_worker_is_ready_for_the_next_unit_whatever_a_requester_says() {
         if let Err(error) = serve(script, silence_after(&mut damage)).await {
             assert_can_be_shown(&format!("{error:#}"), case);
         }
-        assert!(!pc.node.queue.is_used_by_others(), "case {case}");
+        let is_free = || !pc.node.queue.is_used_by_others();
+        wait_until(&format!("the end of case {case}"), is_free).await;
     }
     let before = work_done();
     serve(ask_for_a_unit(&elsewhere, "a good one"), Duration::ZERO).await.unwrap();
@@ -170,6 +198,78 @@ async fn a_worker_is_ready_for_the_next_unit_whatever_a_requester_says() {
     let hash = "0".repeat(64).parse().unwrap();
     let largest = UnitFile { path: "in/all".into(), hash, size: Size::gigabytes(1).0 };
     assert!(pc.node.store.reserve(&[largest]).is_ok());
+}
+
+/// The requester's side of a conversation about all that was done without it.
+fn collect(name: &str, from: u32) -> Vec<Step> {
+    let mut script = vec![say(Message::Collect { job: name.into(), from }), Step::Listen];
+    // For each round its results, and then what it has printed.
+    script.extend((0..2 * (ROUNDS - from)).map(|_| say(Message::SendFiles(Vec::new()))));
+    script.push(say(Message::Accept { credits: 1.0 }));
+    script
+}
+
+/// It must neither get stuck nor keep anything for ever, whatever its friend wants.
+#[tokio::test(start_paused = true)]
+async fn a_machine_that_goes_on_alone_survives_whatever_its_requester_says() {
+    let pc = Machine::named("pc").start_alone().await;
+    let elsewhere = Machine::named("elsewhere").start_alone().await;
+    // It is not connected, so its trainings go on alone at once.
+    let friend: NodeId = SecretKey::generate().public();
+    let serve = async |script| {
+        let (ours, theirs) = conversation();
+        let answer = net::answer(&pc.node, friend, ours);
+        tokio::join!(answer, play(script, theirs, Duration::ZERO)).0
+    };
+    let find = |name: &str| pc.node.errands.find(friend, name);
+    let mut were_done = 0;
+    // Each of them leaves many files in the store, which gets slower.
+    let cases = CASES / 4;
+    for case in 0..cases {
+        let (mut damage, name) = (Damage::new(case), format!("training-{case}"));
+        let mut order = ask_for_a_training(&elsewhere, &format!("the input of case {case}"), &name);
+        let mut question = collect(&name, 1);
+        // Either what it has to do makes no sense, or the question how far it has got.
+        let spoiled = if damage.happens(0.5) { &mut order } else { &mut question };
+        spoil(&mut damage, spoiled);
+        for script in [order, question] {
+            if let Err(error) = serve(script).await {
+                assert_can_be_shown(&format!("{error:#}"), case);
+            }
+            // Time for some rounds. It could be asked for four billions.
+            sleep(Duration::from_millis(50)).await;
+        }
+        were_done += u32::from(find(&name).is_some_and(|errand| errand.rounds_done() == ROUNDS));
+        pc.node.errands.forget_everything();
+        let is_free = || !pc.node.queue.is_used_by_others();
+        wait_until(&format!("the end of case {case}"), is_free).await;
+    }
+    assert!(were_done > cases as u32 / 2, "only {were_done} got to the end");
+
+    serve(ask_for_a_training(&elsewhere, "a good one", "good")).await.unwrap();
+    let is_done = || find("good").is_some_and(|errand| errand.rounds_done() == ROUNDS);
+    wait_until("the good one", is_done).await;
+    serve(collect("good", 1)).await.unwrap();
+    pc.node.errands.forget_everything();
+    let hash = "0".repeat(64).parse().unwrap();
+    let largest = UnitFile { path: "in/all".into(), hash, size: Size::gigabytes(1).0 };
+    assert!(pc.node.store.reserve(&[largest]).is_ok(), "something is still reserved");
+}
+
+/// Each of them takes a little memory, and may fill the disk.
+#[tokio::test(start_paused = true)]
+async fn a_friend_cannot_leave_more_trainings_than_a_machine_can_keep() {
+    let pc = Machine::named("pc").start_alone().await;
+    let friend: NodeId = SecretKey::generate().public();
+    for number in 0..60 {
+        let (ours, theirs) = conversation();
+        let script = ask_for_a_training(&pc, "the input", &format!("training-{number}"));
+        // The file is there already, so there is nothing to send.
+        let script = script.into_iter().filter(|step| !matches!(step, Step::Send(_))).collect();
+        let answer = net::answer(&pc.node, friend, ours);
+        tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
+    }
+    assert_eq!(pc.node.errands.names_of(friend).len(), 50);
 }
 
 /// The worker's side of a conversation about a unit with this input.
@@ -233,6 +333,92 @@ async fn a_requester_accepts_only_what_makes_sense_whatever_a_worker_says() {
             Err(Failure::TakenBack | Failure::NoRoom) => {}
         }
     }
+}
+
+/// The worker's side of a conversation about all that it has done alone. The first of its
+/// rounds is still running when they meet again.
+fn give_back(elsewhere: &SimulatedNode, case: u64) -> Vec<Step> {
+    let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed: 100.0 };
+    let show = |line: String| Update { lost: 0, lines: vec![line], unfinished: Vec::new() };
+    let running = Message::StillRunning { round: 1, machine: machine.clone() };
+    let mut script = vec![Step::Listen, say(running), say(Message::Screen(show("one".into())))];
+    let (mut done, mut files) = (Vec::new(), Vec::new());
+    for round in 1..ROUNDS {
+        let metrics = format!("{{\"loss\": {round}.{case}}}");
+        let state = format!("the state of round {round} in case {case}");
+        let printed = serde_json::to_string(&show(format!("{round} of {case}"))).unwrap();
+        let results =
+            vec![keep(elsewhere, "metrics.json", &metrics), keep(elsewhere, STATE, &state)];
+        files.extend([Step::Listen, Step::Send((metrics + &state).into())]);
+        files.extend([Step::Listen, Step::Send(printed.clone().into())]);
+        let printed = keep(elsewhere, "printed", &printed);
+        let machine = machine.clone();
+        done.push(RoundDone { round, machine, results, seconds: 1.0, memory: None, printed });
+    }
+    script.push(say(Message::Rounds { done, problem: None }));
+    script.extend(files);
+    script.push(Step::Listen);
+    script
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_rounds_that_make_sense_are_collected_whatever_a_worker_says() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let elsewhere = Machine::named("elsewhere").start_alone().await;
+    let (node, worker) = (&laptop.node, SecretKey::generate().public());
+    node.ledger.trust(worker, "pc", None).unwrap();
+    // It waits for the pc, which is not there. So nobody else changes its folder.
+    let work = format!("kind = \"rounds\"\nrounds = {ROUNDS}\nunits = 1\nstate = \"{STATE}\"");
+    let (run, limits) = (r#"["measure", "10"]"#, "timeout = \"5m\"");
+    let job = laptop.start_job_on(&["pc"], Job { run, work: &work, limits, verify: "" }).await;
+    let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone()).unwrap();
+    let keeper = Keeper {
+        worker,
+        name: "training".into(),
+        since: Utc::now() - Duration::from_secs(3600),
+        is_ready: true,
+        known_at: None,
+        is_given_up: false,
+    };
+    let collect = async |script| {
+        let (ours, theirs) = conversation();
+        let mut halfway = None;
+        let mut collector = Collector {
+            node,
+            job: &job,
+            keeper: &keeper,
+            results: &results,
+            halfway: &mut halfway,
+        };
+        tokio::join!(collector.collect(1, ours), play(script, theirs, Duration::ZERO)).0
+    };
+    let good = collect(give_back(&elsewhere, CASES)).await.unwrap().unwrap();
+    assert_eq!(good.rounds.len() as u32, ROUNDS - 1);
+    let mut were_collected = 0;
+    for case in 0..CASES / 4 {
+        let mut damage = Damage::new(case);
+        let mut script = give_back(&elsewhere, case);
+        spoil(&mut damage, &mut script);
+        match collect(script).await {
+            Ok(Some(collected)) => {
+                were_collected += 1;
+                let numbers = collected.rounds.iter().map(|(round, _)| *round);
+                assert!(numbers.eq((1..ROUNDS).take(collected.rounds.len())), "case {case}");
+                for Delivery { results, work, seconds, .. } in
+                    collected.rounds.iter().map(|(_, opinion)| &opinion.delivery)
+                {
+                    results::check(results, job.manifest.limits.results).unwrap();
+                    assert!(work.is_finite() && *work >= 0.0, "case {case}: {work}");
+                    assert!((0.0..=300.0).contains(seconds), "case {case}: {seconds}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => assert_can_be_shown(&format!("{error:#}"), case),
+        }
+        let said = job.progress.report().lines.iter().cloned().collect::<Vec<_>>();
+        said.iter().for_each(|line| assert_can_be_shown(line, case));
+    }
+    assert!(were_collected > 50, "only {were_collected} of them");
 }
 
 #[tokio::test]

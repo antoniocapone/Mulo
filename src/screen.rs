@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::last_lines::{LastLines, MOST_LINES};
 use crate::pen::{MOST_ROWS, Pen};
+use crate::quantity::count;
 use crate::text::{coloured, printable};
 
 /// A progress bar seems to move without a pause even if we look at it only this often.
@@ -159,9 +160,18 @@ impl Update {
         Update { lost: self.lost.min(MOST_LOST), lines, unfinished }
     }
 
+    /// The same without so many lines, for someone who has seen them before.
+    pub fn without_first(mut self, lines: usize) -> Update {
+        let lost = self.lost.min(lines);
+        self.lost -= lost;
+        self.lines.drain(..(lines - lost).min(self.lines.len()));
+        self
+    }
+
     /// Its lines, after a word about those that are missing.
     pub fn lines_with_gap(&self) -> impl Iterator<Item = String> {
-        let gap = (self.lost > 0).then(|| note(&format!("{} lines are missing here", self.lost)));
+        let lines = |lost: usize| count(lost as u64, "line");
+        let gap = (self.lost > 0).then(|| note(&format!("{} missing here", lines(self.lost))));
         gap.into_iter().chain(self.lines.iter().cloned())
     }
 }
@@ -268,7 +278,7 @@ mod tests {
         assert_eq!((update.lost, update.lines.len()), (2 * MOST_LINES, MOST_LINES));
         assert_eq!(update.lines[0], (2 * MOST_LINES).to_string());
         let shown: Vec<_> = update.lines_with_gap().take(2).collect();
-        assert_eq!(shown, [note("2000 lines are missing here"), "2000".into()]);
+        assert_eq!(shown, [note("2000 lines missing here"), "2000".into()]);
 
         // Whoever watches this on another machine has missed them too, and maybe some more.
         let elsewhere = Screen::default();
@@ -278,6 +288,16 @@ mod tests {
         assert_eq!((copy.lost, copy.lines.len()), (2 * MOST_LINES + 1, MOST_LINES));
         elsewhere.show(lines(&["last"]), Vec::new());
         assert_eq!(elsewhere.after(seen).0.lines, ["last"]);
+    }
+
+    #[test]
+    fn whoever_comes_back_does_not_see_the_same_lines_again() {
+        let all = Update { lost: 2, lines: lines(&["three", "four"]), unfinished: lines(&["5%"]) };
+        assert_eq!(all.clone().without_first(0), all);
+        assert_eq!(all.clone().without_first(1).lost, 1);
+        assert_eq!(all.clone().without_first(2), update(&["three", "four"], &["5%"]));
+        assert_eq!(all.clone().without_first(3), update(&["four"], &["5%"]));
+        assert_eq!(all.without_first(9), update(&[], &["5%"]), "a bar is always worth a look");
     }
 
     /// A program may change its progress bar thousands of times a second.

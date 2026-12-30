@@ -20,7 +20,8 @@ use crate::progress::{Report, UnitState};
 use crate::saving;
 use crate::text::printable;
 
-const FILE: &str = "metrics.json";
+/// The result with the numbers.
+pub const FILE: &str = "metrics.json";
 // Other machines have written these files, so they may be absurd. Nobody reads
 // more than this anyway.
 const LARGEST_FILE: u64 = 64 << 10;
@@ -132,6 +133,11 @@ pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
         sum += number;
     }
     Ok(sum / f64::from(units))
+}
+
+/// One of the metrics in a file of this kind, if it is there and is a number.
+pub fn number_in(file: &Path, name: &str) -> Option<f64> {
+    read_file(file).ok()?.get(name)?.as_number()
 }
 
 /// The round and the number of each of these units. The round is missing if the

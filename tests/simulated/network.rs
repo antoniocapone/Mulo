@@ -3,14 +3,19 @@
 use std::fs;
 use std::time::Duration;
 
-use iroh::Endpoint;
 use iroh::endpoint::presets;
+use iroh::{Endpoint, SecretKey};
 use mulo::commands::{Request, answer};
-use mulo::net::{Problem, fingerprint};
+use mulo::net::{Problem, WITH_ERRANDS, fingerprint};
 use mulo::quantity::Size;
 use mulo::settings::Changes;
 use mulo::status::{self, PeerState};
 
+use tokio::runtime::Runtime;
+use tokio::time::Instant;
+
+use crate::names::{OLD_VERSION, connect_again, connect_to, say};
+use crate::notices::wait_to_be_asked;
 use crate::simulation::{Job, Machine, has_said, introduce, unit_with, wait_until};
 
 /// Eight units of half a second each, on the machines used here.
@@ -43,6 +48,45 @@ async fn machines_of_similar_speed_train_together() {
     };
     let job = laptop.submit(training).await.unwrap();
     assert_eq!((job.units_started_on("laptop"), job.units_started_on("pc")), (2, 2));
+}
+
+/// We may not have noticed, for example because this computer has slept.
+#[tokio::test]
+async fn a_machine_that_connects_again_had_lost_us() {
+    let laptop = Machine::named("laptop").start().await;
+    let network = &laptop.node.network;
+    let before = Instant::now();
+    let (us, _first) = connect_to(&laptop).await;
+    wait_until("the first connection", || network.connected().contains(&us.id())).await;
+    assert!(!network.was_lost_since(us.id(), before));
+    let _second = connect_again(&us, &laptop).await;
+    wait_until("the second one", || network.was_lost_since(us.id(), before)).await;
+}
+
+/// Every time it is back before we have noticed that it was gone, and our question is lost.
+#[tokio::test]
+async fn a_machine_that_loses_a_question_is_asked_again_at_once() {
+    let laptop = Machine::doomed("laptop").start().await;
+    let key = SecretKey::generate();
+    laptop.node.ledger.trust(key.public(), "pc", None).unwrap();
+    let connect = async || {
+        let power = Runtime::new().unwrap();
+        let us = Endpoint::builder(presets::Minimal).secret_key(key.clone());
+        let us = power.spawn(us.bind()).await.unwrap().unwrap();
+        let connection = connect_again(&us, &laptop).await;
+        (power, us, connection)
+    };
+
+    let mut pc = connect().await;
+    let job = laptop.start_job_on(&["pc"], LONG_JOB).await;
+    for _ in 0..3 {
+        let _question = wait_to_be_asked(&pc.2).await;
+        pc.0.shutdown_background();
+        pc = connect().await;
+    }
+    wait_to_be_asked(&pc.2).await;
+    assert!(!has_said(&job, "not using pc"), "{:?}", job.progress.report().lines);
+    pc.0.shutdown_background();
 }
 
 #[tokio::test]
@@ -258,4 +302,21 @@ async fn a_node_that_is_no_longer_trusted_is_cut_off() {
     let problem = || laptop.node.network.problem_with(pc.node.id);
     let is_cut_off = || !laptop.is_connected_to(&pc) && !pc.is_connected_to(&laptop);
     wait_until("the laptop to be cut off", || problem().is_some() && is_cut_off()).await;
+}
+
+/// Otherwise a training would lose its machine whenever the two meet again.
+#[tokio::test]
+async fn whoever_has_said_nothing_yet_is_not_taken_for_an_old_version() {
+    let laptop = Machine::named("laptop").start().await;
+    let (us, connection) = connect_to(&laptop).await;
+    let network = &laptop.node.network;
+    let seems_old = || !network.may_know(us.id(), WITH_ERRANDS);
+    wait_until("the laptop to know us", || network.connected().contains(&us.id())).await;
+    assert!(!seems_old());
+    say(&connection, OLD_VERSION).await;
+    wait_until("the laptop to hear it", seems_old).await;
+
+    connection.close(0_u32.into(), b"");
+    wait_until("the laptop to notice", || network.connected().is_empty()).await;
+    assert!(!seems_old(), "it may come back with another version");
 }

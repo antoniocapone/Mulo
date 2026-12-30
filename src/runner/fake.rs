@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -62,6 +63,10 @@ pub enum Behaviour {
     AddsNoise,
     /// Does all the work, but says that its machine is ten times faster.
     ExaggeratesItsSpeed,
+    /// Sends random numbers from this round on.
+    HonestUntil(u32),
+    /// Cannot do this round, nor those after it.
+    BreaksDownAt(u32),
 }
 
 pub struct FakeRunner {
@@ -71,6 +76,8 @@ pub struct FakeRunner {
     pub python: String,
     /// A step of the fake training is worth one credit.
     pub speed: f64,
+    /// How many units it has begun so far.
+    pub begun: AtomicU32,
 }
 
 #[async_trait]
@@ -79,6 +86,10 @@ impl Runner for FakeRunner {
         let program = unit.run.first().context("no program to run")?;
         let steps = unit.run.get(1).map_or(Ok(0), |steps| steps.parse::<u32>())?;
         let limits = &unit.needs.limits;
+        self.begun.fetch_add(1, Ordering::Relaxed);
+        let is_broken =
+            matches!(self.behaviour, Behaviour::BreaksDownAt(round) if unit.round >= round);
+        ensure!(!is_broken, "the disk is broken");
         let mut writer = Writer::on(screen.clone());
         writer.write(format!("{program}: {steps} steps\n").as_bytes());
         if let Some(library) = unit.run.get(2)
@@ -202,7 +213,11 @@ impl FakeRunner {
         let start =
             read_state(&self.store, &unit.files, "in/state/")?.unwrap_or(vec![0.0; WEIGHTS]);
         let mut weights = start.clone();
-        let steps = if self.behaviour == Behaviour::DoesHalfTheWork { steps / 2 } else { steps };
+        let behaviour = match self.behaviour {
+            Behaviour::HonestUntil(round) if unit.round >= round => Behaviour::InventsTheResult,
+            other => other,
+        };
+        let steps = if behaviour == Behaviour::DoesHalfTheWork { steps / 2 } else { steps };
 
         let mut noise = random(&format!("{} {} {}", unit.seed, unit.round, unit.unit));
         let target = target();
@@ -214,7 +229,7 @@ impl FakeRunner {
         let mut rounding = random(&self.kind);
         weights.iter_mut().for_each(|weight| *weight += rounding.random_range(-0.01..0.01));
 
-        match self.behaviour {
+        match behaviour {
             Behaviour::SkipsTheWork => weights = start,
             Behaviour::InventsTheResult => {
                 weights.fill_with(|| rand::rng().random_range(-1.0..1.0));

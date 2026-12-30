@@ -69,6 +69,8 @@ its author has to do for this.
 ## What it does not find
 
 - **Two workers that agree to lie in the same way.** They confirm each other.
+- **Whoever has worked while you were away.** Nobody gives a second opinion on [those
+  rounds](share.md#switch-your-machine-off), so there is only the job's own check.
 - **Someone who works less without doing harm**, if only the job's own check
   looks at the result. It can tell whether a training has helped, but not how
   many steps were made.

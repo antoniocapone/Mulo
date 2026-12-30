@@ -20,6 +20,8 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | state | What one round leaves to the next, such as a network's weights |
 | recipe | What a job was made from: its scripts, and a manifest that sends them again |
 | screen | What a script shows while it runs, as a terminal would |
+| errand | A training that a requester has left on a worker, which can go on with it alone |
+| keeper | The worker that has such an errand of ours |
 | offer | What a worker says that it could do for a unit, without promising it |
 | turn | Permission to run one unit on a worker |
 | credit | The work of a billion multiplications |
@@ -64,19 +66,22 @@ results, before its first unit starts. It can also tell what differs between the
 recipes of two jobs, for whoever compares them.
 
 **3. The job becomes units, and the scheduler runs them.**
-[submit.rs](../src/submit.rs) goes through the job one round after the other.
+[submit.rs](../src/submit.rs) begins the job, and
+[training.rs](../src/training.rs) goes through its rounds, one after the other.
 [units.rs](../src/units.rs) splits a round into its units, and divides the data
 among them if the manifest says so. `run_round` in
 [scheduler.rs](../src/scheduler.rs) is the heart of the program: it hands out
 the units of a round and collects what comes back. [team.rs](../src/team.rs)
 knows the workers: it asks them for turns, and leaves out those that cannot
-help, or that our owner has not chosen for this job. [round.rs](../src/round.rs)
-knows the units: which ones are done, running or still to do. The next one goes to
-the worker that would be the first to finish it. Whoever has one already counts as
-slower, so machines that are almost as fast get one each. A worker gets again the
-units that it had in earlier rounds, if possible, because it already has their
-files. From how long the units and rounds so far have taken,
-[forecast.rs](../src/forecast.rs) works out when the job is going to end.
+help, or that our owner has not chosen for this job. [tally.rs](../src/tally.rs)
+counts what each of them has done, for the price and the payment.
+[round.rs](../src/round.rs) knows the units: which ones are done, running or
+still to do. The next one goes to the worker that would be the first to finish
+it. Whoever has one already counts as slower, so machines that are almost as
+fast get one each. A worker gets again the units that it had in earlier rounds,
+if possible, because it already has their files. From how long the units and
+rounds so far have taken, [forecast.rs](../src/forecast.rs) works out when the
+job is going to end.
 
 If a round has a single unit, only one machine at a time can work on the job. How
 Mulo chooses it is explained [below](#where-a-whole-job-goes).
@@ -84,7 +89,8 @@ Mulo chooses it is explained [below](#where-a-whole-job-goes).
 **4. Requester and worker talk.** There is one conversation for each unit.
 [requester.rs](../src/requester.rs) is our side, [worker.rs](../src/worker.rs)
 is the other, and [protocol.rs](../src/net/protocol.rs) holds what they can
-say. [protocol.md](protocol.md) shows a whole conversation.
+say. [protocol.md](protocol.md) shows a whole conversation. What we hear about a
+unit goes to its [reporter.rs](../src/reporter.rs), which tells our owner.
 
 `talk_to` in [node.rs](../src/node.rs) opens the conversation. The machine that
 sent the job is a worker too, and is spoken to in the same way, only through
@@ -114,7 +120,7 @@ of [saving.rs](../src/saving.rs). So a job that is cancelled, or that fails,
 keeps what was ready. If the units say how good their results are,
 [metrics.rs](../src/metrics.rs) puts it all in one table for our owner.
 
-**9. The round ends.** Back in `submit.rs`, [reduce.rs](../src/reduce.rs)
+**9. The round ends.** Back in `training.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
 This needs states with the same tensors, so `look_for_misfits` in `scheduler.rs`
 has already let others do the units whose state did not fit. The average is
@@ -184,6 +190,44 @@ there, because then the round that is running would be lost for nothing. Then th
 hears about the choice: `scheduler.rs` gives to others what runs on the machines that
 are left out, and all the rest stays as it is.
 
+## Going on without the requester
+
+A whole training goes on even if whoever sent it is switched off. As long as the
+requester is there, it decides about every round, as above. The rest only begins when
+the two lose sight of each other.
+
+**On the worker's side:**
+
+1. With each round come the instructions for those that follow. `begin` in
+   [errands.rs](../src/errands.rs) keeps them as an errand.
+2. The unit runs in [running.rs](../src/running.rs), apart from the conversation about
+   it. So `worker.rs` can lose the conversation without stopping the unit. It stops it if
+   the requester closes the conversation, because then it no longer wants the unit.
+3. `look_after` waits for the end of the round. If the requester is out of reach, it
+   gets the next one ready, waits for a turn in the queue like anyone else, and runs it.
+   It ends the training in the same cases as the requester would, with the same code in
+   `best.rs`.
+
+**On our side:**
+
+1. [keepers.rs](../src/keepers.rs) knows which worker has the errand for a job, and when
+   we last knew all that it had done. The diary knows the first of the two as well, so a
+   node that starts again asks the right one.
+2. If we have lost sight of the keeper since then, `catch_up` in `training.rs` comes
+   before the next round is given to anyone. It waits for the keeper.
+   [presence.rs](../src/net/presence.rs) works out whether it was the keeper that left or
+   us, from whether this computer has slept and still has its place in the network. Only
+   if it was the keeper, others go on after a minute.
+3. [collecting.rs](../src/collecting.rs) follows the round that is running there, and
+   brings the results of the others. `take` in `training.rs` checks them, writes them in
+   the diary all at once, and pays for them. Only then the worker forgets them.
+
+The two may disagree about what is still to do, for example because we have cancelled the
+job while the worker was away. So whenever they meet,
+[unwanted.rs](../src/net/unwanted.rs) tells it what to forget.
+[leaving.rs](../src/leaving.rs) tells our owner which jobs would go on without this
+machine.
+
 ## Watching a script
 
 What a script prints takes this way from its container to whoever is looking:
@@ -197,7 +241,7 @@ What a script prints takes this way from its container to whoever is looking:
    still change. Whoever reads does so at their own pace, and gets to know how many
    lines they have missed.
 4. `worker.rs` reads the screen of its unit, and tells the requester what is new.
-5. `scheduler.rs` writes the lines that have ended in the log of the job, and shows
+5. `reporter.rs` writes the lines that have ended in the log of the job, and shows
    everything in its [terminal](../src/terminal.rs). There is a screen for each unit
    that runs at the same time as others, and the next unit goes on below.
 6. [watching.rs](../src/watching.rs) passes a screen on to `mulo watch`, which draws it
@@ -547,6 +591,9 @@ them. Our owner may also choose other machines, or split the rest in another way
 | What happens | What the scheduler does |
 |---|---|
 | A worker disappears | Its unit goes back to the ones still to do. Once the worker is back, it helps again |
+| The worker that does a whole training disappears | The job waits for it for a minute, because it may [be going on](#going-on-without-the-requester). Then it goes on elsewhere, unless our owner has chosen that machine |
+| We are switched off, asleep or without a network | The same worker goes on by itself, for a day at most. When we are back, we collect what it has done |
+| What a worker has done by itself is wrong | None of it counts, and the job goes on from the last round that we had |
 | A worker fails twice in a row | It gets nothing for a minute, and the reason is shown. Each time that it fails again, it rests for twice as long, up to an hour |
 | A worker gives a wrong result | It gets no more units of this job. Its unconfirmed units are done again, and it loses its credit |
 | A worker is there, but stuck | The same as if it had failed, once a time limit has passed |

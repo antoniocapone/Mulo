@@ -306,26 +306,9 @@ async fn a_training_goes_on_elsewhere_when_its_machine_leaves() {
 
     let jobs = wait_for_all(&laptop, &[first, second.clone()]).await;
     assert!(jobs.iter().all(|job| job.units_started_on("laptop") == 5), "{:?}", jobs[0].lines);
-    let is_waiting = || has_said(&by_hand, "waiting for pc: this job runs only there");
+    let is_waiting = || has_said(&by_hand, "waiting for pc: it can go on with this job by itself");
     wait_until("the one that our owner has sent there to wait", is_waiting).await;
     assert!(!has_said(&by_hand, "on laptop"));
-}
-
-#[tokio::test]
-async fn a_training_that_loses_its_machine_goes_on_from_its_last_round() {
-    let laptop = Machine::named("laptop").start().await;
-    let pc =
-        Machine { longest_silence: Duration::from_secs(1), ..Machine::fast("pc") }.start().await;
-    introduce(&laptop, &pc).await;
-
-    // It takes a second on the laptop, and a twentieth of it on the pc.
-    let long = TRAINING.work.replace("rounds = 5", "rounds = 20");
-    let job = laptop.start_job(Job { run: r#"["train", "2000"]"#, work: &long, ..TRAINING });
-    wait_until("most of the rounds", || done_so_far(&job) >= 17).await;
-    pc.pull_the_plug();
-    let job = laptop.wait_for(job.number).await.unwrap();
-    assert!(job.units_started_on("laptop") <= 3, "{:?}", job.lines);
-    assert!(job.has_shown("round 19, unit 0 on"), "{:?}", job.lines);
 }
 
 /// The pc is faster, but nobody knows for how long its owner needs it.

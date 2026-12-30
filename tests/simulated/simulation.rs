@@ -5,7 +5,9 @@ use std::fs;
 use std::future::ready;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
@@ -13,6 +15,7 @@ use mulo::backup;
 use mulo::commands::{self, Request, Submission};
 use mulo::control;
 use mulo::dispatcher::Dispatcher;
+use mulo::errands::Errands;
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs, Options};
 use mulo::ledger::History;
@@ -39,6 +42,10 @@ use tokio::sync::{broadcast, watch};
 
 /// Far longer than any job in these tests takes.
 const LONGEST_JOB: Duration = Duration::from_secs(60);
+/// How many threads each machine has.
+const THREADS: usize = 2;
+/// After this time nobody waits any more for a machine that has lost its power.
+const TIME_TO_BE_FORGOTTEN: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy)]
 pub struct Machine {
@@ -70,6 +77,7 @@ pub struct SleepingMachine {
 
 pub struct SimulatedNode {
     pub node: Arc<Node>,
+    runner: Arc<FakeRunner>,
     machine: Machine,
     /// Every machine has a runtime of its own. Without it nothing in the node
     /// moves any more, as when a real machine loses power.
@@ -134,12 +142,17 @@ impl Machine {
 
     /// Starts a machine that finds in this folder what it had left there.
     async fn start_in(self, folder: Arc<TempDir>) -> SimulatedNode {
-        let runtime =
-            runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-        let node = runtime.spawn(self.build_node(folder.path().to_owned())).await.unwrap();
+        let runtime = runtime::Builder::new_multi_thread()
+            .worker_threads(THREADS)
+            .enable_all()
+            .build()
+            .unwrap();
+        let build = self.build_node(folder.path().to_owned());
+        let (node, runner) = runtime.spawn(build).await.unwrap();
         runtime.spawn(net::run(node.clone()));
-        let handle = runtime.handle().clone();
-        let node = SimulatedNode { node, machine: self, runtime: Some(runtime), handle, folder };
+        let (machine, handle) = (self, runtime.handle().clone());
+        let runtime = Some(runtime);
+        let node = SimulatedNode { node, runner, machine, runtime, handle, folder };
         node.go_on_with_old_jobs();
         node
     }
@@ -148,12 +161,12 @@ impl Machine {
     /// pass at once. It has no contact with others.
     pub async fn start_alone(self) -> SimulatedNode {
         let folder = Arc::new(tempfile::tempdir().unwrap());
-        let node = self.build_node(folder.path().to_owned()).await;
+        let (node, runner) = self.build_node(folder.path().to_owned()).await;
         let handle = runtime::Handle::current();
-        SimulatedNode { node, machine: self, runtime: None, handle, folder }
+        SimulatedNode { node, runner, machine: self, runtime: None, handle, folder }
     }
 
-    async fn build_node(self, folder: PathBuf) -> Arc<Node> {
+    async fn build_node(self, folder: PathBuf) -> (Arc<Node>, Arc<FakeRunner>) {
         let settings = Settings {
             name: self.name.into(),
             cpus: self.cpus,
@@ -185,13 +198,14 @@ impl Machine {
             has_battery: self.kind.contains("laptop"),
         };
         let store = Arc::new(Store::open(folder.join("files"), settings.cache).unwrap());
-        let runner = FakeRunner {
+        let runner = Arc::new(FakeRunner {
             store: store.clone(),
             behaviour: self.behaviour,
             kind: self.kind.into(),
             python: self.python.into(),
             speed: self.speed,
-        };
+            begun: AtomicU32::new(0),
+        });
         let (key, ledger) = node::open_identity(&folder).unwrap();
         let (id, access, ledger) = (key.public(), Access::new(&key), Arc::new(ledger));
         let name = watch::Sender::new(settings.name.clone());
@@ -202,7 +216,7 @@ impl Machine {
         let (listens, longest_silence) = (Some(self.listens), self.longest_silence);
         let options = NetworkOptions { port: 0, discover: false, longest_silence, cards, listens };
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
-        Arc::new(Node {
+        let node = Node {
             id,
             gauges: Gauges::new(self.ask_gpu),
             network: Network::start(key, name.subscribe(), &options).await.unwrap(),
@@ -214,11 +228,13 @@ impl Machine {
             store,
             ledger: ledger.clone(),
             queue: Queue::new(id, ledger, settings),
-            runner: Arc::new(runner),
+            runner: runner.clone(),
             jobs,
             dispatcher: Dispatcher::default(),
+            errands: Errands::default(),
             access,
-        })
+        };
+        (Arc::new(node), runner)
     }
 }
 
@@ -376,6 +392,11 @@ impl SimulatedNode {
         self.node.name_of(other.node.id)
     }
 
+    /// How many units it has begun since it was switched on, for whoever.
+    pub fn units_begun(&self) -> u32 {
+        self.runner.begun.load(Ordering::Relaxed)
+    }
+
     pub fn is_connected_to(&self, other: &SimulatedNode) -> bool {
         self.node.network.connected().contains(&other.node.id)
     }
@@ -386,9 +407,23 @@ impl SimulatedNode {
         self.handle.spawn(async move { node.close().await }).await.unwrap().unwrap();
     }
 
+    /// Nothing in the machine moves for this long, as in a computer that is suspended.
+    pub fn freeze(&self, time: Duration) {
+        let (stopped, end) = (Arc::new(AtomicUsize::new(0)), Instant::now() + time);
+        // Whichever thread takes one of these is busy until the end.
+        while stopped.load(Ordering::SeqCst) < THREADS {
+            let stopped = stopped.clone();
+            self.handle.spawn(async move {
+                stopped.fetch_add(1, Ordering::SeqCst);
+                thread::sleep(end.saturating_duration_since(Instant::now()));
+            });
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Switches the machine off without any warning.
     pub fn pull_the_plug(self) {
-        drop(self);
+        self.fall_asleep();
     }
 
     /// The same, but then someone switches it on again.
@@ -398,14 +433,18 @@ impl SimulatedNode {
 
     /// To the others, a machine that is asleep looks like one that is off.
     pub fn fall_asleep(self) -> SleepingMachine {
+        // A program that ends closes its conversations, and the others would hear it. One
+        // that has lost its power says nothing.
+        if self.runtime.is_some() {
+            self.freeze(TIME_TO_BE_FORGOTTEN);
+        }
+        self.node.lock.unlock().unwrap();
         SleepingMachine { machine: self.machine, folder: self.folder.clone() }
     }
 }
 
 impl SleepingMachine {
     pub async fn wake_up(self) -> SimulatedNode {
-        let is_off = || node::lock(self.folder.path()).is_ok();
-        wait_until("the machine to be off", is_off).await;
         self.machine.start_in(self.folder).await
     }
 }
@@ -511,13 +550,24 @@ pub async fn wait_until(what: &str, condition: impl Fn() -> bool) {
 
 /// The same, for what our owner sees only after asking the node.
 pub async fn wait_until_seen<Look: Future<Output = bool>>(what: &str, look: impl Fn() -> Look) {
-    for _ in 0..1000 {
+    for _ in 0..3000 {
         if look().await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("waited too long for {what}");
+}
+
+/// Waits until a job has said this. If it does not, shows what it has said instead.
+pub async fn wait_to_hear(job: &jobs::Job, news: &str) {
+    for _ in 0..3000 {
+        if has_said(job, news) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("nobody has said \"{news}\": {:#?}", job.progress.report().lines);
 }
 
 /// What a machine as fast as this says when it is ready for a unit.
@@ -537,6 +587,7 @@ pub fn unit_with(files: &[UnitFile]) -> WorkUnit {
         needs: Needs { image: "fake".into(), libraries: None, files: Size(0), limits },
         run: vec!["infer".into()],
         files: files.into(),
+        errand: None,
     }
 }
 

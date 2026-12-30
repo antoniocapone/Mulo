@@ -206,6 +206,7 @@ fn unit_of(manifest: &Manifest, run: Vec<String>, store: &Store) -> WorkUnit {
         needs: manifest.needs(&files).unwrap(),
         run,
         files: files.into(),
+        errand: None,
     }
 }
 

@@ -160,6 +160,7 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 #lines .row { flex-wrap: wrap; gap: 0 14px; }
 
 /* Jobs */
+#leaving { margin: 0 4px 12px; }
 .units { display: grid; grid-template-columns: repeat(auto-fit, minmax(76px, 1fr)); gap: 5px; margin: 12px 0; }
 .round { display: grid; gap: 5px; }
 .units span { overflow: hidden; height: 34px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; line-height: 32px; text-align: center; white-space: nowrap; text-overflow: ellipsis; }

@@ -69,6 +69,9 @@ An average does not add steps up. Two units of 100 steps are not 200 steps, but
 - **Machines can come and go.** If one is switched off, or its owner takes it
   back, another one does that round again. If a much faster one arrives, the
   training [moves there](share.md#choose-where-a-job-goes) for the next round.
+- **It does not need whoever sent it.** The machine that does a training on its own
+  can [go on with the next rounds](share.md#switch-your-machine-off) while the one
+  that sent it is switched off.
 - **Mistakes are found early.** What a round leaves is checked before the next
   one starts from it.
 

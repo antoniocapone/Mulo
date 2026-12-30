@@ -13,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::best::Goal;
+use crate::errands::Instructions;
 use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
@@ -152,6 +153,16 @@ pub struct WorkUnit {
     pub needs: Needs,
     pub run: Vec<String>,
     pub files: Arc<[UnitFile]>,
+    /// How the training goes on if its requester is away, unless it has to wait for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errand: Option<Instructions>,
+}
+
+impl WorkUnit {
+    /// What to call it when speaking to our owner, such as `unit 0 of unet-train-5d1c9a02`.
+    pub fn describe(&self) -> String {
+        format!("unit {} of {}", self.unit, printable(&self.job))
+    }
 }
 
 /// A file that a unit reads or writes.
@@ -292,10 +303,26 @@ impl Manifest {
         self.units_per_round() == 1
     }
 
+    /// What our owner calls one of its units: `unit 3`, or `round 3, unit 0`.
+    pub fn describe_unit(&self, round: u32, unit: u32) -> String {
+        match self.work {
+            Work::Map { .. } => format!("unit {unit}"),
+            Work::Rounds { .. } => format!("round {round}, unit {unit}"),
+        }
+    }
+
     /// The inputs of which each unit gets only a part.
     pub fn divide(&self) -> &[String] {
         match &self.work {
             Work::Map { divide, .. } | Work::Rounds { divide, .. } => divide,
+        }
+    }
+
+    /// The result that holds the state, if the job has rounds.
+    pub fn state(&self) -> Option<&str> {
+        match &self.work {
+            Work::Map { .. } => None,
+            Work::Rounds { state, .. } => Some(state),
         }
     }
 
@@ -321,8 +348,7 @@ impl Manifest {
         Ok(Needs {
             image: self.job.image.clone(),
             libraries: Libraries::among(files, &self.job.libraries)?,
-            // People will read it, so it is in whole megabytes.
-            files: Size(total_size(files).next_multiple_of(1 << 20)),
+            files: units::room_for(files),
             limits: self.limits.clone(),
         })
     }

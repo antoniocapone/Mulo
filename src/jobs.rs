@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout};
 use crate::diary::Diary;
 use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Work};
+use crate::keepers::Keepers;
 use crate::log::Log;
 use crate::net::NodeId;
 use crate::node::Node;
@@ -41,6 +42,8 @@ pub struct Jobs {
     /// In the order in which they were sent.
     list: Mutex<Vec<Arc<Job>>>,
     pub diary: Arc<Diary>,
+    /// Who goes on with them while we are away.
+    pub keepers: Keepers,
     /// Passes on every job that ends, to whoever wants to know.
     pub ended: broadcast::Sender<Arc<Job>>,
 }
@@ -219,6 +222,10 @@ pub fn go_on(node: &Arc<Node>) {
 /// for them, a node that has just started would do by itself what a faster
 /// machine does better.
 async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
+    if node.jobs.keepers.of(job.number).is_some() {
+        // Some machine has gone on with it, and it waits for that one all the time it takes.
+        return submit::run_job(node, job).await;
+    }
     let others = node.ledger.trusted_nodes()?;
     let names_of_the_missing = || {
         let connected = node.network.connected();
@@ -266,6 +273,10 @@ async fn carry_through(
         end = job.stop.wait() => end.clone(),
     };
     tasks.shutdown().await;
+    // If something went wrong before we could take what its keeper has done, it still has it.
+    let keepers = &node.jobs.keepers;
+    let is_kept =
+        matches!(end, End::Failed(_)) && keepers.ahead_with(job.number, &node.network).is_some();
     if end != End::Interrupted {
         saving::delete_folder_if_empty(&job.results);
         let last_lines = job.progress.report().lines.clone();
@@ -274,6 +285,9 @@ async fn carry_through(
                 "cannot write down that this job has ended, so it will go on when the node starts \
                  again: {error:#}"
             ));
+        }
+        if !is_kept && let Err(error) = keepers.dismiss(job.number) {
+            job.progress.tell(format!("cannot write down that nobody keeps it: {error:#}"));
         }
     }
     job.progress.end(end);
@@ -296,15 +310,16 @@ impl Jobs {
     /// Remembers the jobs that are in the diary.
     pub fn open(path: &Path) -> Result<Jobs> {
         let read = || {
-            let diary = Diary::open(path)?;
+            let diary = Arc::new(Diary::open(path)?);
             let jobs = diary.jobs()?;
-            anyhow::Ok((diary, jobs))
+            let keepers = Keepers::read(diary.clone(), jobs.iter().map(|job| job.number))?;
+            anyhow::Ok((diary, jobs, keepers))
         };
-        let (diary, jobs) = read().with_context(|| {
+        let (diary, jobs, keepers) = read().with_context(|| {
             format!("cannot read {}: delete it if you can do without your old jobs", path.display())
         })?;
         let list = Mutex::new(jobs.into_iter().map(Arc::new).collect());
-        Ok(Jobs { list, diary: Arc::new(diary), ended: broadcast::Sender::new(MOST_JOBS) })
+        Ok(Jobs { list, diary, keepers, ended: broadcast::Sender::new(MOST_JOBS) })
     }
 
     pub fn list(&self) -> Vec<Arc<Job>> {
@@ -348,8 +363,9 @@ impl Jobs {
         while list.len() >= MOST_JOBS
             && let Some(oldest) = list.iter().position(|job| job.has_ended())
         {
-            self.diary.forget(list[oldest].number)?;
-            list.remove(oldest);
+            let number = list.remove(oldest).number;
+            self.keepers.dismiss(number)?;
+            self.diary.forget(number)?;
         }
         let Sources { manifest, waits_for, news } = sources;
         let number = self.diary.add(path, &manifest, results, &waits_for, options)?;
@@ -482,6 +498,13 @@ impl Job {
     pub async fn wait_until_left_out(&self, worker: NodeId) {
         // This cannot fail, because `self` can still change it.
         let _ = self.choices().wait_for(|chosen| !includes(chosen, worker)).await;
+    }
+
+    /// If the job goes on after a stop, says how much of it was done before.
+    pub fn tell_what_is_done(&self, done: u32, all: u32, thing: &str) {
+        if done > 0 {
+            self.progress.tell(format!("going on: {done} of {} done", count(all, thing)));
+        }
     }
 
     /// Stops the job soon. What it has saved so far stays.

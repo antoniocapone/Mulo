@@ -38,6 +38,15 @@ these limits.
   installs them. This is an agreement and not a barrier: a job could copy a
   library among its scripts. Either way its code runs in the closed container.
 
+## Whoever is away
+
+A machine can [go on with a training](share.md#switch-your-machine-off) whose
+requester is switched off. It gets nothing more by this than before: every round runs
+in the same closed container, waits for its turn, and stops when the owner takes the
+machine back. Only the one that has sent a training can ask for it or stop it. If the
+owner no longer trusts that machine, its trainings stop at once, and nobody works for
+longer than a day for someone who does not come back.
+
 ## Results are data, never programs
 
 A worker could send back a file that attacks whoever opens it. So only

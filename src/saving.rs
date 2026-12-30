@@ -15,8 +15,8 @@ use anyhow::{Context, Result, ensure};
 
 use crate::audit::Opinion;
 use crate::best::BestRound;
-use crate::diary::Diary;
-use crate::job::{UnitFile, Work};
+use crate::diary::{Diary, DoneUnit};
+use crate::job::UnitFile;
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::store::{Reservation, Store};
@@ -66,10 +66,7 @@ impl ResultsFolder {
         let path = job.results.clone();
         fs::create_dir_all(&path)
             .with_context(|| format!("cannot create the folder {}", path.display()))?;
-        let state = match &job.manifest.work {
-            Work::Map { .. } => None,
-            Work::Rounds { state, .. } => Some(state.clone()),
-        };
+        let state = job.manifest.state().map(str::to_owned);
         Ok(ResultsFolder { path, store, diary, job: job.number, state })
     }
 
@@ -135,6 +132,26 @@ impl ResultsFolder {
         self.store.copy_out(state, &self.place_of_state(LAST, state)?)?;
         let units = opinions.iter().map(|opinion| (opinion.worker, opinion.delivery.work));
         self.diary.round_is_over(self.job, round, &units.collect::<Vec<_>>(), state)
+    }
+
+    /// The same for some rounds that a single machine has done, one after the other. If the
+    /// best is among them, this is the place for its state too.
+    pub fn save_rounds(
+        &self,
+        rounds: &[(u32, Opinion)],
+        state: &UnitFile,
+        best: Option<(&BestRound, &UnitFile)>,
+    ) -> Result<()> {
+        if let Some((_, state)) = best {
+            self.store.copy_out(state, &self.place_of_state(BEST, state)?)?;
+        }
+        self.store.copy_out(state, &self.place_of_state(LAST, state)?)?;
+        let units = rounds.iter().map(|(round, opinion)| {
+            let (worker, work) = (opinion.worker, opinion.delivery.work);
+            DoneUnit { round: *round, unit: 0, worker, work }
+        });
+        let best = best.map(|(best, _)| best);
+        self.diary.rounds_are_over(self.job, &units.collect::<Vec<_>>(), state, best)
     }
 
     /// The state at the end of the last round, protected in the store. If the

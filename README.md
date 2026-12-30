@@ -141,7 +141,8 @@ From the page it is easier: as soon as one machine trusts the other, the other
 shows a request to answer, with the fingerprint to compare.
 
 That is all. From now on `mulo submit` uses both machines, and a job survives if
-one of them is switched off.
+one of them is switched off. A training that runs on the pc even [goes on without
+your laptop](docs/share.md#switch-your-machine-off).
 
 Each training goes to the machine where it ends first, and several of them wait for
 each other there. To see where one would go, or to decide by yourself, before you

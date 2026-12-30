@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, ensure};
 
 use crate::job::{Manifest, Needs, UnitFile, Work, WorkUnit, total_size};
-use crate::quantity::count;
+use crate::quantity::{Size, count};
 
 /// Where the units of a round find the state left by the previous one.
-pub const STATE_FOLDER: &str = "in/state/";
+const STATE_FOLDER: &str = "in/state/";
 
 /// The units of a round. They differ only in their number and in their files.
 pub struct Units {
@@ -56,12 +56,18 @@ impl Units {
             needs,
             run: job.job.run.clone(),
             files: for_all.into(),
+            errand: None,
         };
         Ok(Units { common, parts })
     }
 
     pub fn count(&self) -> u32 {
         self.common.units
+    }
+
+    /// What the other machines call their job.
+    pub fn name(&self) -> &str {
+        &self.common.job
     }
 
     /// The number of their round.
@@ -94,6 +100,25 @@ impl Units {
         };
         WorkUnit { unit: number, files, ..self.common.clone() }
     }
+}
+
+/// What the other machines call a job. This changes whenever it goes on, so that two
+/// receipts for the same unit do not look like copies.
+pub fn new_name(job: &Manifest) -> String {
+    format!("{}-{:08x}", job.job.name, rand::random::<u32>())
+}
+
+/// The same files, but with this state. It is the result with this name.
+pub fn with_state(files: &[UnitFile], name: &str, state: &UnitFile) -> Vec<UnitFile> {
+    let others = files.iter().filter(|file| !file.path.starts_with(STATE_FOLDER));
+    let state = UnitFile { path: format!("{STATE_FOLDER}{name}"), ..state.clone() };
+    others.cloned().chain([state]).collect()
+}
+
+/// How much room a machine needs for these files. People will read it, so it is in whole
+/// megabytes.
+pub fn room_for(files: &[UnitFile]) -> Size {
+    Size(total_size(files).next_multiple_of(1 << 20))
 }
 
 impl<'a> Division<'a> {
@@ -218,6 +243,20 @@ mod tests {
         let units = Units::new(job, "job", 0, paths.iter().map(file).collect()).unwrap();
         let paths = |unit| units.unit(unit).files.iter().map(|file| file.path.clone()).collect();
         (0..units.count()).map(paths).collect()
+    }
+
+    #[test]
+    fn each_state_takes_the_place_of_the_one_before() {
+        let file = |path: &str, size| {
+            let hash = "0".repeat(64).parse().unwrap();
+            UnitFile { path: path.into(), hash, size }
+        };
+        let inputs = [file("job/train.py", 1), file("in/data/state.safetensors", 2)];
+        let first = with_state(&inputs, "state.safetensors", &file("state.safetensors", 3));
+        assert_eq!(first[..2], inputs);
+        assert_eq!(first[2..], [file("in/state/state.safetensors", 3)]);
+        let second = with_state(&first, "state.safetensors", &file("state.safetensors", 4));
+        assert_eq!(second, [&inputs[..], &[file("in/state/state.safetensors", 4)]].concat());
     }
 
     fn error(job: &Manifest, paths: &[&str]) -> String {

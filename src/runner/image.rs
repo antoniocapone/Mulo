@@ -115,6 +115,7 @@ impl DockerRunner {
             },
             run: vec!["python".into(), "/job/test.py".into()],
             files: [UnitFile { path: "job/test.py".into(), hash, size }].into(),
+            errand: None,
         };
         let results = match self.run_image(image, &unit, device, &Screen::default()).await? {
             Outcome::Finished { results, .. } => results,

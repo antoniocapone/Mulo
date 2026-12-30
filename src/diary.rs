@@ -16,6 +16,7 @@ use crate::best::BestRound;
 use crate::files;
 use crate::job::{Manifest, UnitFile};
 use crate::jobs::{Job, Options};
+use crate::keepers::Keeper;
 use crate::last_lines::LastLines;
 use crate::net::NodeId;
 use crate::progress::{End, UnitState};
@@ -34,6 +35,7 @@ const TABLES: &str = "
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
         best     TEXT,           -- the best round so far, if the job looks for it
+        keeper   TEXT,           -- the machine that goes on with it while we are away, if any
         resumed_at TEXT,         -- how many rounds were done when it was last resumed
         ended    TEXT,           -- how, or nothing if the job has to go on
         lines    TEXT            -- the last that it said before it ended
@@ -50,11 +52,28 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 8] =
-    ["only_on", "units", "waits_for", "divided", "best", "lines", "resumed_at", "precedence"];
+const LATER_COLUMNS: [&str; 9] = [
+    "only_on",
+    "units",
+    "waits_for",
+    "divided",
+    "best",
+    "lines",
+    "resumed_at",
+    "precedence",
+    "keeper",
+];
 
 pub struct Diary {
     database: Mutex<Connection>,
+}
+
+/// A unit of a round, who did it, and how much work it was.
+pub struct DoneUnit {
+    pub round: u32,
+    pub unit: u32,
+    pub worker: NodeId,
+    pub work: f64,
 }
 
 impl Diary {
@@ -224,6 +243,18 @@ impl Diary {
         Ok(())
     }
 
+    /// The machine that goes on with a job while we are away, if there is one.
+    pub fn keeper_of(&self, job: u32) -> Result<Option<Keeper>> {
+        self.read("SELECT keeper FROM jobs WHERE number = ?", job)
+    }
+
+    pub fn remember_keeper(&self, job: u32, keeper: Option<&Keeper>) -> Result<()> {
+        let keeper = keeper.map(serde_json::to_string).transpose()?;
+        let query = "UPDATE jobs SET keeper = ? WHERE number = ?";
+        self.database().execute(query, params![keeper, job])?;
+        Ok(())
+    }
+
     fn read<T: DeserializeOwned>(&self, query: &str, job: u32) -> Result<Option<T>> {
         let text: Option<String> = self.database().query_row(query, [job], |row| row.get(0))?;
         Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
@@ -285,7 +316,7 @@ impl Diary {
     }
 
     /// All units of a round are done, by these workers and with so much work, and the
-    /// next round starts from this state. The diary never says only a part of this.
+    /// next round starts from this state.
     pub fn round_is_over(
         &self,
         job: u32,
@@ -293,17 +324,32 @@ impl Diary {
         units: &[(NodeId, f64)],
         state: &UnitFile,
     ) -> Result<()> {
+        let units = (0..).zip(units);
+        let units = units.map(|(unit, &(worker, work))| DoneUnit { round, unit, worker, work });
+        self.rounds_are_over(job, &units.collect::<Vec<_>>(), state, None)
+    }
+
+    /// Some rounds are over: these are all their units. The next round starts from this
+    /// state. One of them may be the best so far. The diary never says only a part of this.
+    pub fn rounds_are_over(
+        &self,
+        job: u32,
+        units: &[DoneUnit],
+        state: &UnitFile,
+        best: Option<&BestRound>,
+    ) -> Result<()> {
         let mut database = self.database();
         let change = database.transaction()?;
-        for (unit, (worker, work)) in units.iter().enumerate() {
+        for DoneUnit { round, unit, worker, work } in units {
             change.execute(
                 "INSERT INTO done (job, round, unit, worker, work) VALUES (?, ?, ?, ?, ?)",
-                params![job, round, unit as u32, worker.to_string(), work],
+                params![job, round, unit, worker.to_string(), work],
             )?;
         }
+        let best = best.map(serde_json::to_string).transpose()?;
         change.execute(
-            "UPDATE jobs SET state = ? WHERE number = ?",
-            params![serde_json::to_string(state)?, job],
+            "UPDATE jobs SET state = ?, best = coalesce(?, best) WHERE number = ?",
+            params![serde_json::to_string(state)?, best, job],
         )?;
         Ok(change.commit()?)
     }

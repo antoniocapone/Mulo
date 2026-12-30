@@ -17,7 +17,9 @@ use tokio::time::{Instant, timeout};
 use tokio_util::io::InspectReader;
 
 use super::speed::Traffic;
+use crate::errands::RoundDone;
 use crate::job::{Needs, UnitFile, WorkUnit, total_size};
+use crate::net;
 use crate::offers::Offer;
 use crate::receipt::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome};
@@ -84,6 +86,24 @@ pub enum Message {
     AskForOffer(Needs),
     /// The answer, unless it is a refusal.
     Offer(Offer),
+    /// Requester: which of my trainings do you keep?
+    ShowErrands,
+    /// Worker: those with these names.
+    Errands(Vec<String>),
+    /// Requester: I no longer want these.
+    Forget(Vec<String>),
+    /// Requester: what have you done of this training since I went away? I have all the
+    /// rounds before this one.
+    Collect { job: String, from: u32 },
+    /// Worker: this round is running on this machine, and you can follow it as usual.
+    StillRunning { round: u32, machine: MachineInfo },
+    /// Worker: these rounds are done, and you can ask for the files of one after the other.
+    /// If I could not do more, this was the problem.
+    Rounds {
+        done: Vec<RoundDone>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
 }
 
 /// The error of a requester whose unit was stopped by the owner of the worker.
@@ -168,10 +188,13 @@ impl Conversation {
         })
     }
 
-    /// Returns when the other side leaves. To be used only while it has
-    /// nothing to say: anything it says counts as leaving.
-    pub async fn other_side_left(&mut self) {
-        let _ = self.from.read(&mut [0]).await;
+    /// Returns when the other side leaves, and fails when it is out of reach. To be used
+    /// only while it has nothing to say: anything it says counts as leaving.
+    pub async fn other_side_left(&mut self) -> Result<()> {
+        match self.from.read(&mut [0]).await.map_err(anyhow::Error::from) {
+            Err(error) if net::is_out_of_reach(&error) => Err(error),
+            _ => Ok(()),
+        }
     }
 
     /// Asks for the files that this node does not have yet.
@@ -322,6 +345,17 @@ mod tests {
             "job": "unet-train-5d1c9a02", "unit": 0, "units": 4, "round": 3, "seed": 7,
             "needs": needs, "run": ["python", "/job/train.py"], "files": [file],
         });
+        // How a whole training goes on without its requester.
+        let mut round_of_a_training = unit.clone();
+        round_of_a_training["errand"] = json!({
+            "rounds": 40, "state": "state.safetensors", "search": {
+                "goal": "lowest loss", "patience": 10, "since": 0,
+                "best": {"round": 2, "goal": "lowest loss", "value": 0.0595},
+            },
+        });
+        let mut round_of_another = unit.clone();
+        round_of_another["errand"] = json!({"rounds": 40, "state": "state.safetensors"});
+        let machine = json!({"device": "cuda", "kind": "a fast one", "speed": 950.5});
         let describe = |now: Value| {
             json!({"Description": {
                 "processor": "a fast one", "gpu": "a faster one", "cpus": 12, "memory": "32GB",
@@ -331,8 +365,10 @@ mod tests {
         let messages = [
             json!({"AskForTurn": needs}),
             json!({"Refuse": {"reason": "it lends no GPU"}}),
-            json!({"YourTurn": {"device": "cuda", "kind": "a fast one", "speed": 950.5}}),
+            json!({"YourTurn": machine}),
             json!({"Run": unit}),
+            json!({"Run": round_of_a_training}),
+            json!({"Run": round_of_another}),
             json!({"SendFiles": [hash]}),
             json!("Started"),
             json!({"Output": "loss 0.5"}),
@@ -358,10 +394,18 @@ mod tests {
             json!({"SendBytes": 65536}),
             json!({"Measured": {"speed": 98000000}}),
             json!({"AskForOffer": needs}),
-            json!({"Offer": {
-                "machine": {"device": "cuda", "kind": "a fast one", "speed": 950.5},
-                "share": 0.25, "cpus": 8, "memory": "16GB",
-            }}),
+            json!({"Offer": {"machine": machine, "share": 0.25, "cpus": 8, "memory": "16GB"}}),
+            json!("ShowErrands"),
+            json!({"Errands": ["unet-train-5d1c9a02"]}),
+            json!({"Forget": ["unet-train-5d1c9a02"]}),
+            json!({"Collect": {"job": "unet-train-5d1c9a02", "from": 3}}),
+            json!({"StillRunning": {"round": 5, "machine": machine}}),
+            json!({"Rounds": {"done": [
+                {"round": 3, "machine": machine, "results": [file], "seconds": 31.5,
+                 "memory": "1GB", "printed": file},
+                {"round": 4, "machine": machine, "results": [], "seconds": 30.0, "printed": file},
+            ]}}),
+            json!({"Rounds": {"done": [], "problem": "round 5 went wrong: it has crashed"}}),
         ];
         messages.into_iter().for_each(is_still_written_as::<Message>);
         // This is the text inside the last message.
@@ -501,7 +545,7 @@ mod tests {
     async fn leaving_a_conversation_is_noticed() {
         let (one, mut other) = Conversation::within_this_node();
         drop(one);
-        other.other_side_left().await;
+        other.other_side_left().await.unwrap();
         assert!(other.hear().await.is_err());
     }
 }

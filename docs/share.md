@@ -100,8 +100,45 @@ running.
 
 **A training may also move by itself**, but only between two rounds, and only if
 elsewhere the rest takes less than half the time. If its machine is switched off
-or taken back, it goes on elsewhere from its last whole round. But if you have
-chosen that machine, it waits for it.
+or taken back, it goes on elsewhere from its last whole round. If it only seems to
+be away, the job first waits for a minute, because it may [still be at
+work](#switch-your-machine-off). But if you have chosen that machine, it waits for
+it.
+
+## Switch your machine off
+
+A training that runs on another machine goes on there without yours. `mulo jobs` and
+the page say when you can leave:
+
+    You can switch this machine off: pc goes on with job 12 by itself.
+
+It makes no difference whether you switch your machine off, suspend it or carry it
+out of the house. When it is back, it collects all the rounds that were done in the
+meantime, with their metrics and what the scripts have printed. Of the networks it
+only gets the last one and the best one.
+
+- **This is for trainings that one machine at a time does**, and only for the one that
+  is running. The jobs that wait and those that are split stop until you are back, and
+  so do those that run on your own machine.
+- **The rules of the other machine stay the same.** It works only while its owner lends
+  it, and within the same limits. If its owner takes it back, only the round that was
+  running is done again. After a day without you, it stops.
+- **You do not have to believe it.** The [job's own
+  check](manifest.md#how-to-know-that-results-are-right) looks at the network that comes
+  back. If it refuses it, the training goes on from the last round that you had.
+  Nobody else has repeated those rounds, so without such a check there is only the
+  word of that machine.
+- **Until you are back, those rounds are only there.** If the node of that machine stops
+  in the meantime, they are lost, and the training goes on from the last round that you
+  had.
+
+If you do not want to wait for a machine that is away, `mulo move 12 --anywhere` lets
+others go on from the last round that you have. Then what it has done by itself no
+longer counts, unless it is back before anyone else begins.
+
+If it is the other machine that disappears while yours is running, Mulo waits for a
+minute, and then does this by itself. It cannot know whether that machine is still at
+work somewhere without a network. If so, what it does there is lost.
 
 ## Let a job come first
 

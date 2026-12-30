@@ -144,7 +144,12 @@ async fn submit_from_a_terminal(
     let folder = &machine.node.folder;
     wait_until("the node to listen", || folder.join("control.sock").exists()).await;
     let manifest = machine.write_manifest(ONE_BY_ONE);
-    let request =
-        Request::Submit { manifests: vec![manifest], results: None, on: Vec::new(), follow: true };
+    let request = Request::Submit {
+        manifests: vec![manifest],
+        results: None,
+        on: Vec::new(),
+        units: None,
+        follow: true,
+    };
     control::ask(folder, request, show).await
 }

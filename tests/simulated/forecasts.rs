@@ -30,7 +30,8 @@ async fn our_owner_sees_how_long_a_job_is_still_going_to_work() {
         wait_until("the first quarter", || job.describe() == state).await;
         wait_until("a forecast", || job.time_left().is_some()).await;
         let shown = laptop.command(Request::ShowJobs).await.unwrap();
-        assert!(shown.contains(&format!("{state}, about 10 seconds left")), "{shown}");
+        let title = shown.lines().find(|line| line.contains(state)).unwrap();
+        assert!(title.ends_with(", about 10 seconds left"), "{shown}");
         assert_eq!(page.status().await["jobs"][0]["time_left"], json!("about 10 seconds"));
 
         laptop.wait_for(job.number).await.unwrap();

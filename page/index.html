@@ -106,13 +106,25 @@
     <form class="card" id="chosen" hidden>
       <b id="chosen-name"></b>
       <dl id="chosen-plan"></dl>
+      <div id="division">
+        <h3>Whole or split</h3>
+        <fieldset class="choice">
+          <legend>How many machines work on it at the same time</legend>
+          <label><input type="radio" name="division" value="whole"><span>Whole</span></label>
+          <label><input type="radio" name="division" value="split"><span>Split</span></label>
+        </fieldset>
+        <label id="units">into <input type="number" name="units" min="2" required> units</label>
+        <p class="soft" id="division-text"></p>
+      </div>
+      <h3>Where it goes</h3>
+      <div id="places"></div>
       <label class="field">Results go to <input name="results" required spellcheck="false"></label>
       <button class="filled">Send</button>
     </form>
 
     <h2>Nearby machines</h2>
     <div id="machines"></div>
-    <p class="hint">Machines on the same network appear by themselves. A job goes to all those that you trust, unless you choose some of them.</p>
+    <p class="hint">Machines on the same network appear by themselves. Your jobs may go to all those that you trust, unless you choose some of them.</p>
     <button type="button" id="test-lines" hidden>Test how fast files can travel</button>
     <div class="card" id="lines" hidden></div>
     <details>

@@ -13,7 +13,7 @@ const LAST_ROUNDS: usize = 3;
 /// With more units than this to do, it no longer matters who gets the last ones.
 const UNITS_TO_DEAL: usize = 1000;
 
-/// How long the rounds of a job take.
+/// How long the rounds of a job take on the machines that it has now.
 pub struct Rounds {
     times: Vec<Duration>,
     last_end: Instant,

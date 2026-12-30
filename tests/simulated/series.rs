@@ -35,7 +35,15 @@ fn network_of(job: &jobs::Job) -> Vec<u8> {
 
 async fn send(laptop: &SimulatedNode, manifests: &[&PathBuf]) -> Result<String, String> {
     let manifests = manifests.iter().map(|path| path.to_path_buf()).collect();
-    laptop.command(Request::Submit { manifests, results: None, on: vec![], follow: false }).await
+    laptop
+        .command(Request::Submit {
+            manifests,
+            results: None,
+            on: vec![],
+            units: None,
+            follow: false,
+        })
+        .await
 }
 
 #[tokio::test]
@@ -97,7 +105,7 @@ async fn a_job_does_not_start_if_the_one_that_it_needs_does_not_get_there() {
 
     // Once the first is right, both go on.
     edit(&train, "stumble", "train");
-    laptop.command(Request::Resume { job: 1, on: None, follow: false }).await.unwrap();
+    laptop.command(Request::Resume { job: 1, on: None, units: None, follow: false }).await.unwrap();
     laptop.resume(2).await.unwrap();
     assert!(laptop.node.jobs.find(1).unwrap().is_done());
 }
@@ -231,7 +239,7 @@ async fn of_several_jobs_none_starts_if_there_is_a_mistake_in_one() {
 
     let (manifests, results) =
         (vec![train.clone(), train.clone()], Some(train.with_file_name("a")));
-    let request = Request::Submit { manifests, results, on: vec![], follow: false };
+    let request = Request::Submit { manifests, results, on: vec![], units: None, follow: false };
     let error = laptop.command(request).await.unwrap_err();
     assert!(error.contains("each job needs a folder of its own"), "{error}");
 }
@@ -242,8 +250,13 @@ async fn whoever_sends_several_jobs_hears_how_all_of_them_go() {
     let three_seconds = Job { run: r#"["train", "2000"]"#, ..TRAINING };
     let train = laptop.write_manifest(three_seconds);
     let next = write_next_to(&train, "job.toml/state");
-    let request =
-        Request::Submit { manifests: vec![train, next], results: None, on: vec![], follow: true };
+    let request = Request::Submit {
+        manifests: vec![train, next],
+        results: None,
+        on: vec![],
+        units: None,
+        follow: true,
+    };
     let shown = laptop.command(request).await.unwrap();
     let places = ["job 1 goes on even if", "round 2 is done", "job 2 goes on even if", "unit 0 on"]
         .map(|text| shown.rfind(text).unwrap_or_else(|| panic!("no {text:?} in {shown}")));

@@ -36,11 +36,12 @@ pub fn open_database(path: &Path, tables: &str) -> Result<Connection> {
     Ok(database)
 }
 
-/// Adds the columns that an earlier version did not know. They have no value yet.
-pub fn add_columns(database: &Connection, table: &str, columns: &[&str]) -> Result<()> {
+/// Adds the columns that an earlier version did not know, for values of this kind. They
+/// have none yet.
+pub fn add_columns(database: &Connection, table: &str, kind: &str, columns: &[&str]) -> Result<()> {
     for column in columns {
         if database.prepare(&format!("SELECT {column} FROM {table}")).is_err() {
-            database.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+            database.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
         }
     }
     Ok(())

@@ -64,6 +64,19 @@ enum Command {
         /// this to choose more than one
         #[arg(long, value_name = "MACHINE")]
         on: Vec<String>,
+        /// Split each round into this many units, instead of those that the manifest
+        /// says. With 1, one machine at a time does the whole job
+        #[arg(long, value_name = "NUMBER")]
+        units: Option<u32>,
+    },
+    /// Before you send a job, show which machines could run it, and how long each of
+    /// them would take
+    Where {
+        /// The file that describes the job, such as examples/unet/train.toml
+        manifest: PathBuf,
+        /// As if you split each round into this many units
+        #[arg(long, value_name = "NUMBER")]
+        units: Option<u32>,
     },
     /// Show the jobs that were sent, and how they are going
     Jobs,
@@ -93,6 +106,27 @@ enum Command {
         /// From now on, let all machines work on it
         #[arg(long, conflicts_with = "on")]
         anywhere: bool,
+        /// From now on, split each round into this many units
+        #[arg(long, value_name = "NUMBER")]
+        units: Option<u32>,
+    },
+    /// Let another machine go on with a job, from its last round
+    ///
+    /// What is done stays, and so do its files. If the job has a single unit, there is
+    /// nothing to go on from, so it begins again.
+    Move {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
+        /// From now on, let only this machine work on it. Repeat this to choose
+        /// more than one
+        #[arg(long, value_name = "MACHINE", required_unless_present = "anywhere")]
+        on: Vec<String>,
+        /// From now on, let all machines work on it
+        #[arg(long, conflicts_with = "on")]
+        anywhere: bool,
+        /// Move it even if it has to begin again from nothing
+        #[arg(long)]
+        start_again: bool,
     },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
@@ -174,18 +208,25 @@ async fn main() -> Result<()> {
         Command::Backup { file } => return save(&home, file),
         Command::Restore { file } => return restore(&home, &file).await,
         // The node runs in a folder of its own, so it needs whole paths.
-        Command::Submit { manifests, results, on } => Request::Submit {
+        Command::Submit { manifests, results, on, units } => Request::Submit {
             manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
             results: results.map(std::path::absolute).transpose()?,
             on,
+            units,
             follow: true,
         },
+        Command::Where { manifest, units } => {
+            Request::ShowCandidates { manifest: std::path::absolute(manifest)?, units }
+        }
         Command::Jobs => Request::ShowJobs,
         Command::Metrics { jobs } => Request::ShowMetrics { jobs },
         Command::Cancel { job } => Request::Cancel { job },
-        Command::Resume { job, on, anywhere } => {
+        Command::Resume { job, on, anywhere, units } => {
             let on = (anywhere || !on.is_empty()).then_some(on);
-            Request::Resume { job, on, follow: true }
+            Request::Resume { job, on, units, follow: true }
+        }
+        Command::Move { job, on, anywhere: _, start_again } => {
+            Request::Move { job, on, start_again }
         }
         Command::Peers => Request::ShowPeers,
         Command::Speed { machines } => Request::TestLines { machines },

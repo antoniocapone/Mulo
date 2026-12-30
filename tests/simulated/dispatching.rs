@@ -13,7 +13,7 @@ use mulo::offers::Offer;
 use mulo::quantity::Size;
 use mulo::runner::MachineInfo;
 use mulo::runner::fake::Behaviour;
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep};
 
 use crate::names::{OLD_VERSION, connect_to, say};
 use crate::notices::{wait_for_question, wait_to_be_asked};
@@ -29,14 +29,8 @@ const TRAINING: Job = Job {
     limits: "cpus = 4",
     verify: "",
 };
-/// It goes on until it is cancelled.
+/// Its first round goes on until it is cancelled.
 const ENDLESS: Job = Job { run: r#"["train", "1000000"]"#, ..TRAINING };
-
-/// A machine twenty times faster than the others. It is of another kind, so nobody
-/// repeats what it does.
-fn fast(name: &'static str) -> Machine {
-    Machine { speed: 40_000.0, kind: "fast", ..Machine::named(name) }
-}
 
 async fn wait_for_all(machine: &SimulatedNode, jobs: &[Arc<jobs::Job>]) -> Vec<FinishedJob> {
     let mut finished = Vec::new();
@@ -53,7 +47,7 @@ fn waits_for(job: &jobs::Job, first: &jobs::Job, machine: &str) -> bool {
 #[tokio::test]
 async fn trainings_go_to_the_fast_machine_one_after_the_other() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     introduce(&laptop, &pc).await;
 
     // The laptop would need a second for each, and the pc needs half of it.
@@ -90,6 +84,28 @@ async fn trainings_on_equal_machines_stay_where_they_are() {
         assert!(!job.has_shown("moving"), "{:?}", job.lines);
     }
     assert_eq!(machines.len(), 3, "{machines:?}");
+}
+
+/// Otherwise our owner would see it nowhere now and then.
+#[tokio::test]
+async fn a_training_is_on_its_machine_also_between_two_rounds() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::fast("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let work = TRAINING.work.replace("rounds = 5", "rounds = 10000");
+    let job = laptop.start_job(Job { work: &work, ..TRAINING });
+    wait_until("it to start", || !job.runs_on().is_empty()).await;
+    let mut times_between = 0;
+    while times_between < 5 {
+        let is_between = job.runs_on().is_empty();
+        let machines = laptop.node.dispatcher.machines_of(&job);
+        assert_eq!(laptop.node.names_of(&machines), ["pc"], "{}", job.describe());
+        times_between += u32::from(is_between);
+        sleep(Duration::from_millis(1)).await;
+    }
+    job.cancel();
+    job.progress.wait_for_the_end().await;
+    assert!(laptop.node.dispatcher.machines_of(&job).is_empty());
 }
 
 /// Also if our owner has chosen it, and even if another one is free.
@@ -131,7 +147,7 @@ async fn trainings_that_fit_on_a_machine_together_do_not_wait() {
 #[tokio::test]
 async fn a_training_moves_to_a_much_faster_machine_that_arrives() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     let long = TRAINING.work.replace("rounds = 5", "rounds = 40");
     let job = laptop.start_job(Job { work: &long, ..TRAINING });
     wait_until("the first round", || done_so_far(&job) > 0).await;
@@ -162,6 +178,46 @@ async fn a_training_comes_back_from_a_machine_that_has_disappointed_it() {
     assert_eq!(job.units_started_on("pc"), 1, "{:?}", job.lines);
 }
 
+/// Here too the pc is slower than it says. The laptop has already done the same
+/// training, and nobody has to find out again which of them is better.
+#[tokio::test]
+async fn a_training_that_is_sent_again_goes_at_once_where_it_was_faster() {
+    let laptop = Machine::named("laptop").start().await;
+    let behaviour = Behaviour::ExaggeratesItsSpeed;
+    let pc = Machine { speed: 800.0, behaviour, kind: "pc", ..Machine::named("pc") };
+    let pc = pc.start().await;
+    introduce(&laptop, &pc).await;
+    let manifest = laptop.write_manifest(Job { run: r#"["train", "100"]"#, ..TRAINING });
+    for name in ["pc", "laptop"] {
+        let job = laptop.start_from_on(&[name], &manifest).await;
+        assert_eq!(laptop.wait_for(job.number).await.unwrap().units_started_on(name), 5);
+    }
+    for _ in 0..2 {
+        let job = laptop.start_from(&manifest).unwrap();
+        let job = laptop.wait_for(job.number).await.unwrap();
+        assert_eq!(job.units_started_on("laptop"), 5, "{:?}", job.lines);
+    }
+}
+
+/// Its script takes a third of a second to the pc, and its state two seconds every time.
+#[tokio::test]
+async fn a_training_that_is_sent_again_knows_how_much_has_to_travel() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::fast("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let manifest = laptop.write_manifest(TRAINING);
+    let traffic = laptop.node.network.traffic_with(pc.node.id);
+    let (fast, slow) = (Some(1 << 30), Some(100));
+    for (sending, receiving, name) in
+        [(fast, fast, "pc"), (slow, fast, "laptop"), (fast, slow, "laptop")]
+    {
+        traffic.learn(Line { sending, receiving });
+        let job = laptop.start_from(&manifest).unwrap();
+        let job = laptop.wait_for(job.number).await.unwrap();
+        assert_eq!(job.units_started_on(name), 5, "{:?}", job.lines);
+    }
+}
+
 /// A long training with a file of a million bytes.
 fn start_with_a_large_file(laptop: &SimulatedNode, steps: u32) -> Arc<jobs::Job> {
     let run = format!(r#"["train", "{steps}"]"#);
@@ -175,7 +231,7 @@ fn start_with_a_large_file(laptop: &SimulatedNode, steps: u32) -> Arc<jobs::Job>
 #[tokio::test]
 async fn a_training_does_not_move_if_its_files_take_longer_than_the_rest() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     let job = start_with_a_large_file(&laptop, 200);
     wait_until("most of the rounds", || done_so_far(&job) >= 14).await;
     // Its file would travel for half a second.
@@ -189,7 +245,7 @@ async fn a_training_does_not_move_if_its_files_take_longer_than_the_rest() {
 #[tokio::test]
 async fn a_training_stays_where_its_files_already_are() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     introduce(&laptop, &pc).await;
     // It takes two seconds on the pc, and forty on the laptop.
     let job = start_with_a_large_file(&laptop, 4000);
@@ -204,7 +260,7 @@ async fn a_training_stays_where_its_files_already_are() {
 #[tokio::test]
 async fn a_training_comes_back_if_its_state_travels_too_slowly() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     introduce(&laptop, &pc).await;
     // Each round takes a tenth of a second on the pc, and two seconds here.
     let work = TRAINING.work.replace("rounds = 5", "rounds = 1000");
@@ -225,7 +281,8 @@ async fn a_training_comes_back_if_its_state_travels_too_slowly() {
 #[tokio::test]
 async fn a_training_goes_on_elsewhere_when_its_machine_leaves() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = Machine { longest_silence: Duration::from_secs(1), ..fast("pc") }.start().await;
+    let pc =
+        Machine { longest_silence: Duration::from_secs(1), ..Machine::fast("pc") }.start().await;
     introduce(&laptop, &pc).await;
 
     let training = Job { run: r#"["train", "8000"]"#, ..TRAINING };
@@ -245,7 +302,8 @@ async fn a_training_goes_on_elsewhere_when_its_machine_leaves() {
 #[tokio::test]
 async fn a_training_that_loses_its_machine_goes_on_from_its_last_round() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = Machine { longest_silence: Duration::from_secs(1), ..fast("pc") }.start().await;
+    let pc =
+        Machine { longest_silence: Duration::from_secs(1), ..Machine::fast("pc") }.start().await;
     introduce(&laptop, &pc).await;
 
     // It takes a second on the laptop, and a twentieth of it on the pc.
@@ -262,7 +320,7 @@ async fn a_training_that_loses_its_machine_goes_on_from_its_last_round() {
 #[tokio::test]
 async fn a_training_does_not_wait_for_a_machine_that_its_owner_is_using() {
     let laptop = Machine::named("laptop").start().await;
-    let pc = fast("pc").start().await;
+    let pc = Machine::fast("pc").start().await;
     introduce(&laptop, &pc).await;
     let endless = Job { run: r#"["train", "100000000"]"#, ..TRAINING };
     let of_the_owner = pc.start_job(endless);

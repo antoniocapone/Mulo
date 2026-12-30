@@ -20,7 +20,9 @@ const JOB: Job = Job {
 /// is refused.
 async fn send(laptop: &SimulatedNode, manifest: &Path, folder: &Path) -> Result<String, String> {
     let (manifests, results) = (vec![manifest.into()], Some(folder.into()));
-    laptop.command(Request::Submit { manifests, results, on: vec![], follow: false }).await
+    laptop
+        .command(Request::Submit { manifests, results, on: vec![], units: None, follow: false })
+        .await
 }
 
 #[tokio::test]

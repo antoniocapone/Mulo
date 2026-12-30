@@ -302,6 +302,12 @@ impl Runner for DockerRunner {
         self.files_of(job, image, output).await
     }
 
+    fn libraries_at_hand(&self, job: &Program) -> Option<Vec<UnitFile>> {
+        let image = self.image(&job.image, Device::Cpu).ok()?;
+        // While a job is getting its libraries, nobody else can look.
+        self.shelf.try_lock().ok()?.find(&image.id, job, &self.store)
+    }
+
     async fn stop_everything(&self) -> Result<()> {
         // This waits for the containers that are just being started.
         *self.closing.write().await = true;

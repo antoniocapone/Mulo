@@ -49,8 +49,9 @@ pub struct Team {
     offers: Questions<Option<Offer>>,
     /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
-    /// Those that were away when the job began, and that we may wake. Each of them is
-    /// woken once: whoever puts one back to sleep wants to be left alone.
+    /// Those that were away when the job began, or when our owner chose other machines
+    /// for it, and that can be woken. Each of them is woken once: whoever puts one back
+    /// to sleep wants to be left alone.
     asleep: Vec<TrustedNode>,
     time_to_wake: Instant,
 }
@@ -100,12 +101,8 @@ struct Problem {
 
 impl Team {
     pub fn new(node: Arc<Node>, job: Arc<Job>) -> Team {
-        let mut asleep = node.ledger.trusted_nodes().unwrap_or_default();
-        let connected = node.network.connected();
-        asleep.retain(|other| other.waking.is_some() && job.may_run_on(other.id));
-        asleep.retain(|other| !connected.contains(&other.id));
         Team {
-            asleep,
+            asleep: those_asleep(&node),
             time_to_wake: Instant::now() + SHORT_JOB,
             job,
             members: BTreeMap::new(),
@@ -183,7 +180,9 @@ impl Team {
     fn wake_others(&mut self) {
         let (connected, hour) = (self.node.network.connected(), Local::now().hour());
         let is_time = |waking: &Waking| waking.hours.include(hour);
-        let to_wake = |other: &mut TrustedNode| other.waking.as_ref().is_some_and(is_time);
+        let to_wake = |other: &mut TrustedNode| {
+            self.job.may_run_on(other.id) && other.waking.as_ref().is_some_and(is_time)
+        };
         for other in self.asleep.extract_if(.., to_wake) {
             // In the meantime it may have come by itself.
             if let Some(waking) = other.waking.filter(|_| !connected.contains(&other.id)) {
@@ -192,6 +191,12 @@ impl Team {
                 self.node.network.wake(waking);
             }
         }
+    }
+
+    /// Our owner has just chosen other machines for the job.
+    pub fn choose_again(&mut self) {
+        self.stop_waiting_for_turns();
+        self.asleep = those_asleep(&self.node);
     }
 
     /// Takes back our requests that nobody has answered yet.
@@ -355,7 +360,8 @@ impl Team {
 
     /// Whether we would give a unit to this worker.
     pub fn is_welcome(&self, worker: NodeId) -> bool {
-        !self.is_liar(worker) && self.members.get(&worker).is_none_or(Member::is_welcome)
+        let has_no_problem = self.members.get(&worker).is_none_or(Member::is_welcome);
+        self.job.may_run_on(worker) && !self.is_liar(worker) && has_no_problem
     }
 
     /// Whether some other machine has shown that it can work on this job, or has said
@@ -376,11 +382,6 @@ impl Team {
 
     pub fn is_waiting_for_offers(&self) -> bool {
         !self.offers.is_empty()
-    }
-
-    /// How much work the last unit of a worker took, if it has done one.
-    pub fn last_work_of(&self, worker: NodeId) -> Option<f64> {
-        self.members.get(&worker)?.last_work
     }
 
     /// The names of the workers that have not answered yet.
@@ -422,6 +423,14 @@ impl Member {
             *time = Instant::now();
         }
     }
+}
+
+/// Those that are not here, and that we know how to wake.
+fn those_asleep(node: &Node) -> Vec<TrustedNode> {
+    let connected = node.network.connected();
+    let mut others = node.ledger.trusted_nodes().unwrap_or_default();
+    others.retain(|other| other.waking.is_some() && !connected.contains(&other.id));
+    others
 }
 
 /// How long a worker gets nothing after so many failures in a row. Its problem may

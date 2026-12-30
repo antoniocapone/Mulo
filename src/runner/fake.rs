@@ -32,7 +32,7 @@ use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
 use crate::quantity::Size;
 use crate::runner::{MachineInfo, Outcome, Runner};
-use crate::store::Store;
+use crate::store::{FileHash, Store};
 
 /// The result that holds the state of the fake training.
 pub const STATE: &str = "state.safetensors";
@@ -133,14 +133,24 @@ impl Runner for FakeRunner {
             let name = name_in(library)?.to_string();
             ensure!(name != UNKNOWN_LIBRARY, "nobody knows {name}");
             output.send(format!("Downloading {name}")).await?;
-            let start = format!("{name}==");
-            let version = job.versions.iter().find_map(|wanted| wanted.strip_prefix(&start));
-            let folder = format!("{name}-{}.dist-info", version.unwrap_or("1.0"));
-            let path = format!("{FOLDER}{}/{folder}/METADATA", self.python);
-            let (hash, size) = self.store.add(folder.as_bytes())?;
+            let (path, content) = self.library(job, &name);
+            let (hash, size) = self.store.add(content.as_bytes())?;
             files.push(UnitFile { path, hash, size });
         }
         Ok(files)
+    }
+
+    /// Like the real one, it can only look into an image that it has.
+    fn libraries_at_hand(&self, job: &Program) -> Option<Vec<UnitFile>> {
+        if job.image != "fake" {
+            return None;
+        }
+        let find = |library: &String| {
+            let (path, content) = self.library(job, &name_in(library).ok()?.to_string());
+            let (hash, size) = (FileHash::of(content.as_bytes()), content.len() as u64);
+            Some(UnitFile { path, hash, size }).filter(|file| self.store.has(file))
+        };
+        job.libraries.iter().map(find).collect()
     }
 
     async fn stop_everything(&self) -> Result<()> {
@@ -149,6 +159,14 @@ impl Runner for FakeRunner {
 }
 
 impl FakeRunner {
+    /// The only file of a library, and what it says.
+    fn library(&self, job: &Program, name: &str) -> (String, String) {
+        let start = format!("{name}==");
+        let version = job.versions.iter().find_map(|wanted| wanted.strip_prefix(&start));
+        let folder = format!("{name}-{}.dist-info", version.unwrap_or("1.0"));
+        (format!("{FOLDER}{}/{folder}/METADATA", self.python), folder)
+    }
+
     fn keep(&self, name: &str, content: &[u8]) -> Result<UnitFile> {
         let (hash, size) = self.store.add(content)?;
         Ok(UnitFile { path: name.into(), hash, size })

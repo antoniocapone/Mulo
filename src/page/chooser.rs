@@ -45,8 +45,6 @@ pub struct Plan {
     waits_for: BTreeSet<u32>,
     /// A new folder for the results, which our owner can change.
     results: PathBuf,
-    /// Why this machine cannot take part, if so.
-    problem_here: Option<String>,
 }
 
 /// Starts from the owner's home, if no place is given.
@@ -87,7 +85,6 @@ fn plan(node: &Node, path: &Path) -> Result<Plan> {
     ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
     let Sources { manifest, waits_for, .. } =
         inputs::find(&node.jobs.list(), Manifest::read(path)?, None)?;
-    let device = node.queue.device_for(node.id, &manifest.needs(&[])?);
     Ok(Plan {
         folder: path.parent().unwrap_or(path).to_owned(),
         results: jobs::new_results(path, &manifest.job.name),
@@ -96,7 +93,6 @@ fn plan(node: &Node, path: &Path) -> Result<Plan> {
         limits: manifest.limits,
         libraries: manifest.job.libraries,
         waits_for,
-        problem_here: device.err().map(|reason| format!("{reason:#}")),
     })
 }
 

@@ -119,7 +119,7 @@ impl TestNode {
     }
 
     fn start_job(&self, manifest: &Path) -> Arc<jobs::Job> {
-        jobs::start(&self.node, manifest, None, BTreeSet::new()).unwrap()
+        jobs::start(&self.node, manifest, None, BTreeSet::new(), None).unwrap()
     }
 
     /// Runs a job. Returns the folder with its results, or why it failed.

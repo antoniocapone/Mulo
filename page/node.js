@@ -13,10 +13,32 @@ export async function useCode() {
   sessionStorage.setItem("key", await key.text());
 }
 
-/** Asks for something, such as "/status". */
+/** Asks for something, such as "/status". What is undefined in `wanted` is left out. */
 export async function ask(path, wanted = {}) {
-  const answer = await answerTo(`${path}?${new URLSearchParams(wanted)}`);
+  const known = Object.entries(wanted).filter(([, value]) => value !== undefined);
+  const answer = await answerTo(`${path}?${new URLSearchParams(known)}`);
   return answer.json();
+}
+
+/**
+ * Keeps an answer up to date without asking too often, if it takes some work to find it. The
+ * function that this returns can be called at every refresh. It asks only if the subject is a
+ * new one, or this much time has passed since the last answer, and somebody is looking.
+ */
+export function askAgainAfter(time) {
+  let latest = {};
+  let isAsking = false;
+  return async (subject, question) => {
+    const isRecent = latest.subject === subject && Date.now() < latest.time + time;
+    if (document.hidden || isAsking || isRecent) return;
+    isAsking = true;
+    try {
+      await question();
+    } finally {
+      latest = { subject, time: Date.now() };
+      isAsking = false;
+    }
+  };
 }
 
 /** Gives one of the commands in src/commands.rs. Returns the lines of its answer. */

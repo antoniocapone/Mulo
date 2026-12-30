@@ -69,6 +69,15 @@ impl Units {
         self.common.round
     }
 
+    /// How many bytes a unit brings: those of the state, which are others in every round,
+    /// and those that stay the same.
+    pub fn sizes(&self) -> (u64, u64) {
+        let files = self.unit(0).files;
+        let is_state = |file: &&UnitFile| file.path.starts_with(STATE_FOLDER);
+        let state = total_size(files.iter().filter(is_state));
+        (state, total_size(files.iter()) - state)
+    }
+
     /// What a machine has to accept before it can run any of them.
     pub fn needs(&self) -> &Needs {
         &self.common.needs

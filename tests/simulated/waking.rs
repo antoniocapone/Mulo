@@ -145,6 +145,28 @@ async fn whoever_puts_a_machine_to_sleep_during_a_job_is_not_disturbed_by_it() {
     assert!(!has_said(&job, "waking pc") && listener.messages() == 0);
 }
 
+/// It has gone to sleep after the job was sent, but now our owner asks for it.
+#[tokio::test]
+async fn a_job_wakes_the_machine_that_its_owner_moves_it_to() {
+    let listener = Listener::new();
+    let (laptop, pc) = (listener.laptop().start().await, pc_that_can_be_woken().await);
+    introduce(&laptop, &pc).await;
+    wait_until("the laptop to know how", || waking_known_to(&laptop).is_some()).await;
+    let [first, second] = [
+        laptop.start_job_on(&["laptop"], LONG_JOB).await,
+        laptop.start_job_on(&["laptop"], LONG_JOB).await,
+    ];
+    let is_second = || has_said(&second, &format!("waiting for job {}", first.number));
+    wait_until("the second to wait", is_second).await;
+    let _asleep = pc.fall_asleep();
+    wait_until("the laptop to notice", || laptop.node.network.connected().is_empty()).await;
+
+    let request = Request::Move { job: second.number, on: vec!["pc".into()], start_again: false };
+    laptop.command(request).await.unwrap();
+    wait_until("a message", || listener.messages() > 0).await;
+    assert!(has_said(&second, "waking pc, in case it is asleep"));
+}
+
 #[tokio::test]
 async fn a_machine_is_woken_only_if_its_owner_wants_it() {
     let (laptop, pc) = (

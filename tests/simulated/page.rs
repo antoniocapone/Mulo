@@ -96,6 +96,8 @@ async fn the_page_works_only_for_whoever_has_the_key() {
             "/comparison?job=1",
             "/folder",
             "/manifest?path=/etc/passwd",
+            "/candidates?path=/etc/passwd",
+            "/candidates?job=1",
         ] {
             assert!(stranger.send("GET", path, "").await.unwrap_err().contains("mulo open"));
         }
@@ -118,7 +120,6 @@ async fn a_job_is_chosen_sent_cancelled_and_resumed_from_the_page() {
     );
     let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
     assert_eq!(plan["work"], json!({"kind": "map", "units": 4, "divide": []}));
-    assert_eq!(plan["problem_here"], json!(null));
 
     let submit = json!({"manifests": [manifest], "results": plan["results"], "follow": false});
     page.command(json!({"Submit": submit})).await.unwrap();
@@ -154,7 +155,6 @@ async fn a_new_job_is_made_from_the_page() {
     let plan = page.ask(&format!("/manifest?path={}", manifest.display())).await;
     assert_eq!((&plan["name"], &plan["folder"]), (&json!("cats"), &json!(folder)));
     assert_eq!(plan["work"]["best"], "lowest loss");
-    assert_eq!(plan["problem_here"], json!(null));
 }
 
 #[tokio::test]
@@ -260,6 +260,63 @@ async fn the_machines_for_a_job_are_chosen_from_the_page() {
     let job = laptop.wait_for(1).await.unwrap();
     // It may have done nothing but repeat the units of the pc.
     assert!(job.has_shown("on laptop: "), "{:?}", job.lines);
+}
+
+#[tokio::test]
+async fn our_owner_sees_what_each_machine_could_do_before_sending_a_job() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::fast("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let page = Browser::open(&laptop).await;
+    let address = format!("/candidates?path={}", laptop.write_manifest(TRAINING).display());
+
+    let whole = page.ask(&format!("{address}&units=1")).await;
+    let code = fingerprint(pc.node.id);
+    let first = json!({
+        "name": "pc", "fingerprint": code, "can_run_it": true, "has_time_now": true,
+        "words": "free, 20 times as fast as this machine",
+    });
+    assert_eq!((&whole["machines"][0], &whole["choice"]), (&first, &json!(code)));
+    let as_it_is = page.ask(&address).await;
+    assert_eq!(as_it_is["choice"], json!(null), "its two units go to both");
+
+    for (address, explanation) in [
+        ("/candidates?path=job.toml", "the whole path"),
+        ("/candidates?job=7", "there is no job 7"),
+    ] {
+        let error = page.send("GET", address, "").await.unwrap_err();
+        assert!(error.contains(explanation), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_training_is_sent_whole_from_the_page_and_moved_while_it_runs() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::named("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let page = &Browser::open(&laptop).await;
+    let wait_to_see_it_on = |machine: &'static str| {
+        let look = move || async move {
+            let job = &page.status().await["jobs"][0];
+            job["runs_on"] == json!([machine]) && job["only_on"][0]["name"] == machine
+        };
+        wait_until_seen("the job to run there", look)
+    };
+    let [here, there] = [&laptop, &pc].map(|machine| [fingerprint(machine.node.id)]);
+
+    // Its manifest splits it into two, and each round would take minutes.
+    let endless = Job { run: r#"["train", "1000000"]"#, ..TRAINING };
+    let manifests = [laptop.write_manifest(endless)];
+    let submit = json!({"manifests": manifests, "on": here, "units": 1, "follow": false});
+    page.command(json!({"Submit": submit})).await.unwrap();
+    wait_to_see_it_on("laptop").await;
+    assert_eq!(page.status().await["jobs"][0]["units_per_round"], 1);
+    let machines = &page.ask("/candidates?job=1").await["machines"];
+    let words: Vec<_> = machines.as_array().unwrap().iter().map(|one| &one["words"]).collect();
+    assert!(words.contains(&&json!("it is there now")), "{words:?}");
+
+    page.command(json!({"Move": {"job": 1, "on": there}})).await.unwrap();
+    wait_to_see_it_on("pc").await;
 }
 
 #[tokio::test]

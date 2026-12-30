@@ -83,6 +83,9 @@ pub trait Runner: Send + Sync {
         output: mpsc::Sender<String>,
     ) -> Result<Vec<UnitFile>>;
 
+    /// The same files, if an earlier job has got them already.
+    fn libraries_at_hand(&self, job: &Program) -> Option<Vec<UnitFile>>;
+
     /// Stops every unit that is still running, because the node is closing.
     async fn stop_everything(&self) -> Result<()>;
 }

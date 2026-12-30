@@ -109,6 +109,12 @@ impl Machine {
         }
     }
 
+    /// A machine twenty times faster than the others. It is of another kind, so nobody
+    /// repeats what it does.
+    pub fn fast(name: &'static str) -> Machine {
+        Machine { speed: 40_000.0, kind: "fast", ..Machine::named(name) }
+    }
+
     /// A machine that is going to lose its power. The others notice it within a
     /// second, so that its test does not take long.
     pub fn doomed(name: &'static str) -> Machine {
@@ -248,13 +254,18 @@ impl SimulatedNode {
     /// The same, from a manifest that is already there.
     pub fn start_from(&self, manifest: &Path) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::start(&self.node, manifest, None, BTreeSet::new())
+        jobs::start(&self.node, manifest, None, BTreeSet::new(), None)
     }
 
     /// Sends a job that only these machines may work on, without waiting for it.
     pub async fn start_job_on(&self, machines: &[&str], job: Job<'_>) -> Arc<jobs::Job> {
-        let (manifests, on) = (vec![self.write_manifest(job)], names(machines));
-        let request = Request::Submit { manifests, results: None, on, follow: false };
+        self.start_from_on(machines, &self.write_manifest(job)).await
+    }
+
+    /// The same, from a manifest that is already there.
+    pub async fn start_from_on(&self, machines: &[&str], manifest: &Path) -> Arc<jobs::Job> {
+        let (manifests, on) = (vec![manifest.to_owned()], names(machines));
+        let request = Request::Submit { manifests, results: None, on, units: None, follow: false };
         self.command(request).await.unwrap();
         self.node.jobs.list().pop().unwrap()
     }
@@ -267,13 +278,19 @@ impl SimulatedNode {
 
     fn start_again(&self, job: u32) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::resume(&self.node, job, None)
+        jobs::resume(&self.node, job, None, None)
     }
 
     /// Goes on with a job that has ended, but from now on only these machines
     /// may work on it.
     pub async fn resume_on(&self, machines: &[&str], job: u32) -> Result<FinishedJob, String> {
-        self.command(Request::Resume { job, on: Some(names(machines)), follow: false }).await?;
+        self.command(Request::Resume {
+            job,
+            on: Some(names(machines)),
+            units: None,
+            follow: false,
+        })
+        .await?;
         self.wait_for(job).await
     }
 

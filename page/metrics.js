@@ -25,7 +25,7 @@ export async function askForMetrics({ jobs }) {
   const [job, other] = [opened, second].map((wanted) =>
     jobs.find(({ number }) => number === wanted));
   if (!job) return;
-  const about = { job: job.number, ...(other && { other: other.number }) };
+  const about = { job: job.number, other: other?.number };
   const isTheSame = answer.job === about.job && answer.other === about.other;
   // Once the jobs have ended, they do not change any more.
   const isComplete = !job.is_running && !other?.is_running;

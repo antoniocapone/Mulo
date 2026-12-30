@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use tokio::sync::{SetOnce, broadcast};
+use tokio::sync::{SetOnce, broadcast, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, timeout};
 
@@ -51,8 +51,12 @@ pub struct Job {
     /// What the manifest said when the job was sent, or resumed.
     pub manifest: Manifest,
     pub results: PathBuf,
-    /// The only machines that may work on it. If there are none, all may.
-    pub only_on: BTreeSet<NodeId>,
+    /// The only machines that may work on it. If there are none, all may. Our owner can
+    /// choose others at any moment.
+    only_on: watch::Sender<BTreeSet<NodeId>>,
+    /// How many units our owner wants in each round, if they have said it. The manifest
+    /// here already has this number, but the file may have another.
+    pub units: Option<u32>,
     /// The jobs whose results it needs. Once they are done it can start.
     pub waits_for: BTreeSet<u32>,
     pub progress: Progress,
@@ -90,16 +94,17 @@ pub fn start(
     path: &Path,
     results: Option<&Path>,
     only_on: BTreeSet<NodeId>,
+    units: Option<u32>,
 ) -> Result<Arc<Job>> {
     // The folder where the node runs means nothing to our owner.
     let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
     ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
-    let sources = inputs::find(&node.jobs.list(), Manifest::read(path)?, None)?;
+    let sources = inputs::find(&node.jobs.list(), Manifest::read_with(path, units)?, None)?;
     let folder = match results {
         Some(chosen) => create_chosen_folder(&node.jobs, chosen)?,
         None => create_usual_folder(&node.jobs, path, &sources.manifest.job.name)?,
     };
-    let job = node.jobs.add(path, sources, &folder, only_on);
+    let job = node.jobs.add(path, sources, &folder, only_on, units);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&folder))?;
     if results.is_none() {
         mention_earlier_attempts(&node.jobs, &job);
@@ -170,13 +175,15 @@ fn mention_earlier_attempts(jobs: &Jobs, job: &Job) {
 
 /// Goes on with a job that failed, was cancelled, or can do more rounds. Its
 /// manifest, scripts and inputs are read again, because this is the moment to
-/// correct them. The machines stay the same, unless others are given.
+/// correct them. The machines and the number of units that our owner has chosen stay
+/// the same, unless others are given.
 pub fn resume(
     node: &Arc<Node>,
     number: u32,
     only_on: Option<BTreeSet<NodeId>>,
+    units: Option<u32>,
 ) -> Result<Arc<Job>> {
-    let job = node.jobs.take_up(number, only_on)?;
+    let job = node.jobs.take_up(number, only_on, units)?;
     set_off(node, &job, submit::run_job(node.clone(), job.clone()));
     Ok(job)
 }
@@ -192,11 +199,11 @@ pub fn go_on(node: &Arc<Node>) {
 /// for them, a node that has just started would do by itself what a faster
 /// machine does better.
 async fn do_the_rest(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
-    let mut helpers = node.ledger.trusted_nodes()?;
-    helpers.retain(|other| job.may_run_on(other.id));
+    let others = node.ledger.trusted_nodes()?;
     let names_of_the_missing = || {
         let connected = node.network.connected();
-        let missing = helpers.iter().filter(|other| !connected.contains(&other.id));
+        let helpers = others.iter().filter(|other| job.may_run_on(other.id));
+        let missing = helpers.filter(|other| !connected.contains(&other.id));
         missing.map(|other| other.name()).collect::<Vec<_>>().join(" and ")
     };
     let (names, seconds) = (names_of_the_missing(), TIME_TO_ARRIVE.as_secs());
@@ -316,6 +323,7 @@ impl Jobs {
         sources: Sources,
         results: &Path,
         only_on: BTreeSet<NodeId>,
+        units: Option<u32>,
     ) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         while list.len() >= MOST_JOBS
@@ -325,13 +333,32 @@ impl Jobs {
             list.remove(oldest);
         }
         let Sources { manifest, waits_for, news } = sources;
-        let number = self.diary.add(path, &manifest, results, &only_on, &waits_for)?;
+        let number = self.diary.add(path, &manifest, results, &only_on, units, &waits_for)?;
         list.push(Arc::new(self.diary.job(number)?.sent_now(news)));
         Ok(list.last().unwrap().clone())
     }
 
+    /// From now on, lets only these machines work on a job that has not ended, or all if
+    /// there are none. The job tells the `news`.
+    pub fn choose_machines(
+        &self,
+        job: &Job,
+        only_on: BTreeSet<NodeId>,
+        news: String,
+    ) -> Result<()> {
+        self.diary.choose_machines(job.number, &only_on)?;
+        job.progress.tell(news);
+        job.only_on.send_replace(only_on);
+        Ok(())
+    }
+
     /// Lets a job that has ended go on, with what its manifest says now.
-    fn take_up(&self, number: u32, only_on: Option<BTreeSet<NodeId>>) -> Result<Arc<Job>> {
+    fn take_up(
+        &self,
+        number: u32,
+        only_on: Option<BTreeSet<NodeId>>,
+        units: Option<u32>,
+    ) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         let place = place_of(number, &list)?;
         let (job, newer) = (&list[place], &list[place + 1..]);
@@ -346,14 +373,20 @@ impl Jobs {
                 other.number
             );
         }
-        let manifest = Manifest::read(&job.path)?;
+        let units = units.or(job.units);
+        let manifest = Manifest::read_with(&job.path, units)?;
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
         let Sources { manifest, waits_for, news } = inputs::find(&list, manifest, Some(number))?;
-        let only_on = only_on.as_ref().unwrap_or(&job.only_on);
-        self.diary.start_again(number, &manifest, only_on, &waits_for)?;
+        let only_on = only_on.unwrap_or_else(|| job.only_on());
+        self.diary.start_again(number, &manifest, &only_on, units, &waits_for)?;
         list[place] = Arc::new(self.diary.job(number)?.sent_now(news));
         Ok(list[place].clone())
     }
+}
+
+/// Whether a machine is one of those that our owner has chosen. Without a choice, all are.
+pub fn includes(chosen: &BTreeSet<NodeId>, machine: NodeId) -> bool {
+    chosen.is_empty() || chosen.contains(&machine)
 }
 
 fn place_of(number: u32, list: &[Arc<Job>]) -> Result<usize> {
@@ -370,8 +403,8 @@ impl Job {
         only_on: BTreeSet<NodeId>,
     ) -> Job {
         let (waits_for, progress, stop) = Default::default();
-        let sent_at = None;
-        Job { number, path, manifest, results, only_on, waits_for, progress, sent_at, stop }
+        let (only_on, units, sent_at) = (watch::Sender::new(only_on), None, None);
+        Job { number, path, manifest, results, only_on, units, waits_for, progress, sent_at, stop }
     }
 
     /// The same job, which our owner has just sent or resumed, and what there is to
@@ -381,9 +414,25 @@ impl Job {
         Job { sent_at: Some(Instant::now()), ..self }
     }
 
+    /// The machines that our owner has chosen for the job, if any.
+    pub fn only_on(&self) -> BTreeSet<NodeId> {
+        self.only_on.borrow().clone()
+    }
+
     /// Whether our owner lets this machine work on the job.
     pub fn may_run_on(&self, worker: NodeId) -> bool {
-        self.only_on.is_empty() || self.only_on.contains(&worker)
+        includes(&self.only_on.borrow(), worker)
+    }
+
+    /// Reports every new choice of our owner.
+    pub fn choices(&self) -> watch::Receiver<BTreeSet<NodeId>> {
+        self.only_on.subscribe()
+    }
+
+    /// Returns as soon as this machine may not work on the job any more.
+    pub async fn wait_until_left_out(&self, worker: NodeId) {
+        // This cannot fail, because `self` can still change it.
+        let _ = self.choices().wait_for(|chosen| !includes(chosen, worker)).await;
     }
 
     /// Stops the job soon. What it has saved so far stays.
@@ -431,12 +480,18 @@ impl Job {
     pub fn time_left(&self) -> Option<String> {
         let report = self.progress.report();
         let end = report.expected_end.filter(|_| report.end.is_none())?;
-        let seconds = match end.checked_duration_since(Instant::now())?.as_secs() {
-            0 => return None,
-            few @ 1..120 => few.next_multiple_of(10),
-            many => many,
-        };
-        Some(format!("about {}", TimeSpan(seconds).in_words()))
+        let seconds = end.checked_duration_since(Instant::now())?.as_secs();
+        (seconds > 0).then(|| TimeSpan(seconds).roughly())
+    }
+
+    /// The machines that are working on it now.
+    pub fn runs_on(&self) -> BTreeSet<NodeId> {
+        let report = self.progress.report();
+        let running = report.rounds.iter().flatten().filter_map(|unit| match unit {
+            UnitState::RunningOn(worker) => Some(*worker),
+            _ => None,
+        });
+        running.collect()
     }
 
     /// How it is going, in a few words.
@@ -480,8 +535,14 @@ pub mod tests {
         toml::from_str(&text).unwrap()
     }
 
-    fn no_jobs() -> Jobs {
+    pub fn no_jobs() -> Jobs {
         Jobs::open(Path::new(":memory:")).unwrap()
+    }
+
+    /// Adds one more job from the same place, which is split into units in this way.
+    pub fn add_to(jobs: &Jobs, work: &str) -> Arc<Job> {
+        let (path, results) = (Path::new("/job.toml"), Path::new("/results"));
+        jobs.add(path, alone(manifest(work)), results, BTreeSet::new(), None).unwrap()
     }
 
     /// What becomes of a job that needs nothing from others.
@@ -489,21 +550,16 @@ pub mod tests {
         inputs::find(&[], manifest, None).unwrap()
     }
 
-    fn add_to(jobs: &Jobs) -> Arc<Job> {
-        let (path, results) = (Path::new("/job.toml"), Path::new("/results"));
-        jobs.add(path, alone(manifest(TRAINING)), results, BTreeSet::new()).unwrap()
-    }
-
     #[test]
     fn old_jobs_are_forgotten_but_never_one_that_is_still_running() {
         let jobs = no_jobs();
-        let running = add_to(&jobs);
-        (0..2 * MOST_JOBS).for_each(|_| add_to(&jobs).progress.end(End::Done));
+        let running = add_to(&jobs, TRAINING);
+        (0..2 * MOST_JOBS).for_each(|_| add_to(&jobs, TRAINING).progress.end(End::Done));
         assert_eq!(jobs.list().len(), MOST_JOBS);
         assert_eq!(jobs.diary.jobs().unwrap().len(), MOST_JOBS);
         assert!(jobs.find(running.number).is_ok());
         assert!(jobs.find(running.number + 1).is_err());
-        assert_eq!(add_to(&jobs).number as usize, 2 * MOST_JOBS + 2);
+        assert_eq!(add_to(&jobs, TRAINING).number as usize, 2 * MOST_JOBS + 2);
     }
 
     #[test]
@@ -524,15 +580,15 @@ pub mod tests {
         let resume = |before: &str, now: &str| {
             let results = Path::new("/results");
             let sources = alone(manifest(before));
-            let job = jobs.add(&path, sources, results, BTreeSet::new()).unwrap();
+            let job = jobs.add(&path, sources, results, BTreeSet::new(), None).unwrap();
             let state = UnitFile { path: "state".into(), hash: "0".repeat(64).parse()?, size: 1 };
             for round in 0..3 {
-                let workers = [crate::round::tests::someone(1); 2];
-                jobs.diary.round_is_over(job.number, round, &workers, &state)?;
+                let units = [(crate::round::tests::someone(1), 1.0); 2];
+                jobs.diary.round_is_over(job.number, round, &units, &state)?;
             }
             job.progress.end(End::Failed("no luck".into()));
             std::fs::write(&path, format!("[job]\n{program}\n[work]\n{now}"))?;
-            jobs.take_up(job.number, None)
+            jobs.take_up(job.number, None, None)
         };
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
@@ -573,7 +629,7 @@ pub mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn nobody_says_how_long_a_job_takes_as_if_they_knew() {
-        let job = add_to(&no_jobs());
+        let job = add_to(&no_jobs(), TRAINING);
         assert_eq!(job.time_left(), None);
         let said_with = |seconds| {
             job.progress.show_expected_end(Some(Instant::now() + Duration::from_secs(seconds)));
@@ -598,7 +654,7 @@ pub mod tests {
 
     #[test]
     fn a_round_counts_once_all_its_units_are_done() {
-        let job = add_to(&no_jobs());
+        let job = add_to(&no_jobs(), TRAINING);
         let node = crate::round::tests::someone(1);
         let (done, running) = (UnitState::DoneBy(node), UnitState::RunningOn(node));
         assert_eq!(job.describe(), "0 of 3 rounds done");

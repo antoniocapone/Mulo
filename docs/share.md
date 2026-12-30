@@ -37,7 +37,7 @@ files take longer than this.
 Mulo only does this when you ask, and never while the files of a job are
 travelling, because it would slow them down. A machine that is not lent at the
 moment is left alone. What the test has found is remembered until files travel
-again, and helps to [choose where a training goes](manifest.md).
+again, and helps to [choose where a training goes](#choose-where-a-job-goes).
 
 ## Give your machine a name
 
@@ -57,18 +57,49 @@ name, or with this command, you give it a nickname that nobody else sees:
 `--on attic`. It keeps the nickname even if its owner renames it. To take it
 back, leave it out: `mulo nickname attic`.
 
-## Choose who does the work
+## Choose where a job goes
 
-A job goes to all the machines that are free. If you would rather choose, name the
-machine that it goes to. The page has a button for each of them:
+If you say nothing, Mulo chooses. A training [that is not
+split](manifest.md#how-to-split-it) goes to the machine where it ends first. What
+counts is how fast each machine is, how much of it is for you, what it already
+has to do for you, and how long the files travel, if anyone knows. So three
+trainings may all go to a fast machine, one after the other, and never to a slow
+laptop. The units of any other job go to all machines at once.
 
-    mulo submit examples/unet/train.toml --on pc
+To see what each machine could do for a job, before you send it:
 
-The job waits for that machine if it is not around. If you change your mind,
-cancel the job and resume it elsewhere:
+    $ mulo where train.toml
+    pc                   after job 11, done in about 50 minutes
+    laptop               free, done in about 7 hours
+    tablet               not around, but a job wakes it if it is asleep
 
-    mulo cancel 3
-    mulo resume 3 --on laptop
+    Mulo would choose pc now. To choose by yourself, add "--on MACHINE" to "mulo submit".
+
+These times are a guess, from what the same manifest has needed before. If you
+have never sent it, you see how fast each machine is, compared with yours.
+
+You can also decide by yourself. The job then waits for that machine, even if it
+is not around. With more than one `--on`, it uses only those:
+
+    mulo submit train.toml --on pc
+
+And you can change your mind while the job runs:
+
+    mulo move 12 --on laptop
+    mulo move 12 --anywhere
+
+What is done stays. Only the round that was running begins again on the other
+machine, with the same files. If that machine has no time for it now, the job
+stays where it is, and Mulo tells you why.
+
+In the page, each machine has a card that says all this, and how busy it is.
+Click on one to choose it. The button Move does the same for a job that is
+running.
+
+**A training may also move by itself**, but only between two rounds, and only if
+elsewhere the rest takes less than half the time. If its machine is switched off
+or taken back, it goes on elsewhere from its last whole round. But if you have
+chosen that machine, it waits for it.
 
 ## If the machines do not find each other
 

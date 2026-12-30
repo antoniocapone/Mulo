@@ -26,7 +26,7 @@ export function pickManifest() {
 
 /** Shows what is in a folder, or in our owner's home if none is given. */
 async function lookInto(place) {
-  const folder = await ask("/folder", place ? { path: place } : {});
+  const folder = await ask("/folder", { path: place });
   remember("folder", folder.path);
   path.value = folder.path;
 

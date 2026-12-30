@@ -110,7 +110,7 @@ impl ResultsFolder {
             }
         }
         if self.state.is_none() {
-            self.diary.unit_is_done(self.job, unit, opinion.worker)?;
+            self.diary.unit_is_done(self.job, unit, opinion.worker, opinion.delivery.work)?;
         }
         Ok(())
     }
@@ -133,8 +133,8 @@ impl ResultsFolder {
     /// job will never do this round again.
     pub fn save_round(&self, round: u32, opinions: &[Opinion], state: &UnitFile) -> Result<()> {
         self.store.copy_out(state, &self.place_of_state(LAST, state)?)?;
-        let workers: Vec<NodeId> = opinions.iter().map(|opinion| opinion.worker).collect();
-        self.diary.round_is_over(self.job, round, &workers, state)
+        let units = opinions.iter().map(|opinion| (opinion.worker, opinion.delivery.work));
+        self.diary.round_is_over(self.job, round, &units.collect::<Vec<_>>(), state)
     }
 
     /// The state at the end of the last round, protected in the store. If the
@@ -227,7 +227,8 @@ mod tests {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, place) = (folder.path().join("job.toml"), folder.path().join("results"));
         let anywhere = BTreeSet::new();
-        let number = diary.add(&path, &manifest, &place, &anywhere, &BTreeSet::new()).unwrap();
+        let number =
+            diary.add(&path, &manifest, &place, &anywhere, None, &BTreeSet::new()).unwrap();
         let job = Job::new(number, path, manifest, place, anywhere);
         let results = ResultsFolder::open(&job, store.into(), diary.into()).unwrap();
         let opinion = Opinion { worker: someone(1), delivery };

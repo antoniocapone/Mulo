@@ -1,11 +1,11 @@
-// The section where our owner chooses a job and sends it.
+// The section where our owner chooses a job, says how and where it runs, and sends it.
 
 import { pickManifest } from "./chooser.js";
 import { button, count, find, make, picture, show } from "./draw.js";
 import { recall, remember } from "./memory.js";
 import { ask, command } from "./node.js";
 import { askForText } from "./question.js";
-import { leaveOutStrangers, machineButtons } from "./where.js";
+import { leaveOutStrangers, showPlaces } from "./where.js";
 
 const MOST_FAMILIAR = 5;
 const form = find("chosen");
@@ -14,7 +14,7 @@ const form = find("chosen");
 let chosen;
 /** The fingerprints of the only machines that it may go to. If there are none, it may go to all. */
 let machines = [];
-/** The path and the name of the manifests that were chosen before. */
+/** The manifests that were chosen before, each with what our owner wanted when they sent it. */
 let familiar = recall("manifests", []);
 
 find("open").onclick = async () => {
@@ -36,11 +36,15 @@ find("new").onclick = async () => {
   await choose(manifest);
 };
 
+find("division").oninput = () => dispatchEvent(new Event("refresh"));
+
 form.onsubmit = async (event) => {
   event.preventDefault();
+  const { path, name } = chosen;
+  const units = otherUnits();
   const results = form.elements.results.value.trim();
-  const manifests = [chosen.path];
-  await command({ Submit: { manifests, results, on: machines, follow: false } });
+  await command({ Submit: { manifests: [path], results, on: machines, units, follow: false } });
+  rememberFirst({ path, name, units, machines });
   chosen = undefined;
   location.hash = "jobs";
 };
@@ -50,22 +54,63 @@ export function showSending(status) {
   form.hidden = !chosen;
   if (!chosen) return;
 
+  find("chosen-name").textContent = chosen.name;
+  showPlan(chosen);
+  showDivision(chosen.work);
   machines = leaveOutStrangers(status, machines);
+  showPlaces(find("places"), status, {
+    job: { path: chosen.path, units: otherUnits() },
+    isWhole: wantedUnits() === 1,
+    chosen: machines,
+    choose: pickMachines,
+  });
+}
+
+function showPlan({ work, limits, libraries, waits_for, folder }) {
   const rows = [
-    ["Split into", describeWork(chosen.work)],
-    ["Each gets a part of", chosen.work.units > 1 && chosen.work.divide.join(" and ")],
-    ["Also keeps", chosen.work.best && `the round with the ${chosen.work.best}`],
-    ["Each needs", describeLimits(chosen.limits)],
-    ["Brings", chosen.libraries.join(", ")],
-    ["Waits for", chosen.waits_for.map((job) => `job ${job}`).join(" and ")],
-    ["Goes to", machineButtons(status, machines, pickMachines)],
-    [`Not to ${status.name}`, chosen.problem_here && `Because ${chosen.problem_here}`],
-    ["Its files", button(chosen.folder, openFiles, "text")],
+    ["Split into", work.kind === "map" && count(work.units, "unit")],
+    ["Rounds", work.rounds],
+    ["Each unit gets a part of", wantedUnits() > 1 && work.divide.join(" and ")],
+    ["Also keeps", work.best && `the round with the ${work.best}`],
+    ["Each unit needs", describeLimits(limits)],
+    ["Brings", libraries.join(", ")],
+    ["Waits for", waits_for.map((job) => `job ${job}`).join(" and ")],
+    ["Its files", button(folder, openFiles, "text")],
   ];
   const rowsToShow = rows.filter(([, content]) => content);
-  find("chosen-name").textContent = chosen.name;
   show(find("chosen-plan"), ...rowsToShow.flatMap(([title, content]) =>
     [make("dt", {}, title), make("dd", {}, content)]));
+}
+
+/** Lets our owner choose between a whole training and one that is split. */
+function showDivision({ kind, divide }) {
+  // The number of independent units means something to their script.
+  const isTraining = kind === "rounds";
+  const isSplit = isTraining && wantedUnits() > 1;
+  find("division").hidden = !isTraining;
+  find("units").hidden = !isSplit;
+  // Without this, a wrong number that nobody can see would keep the job from being sent.
+  form.elements.units.disabled = !isSplit;
+  const whole = "One machine at a time does all of it.";
+  const split = "In each round every unit trains a copy, and the average of all copies goes on.";
+  const advice = "This is of use only if the script gives different data to each unit.";
+  find("division-text").textContent = !isSplit ? whole
+    : divide.length ? split : `${split} ${advice}`;
+}
+
+/** How many units each round is going to have. */
+function wantedUnits() {
+  const { division, units } = form.elements;
+  if (chosen.work.kind === "map") return chosen.work.units;
+  if (division.value === "whole") return 1;
+  // While our owner is writing, there may be no number.
+  return units.validity.valid ? units.valueAsNumber : 2;
+}
+
+/** The same, but only if this is not what the manifest says. */
+function otherUnits() {
+  const units = wantedUnits();
+  return units === chosen.work.units ? undefined : units;
 }
 
 const openFiles = () => command({ OpenFiles: { manifest: chosen.path } });
@@ -82,11 +127,6 @@ function tile({ path, name }) {
     picture("manifest"), name);
 }
 
-function describeWork({ kind, rounds, units }) {
-  const each = count(units, "unit");
-  return kind === "map" ? each : `${count(rounds, "round")} of ${each}`;
-}
-
 function describeLimits({ cpus, memory, gpu, timeout }) {
   const needs = [count(cpus, "CPU"), memory];
   if (gpu === "required") needs.push("a GPU");
@@ -95,15 +135,37 @@ function describeLimits({ cpus, memory, gpu, timeout }) {
 }
 
 async function choose(path) {
-  // If there is something wrong with it, it is not worth remembering.
-  familiar = familiar.filter((manifest) => manifest.path !== path);
+  const before = familiar.find((manifest) => manifest.path === path);
   try {
     chosen = { path, ...(await ask("/manifest", { path })) };
-    machines = [];
-    form.elements.results.value = chosen.results;
-    familiar = [{ path, name: chosen.name }, ...familiar].slice(0, MOST_FAMILIAR);
+    fillIn(chosen, before);
+    rememberFirst({ ...before, path, name: chosen.name });
+  } catch (error) {
+    // If there is something wrong with it, it is not worth remembering.
+    forget(path);
+    throw error;
   } finally {
-    remember("manifests", familiar);
     dispatchEvent(new Event("refresh"));
   }
+}
+
+/** Begins from what our owner wanted the last time, or from what the manifest says. */
+function fillIn({ work, results }, before) {
+  const units = before?.units ?? work.units;
+  machines = before?.machines ?? [];
+  form.elements.division.value = units === 1 ? "whole" : "split";
+  // Whoever splits a whole training after all needs a number to begin from.
+  form.elements.units.value = units === 1 ? Math.max(work.units, 2) : units;
+  form.elements.results.value = results;
+}
+
+function rememberFirst(manifest) {
+  forget(manifest.path);
+  familiar = [manifest, ...familiar].slice(0, MOST_FAMILIAR);
+  remember("manifests", familiar);
+}
+
+function forget(path) {
+  familiar = familiar.filter((manifest) => manifest.path !== path);
+  remember("manifests", familiar);
 }

@@ -1,5 +1,6 @@
 //! What the owner can ask of a running node.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::availability::on_the_clock;
+use crate::candidates::{self, Candidate, Candidates};
 use crate::desktop;
 use crate::job::Manifest;
 use crate::jobs;
@@ -18,8 +20,9 @@ use crate::libraries::LibraryName;
 use crate::load::Detail;
 use crate::log;
 use crate::metrics::{self, Table};
+use crate::moving;
 use crate::naming;
-use crate::net::{self, fingerprint, line};
+use crate::net::{self, NodeId, fingerprint, line};
 use crate::new_job;
 use crate::node::Node;
 use crate::progress::End;
@@ -52,8 +55,18 @@ pub enum Request {
         /// its fingerprint. If there are none, all may.
         #[serde(default)]
         on: Vec<String>,
+        /// Into how many units to split each round, instead of those that the
+        /// manifest says. With a single one, the job is whole.
+        #[serde(default)]
+        units: Option<u32>,
         /// Whether to show how it goes, until it ends.
         follow: bool,
+    },
+    /// Say what each machine could do for a job, before it is submitted.
+    ShowCandidates {
+        manifest: PathBuf,
+        /// The same as when it is submitted.
+        units: Option<u32>,
     },
     ShowJobs,
     Cancel {
@@ -62,10 +75,21 @@ pub enum Request {
     /// Go on with a job that has ended.
     Resume {
         job: u32,
-        /// The same as when a job is submitted. If this is missing, the
-        /// machines stay those that were chosen before.
+        /// The same as when a job is submitted. If one of these is missing, it stays
+        /// as it was chosen before.
         on: Option<Vec<String>>,
+        #[serde(default)]
+        units: Option<u32>,
         follow: bool,
+    },
+    /// Let other machines work on a job from now on, while it goes on.
+    Move {
+        job: u32,
+        /// The same as when a job is submitted.
+        on: Vec<String>,
+        /// Whether a job may begin again from nothing, if this is what it takes.
+        #[serde(default)]
+        start_again: bool,
     },
     /// Show the folder with the results of a job on the screen.
     OpenResults {
@@ -115,8 +139,8 @@ pub async fn carry_out(
         Request::OpenPage => vec![node.page_address()],
         Request::NewJob { folder } => vec![new_job::make(&folder)?.display().to_string()],
         Request::OpenFiles { manifest } => open_files(&manifest).await?,
-        Request::Submit { manifests, results, on, follow } => {
-            let jobs = submit(node, &manifests, results.as_deref(), &on)?;
+        Request::Submit { manifests, results, on, units, follow } => {
+            let jobs = submit(node, &manifests, results.as_deref(), &on, units)?;
             if follow {
                 for job in &jobs {
                     show_until_the_end(job, listener).await?;
@@ -125,15 +149,22 @@ pub async fn carry_out(
             }
             jobs.iter().map(|job| format!("job {} has started", job.number)).collect()
         }
+        Request::ShowCandidates { manifest, units } => {
+            show_candidates(node, &manifest, units).await?
+        }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
-        Request::Resume { job, on, follow } => {
+        Request::Resume { job, on, units, follow } => {
             let only_on = on.map(|on| naming::find_workers(node, &on)).transpose()?;
-            let job = jobs::resume(node, job, only_on)?;
+            let job = jobs::resume(node, job, only_on, units)?;
             if follow {
                 return show_until_the_end(&job, listener).await;
             }
             vec![format!("job {} goes on", job.number)]
+        }
+        Request::Move { job, on, start_again } => {
+            let only_on = naming::find_workers(node, &on)?;
+            moving::move_job(node, job, only_on, start_again).await?
         }
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
@@ -175,15 +206,41 @@ fn submit(
     manifests: &[PathBuf],
     results: Option<&Path>,
     on: &[String],
+    units: Option<u32>,
 ) -> Result<Vec<Arc<jobs::Job>>> {
     let only_on = naming::find_workers(node, on)?;
     if manifests.len() > 1 {
         ensure!(results.is_none(), "each job needs a folder of its own: send them one at a time");
         // Better to know of a mistake before the first of them has started.
-        manifests.iter().try_for_each(|manifest| Manifest::read(manifest).map(drop))?;
+        manifests.iter().try_for_each(|path| Manifest::read_with(path, units).map(drop))?;
     }
-    let start = |manifest: &PathBuf| jobs::start(node, manifest, results, only_on.clone());
+    let start = |manifest: &PathBuf| jobs::start(node, manifest, results, only_on.clone(), units);
     manifests.iter().map(start).collect()
+}
+
+async fn show_candidates(
+    node: &Arc<Node>,
+    manifest: &Path,
+    units: Option<u32>,
+) -> Result<Vec<String>> {
+    let candidates = candidates::for_manifest(node, manifest, units).await?;
+    let choice = describe_choice(&candidates);
+    let show = |machine: &Candidate| format!("{:<20} {}", machine.name, machine.words);
+    let notes = candidates.notes.iter().chain([&choice]).map(|note| format!("\n{note}"));
+    Ok(candidates.machines.iter().map(show).chain(notes).collect())
+}
+
+/// What happens to a job if our owner chooses no machine for it.
+fn describe_choice(Candidates { machines, choice, .. }: &Candidates) -> String {
+    let chosen = machines.iter().find(|machine| Some(&machine.fingerprint) == choice.as_ref());
+    let what_happens = match chosen {
+        Some(machine) => format!("Mulo would choose {} now", machine.name),
+        None if machines.iter().any(|machine| machine.can_run_it) => {
+            "Its units would go to all those that can run it".into()
+        }
+        None => return "None of them can run it now, so it would wait until one can.".into(),
+    };
+    format!("{what_happens}. To choose by yourself, add \"--on MACHINE\" to \"mulo submit\".")
 }
 
 async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) -> Result<()> {
@@ -214,10 +271,15 @@ fn show_jobs(node: &Node) -> Vec<String> {
     let below = |text: String| format!("{:26}{text}", "");
     let show = |job: &Arc<jobs::Job>| {
         let (number, name) = (job.number, &job.manifest.job.name);
-        let time = job.time_left().map_or_else(String::new, |time| format!(", {time} left"));
-        let title = format!("{number:>3}  {name:<20} {}{time}", job.describe());
-        let chosen = (!job.only_on.is_empty())
-            .then(|| below(format!("only on {}", node.names_of(&job.only_on).join(" and "))));
+        let names = |machines: BTreeSet<NodeId>| {
+            (!machines.is_empty()).then(|| node.names_of(&machines).join(" and "))
+        };
+        let machines = node.dispatcher.machines_of(job);
+        let now = names(machines).map(|names| format!("now on {names}"));
+        let time = job.time_left().map(|time| format!("{time} left"));
+        let state = [Some(job.describe()), now, time].into_iter().flatten();
+        let title = format!("{number:>3}  {name:<20} {}", state.collect::<Vec<_>>().join(", "));
+        let chosen = names(job.only_on()).map(|names| below(format!("only on {names}")));
         let best = job.progress.report().best.clone();
         let best = best.map(|best| below(format!("best: {best}")));
         // A job that has left no results may still have said something.
@@ -335,22 +397,15 @@ async fn show_peers(node: &Arc<Node>) -> Result<Vec<String>> {
 
     let peers = status::peers(node)?;
     for peer in &peers {
+        let problem = peer.state.problem(&own_code);
         let state = match &peer.state {
-            PeerState::Connected { until: None } => "trusted, connected".into(),
             PeerState::Connected { until: Some(time) } => {
                 format!("trusted, connected, lent until {time}")
             }
             PeerState::Resting => "trusted, connected, not lent at the moment".into(),
-            PeerState::Waiting => format!(
-                "trusted, but it does not trust this node yet: run \"mulo trust {own_code}\" there"
-            ),
-            PeerState::Incompatible => {
-                "trusted, but it has another version of Mulo: update both machines".into()
-            }
-            PeerState::Unreachable { why } => format!("trusted, but {why}"),
-            PeerState::Away => "trusted, but not around".into(),
             PeerState::Stranger => "not trusted".into(),
             PeerState::Asking => "not trusted, but it trusts this node".into(),
+            _ => problem.map_or("trusted, connected".into(), |it| format!("trusted, but {it}")),
         };
         let sending = peer.sending.as_ref().map(|speed| format!("{speed} to it"));
         let receiving = peer.receiving.as_ref().map(|speed| format!("{speed} from it"));

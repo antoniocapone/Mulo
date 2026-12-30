@@ -13,7 +13,7 @@ let opened;
 
 /** What to ask the node, besides the usual. */
 export function wantedLines() {
-  return opened ? { lines_of: opened } : {};
+  return { lines_of: opened };
 }
 
 export function showJobs(status) {
@@ -25,22 +25,34 @@ export function showJobs(status) {
 }
 
 function card(job, status) {
-  const machines = job.only_on.map(({ name }) => name).join(" and ");
-  const place = machines && ` · only on ${machines}`;
-  const time = job.time_left && `, ${job.time_left} left`;
-  const title = `Job ${job.number}${place} · ${job.state}${time || ""}`;
   const [mainButton, ...otherButtons] = buttons(job, status);
   return make("article", { class: "card job" },
     make("div", { class: "row" },
       make("div", {},
         make("b", {}, job.name),
-        make("p", { class: job.has_failed ? "bad" : "soft" }, title)),
+        make("p", { class: job.has_failed ? "bad" : "soft" }, describe(job))),
       mainButton),
     grid(job),
     job.best && make("p", {}, `Best: ${job.best}`),
     ...(opened === job.number ? lastLines(job) : [make("p", {}, job.last_line)]),
     metricsOf(job, status.jobs),
     make("div", { class: "others" }, ...otherButtons));
+}
+
+/** Which job it is and how it is going, such as `Job 3 · 2 of 9 rounds done, now on pc`. */
+function describe({ number, only_on, state, runs_on, time_left }) {
+  const chosen = only_on.map(({ name }) => name);
+  const now = [
+    state,
+    runs_on.length && `now on ${runs_on.join(" and ")}`,
+    time_left && `${time_left} left`,
+  ];
+  const parts = [
+    `Job ${number}`,
+    chosen.length && `only on ${chosen.join(" and ")}`,
+    now.filter(Boolean).join(", "),
+  ];
+  return parts.filter(Boolean).join(" · ");
 }
 
 /** What a job has said, or only the end of it if it has said a lot. */
@@ -56,7 +68,13 @@ function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
   const details = [showLines(job), showMetrics(job)];
-  if (job.is_running) return [button("Cancel", () => cancel(job), "text bad"), ...details];
+  if (job.is_running) {
+    return [
+      button("Cancel", () => cancel(job), "text bad"),
+      ...details,
+      button("Move", () => move(job, status), "text"),
+    ];
+  }
   if (job.is_done) return [openResults(), ...details, job.rounds && addRounds(job, status)];
   return [
     button("Resume", () => resume(job)),
@@ -84,14 +102,27 @@ async function cancel({ number, name }) {
   if (agrees) await command({ Cancel: { job: number } });
 }
 
+async function move(job, status) {
+  // Nothing of it is kept before its end.
+  const hasOneUnit = job.units_per_round === 1 && (job.rounds ?? 1) === 1;
+  const machines = await askForMachines(status, job, {
+    title: `Where should ${job.name} go on?`,
+    text: hasOneUnit
+      ? "It is a single unit, so on another machine it begins again from nothing."
+      : "What is done stays as it is. What is running on a machine that you leave out begins "
+        + "again on another one.",
+    yes: "Move the job",
+  });
+  if (!machines) return;
+  await command({ Move: { job: job.number, on: machines, start_again: hasOneUnit } });
+}
+
 /** Without `machines`, it goes on where it was before. */
 const resume = ({ number }, machines) =>
   command({ Resume: { job: number, on: machines, follow: false } });
 
 async function resumeAfterAsking(job, status, title, text) {
-  const before = job.only_on.map(({ fingerprint }) => fingerprint);
-  const question = { title, text, yes: "Resume the job" };
-  const machines = await askForMachines(status, before, question);
+  const machines = await askForMachines(status, job, { title, text, yes: "Resume the job" });
   if (machines) await resume(job, machines);
 }
 

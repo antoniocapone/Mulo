@@ -10,6 +10,7 @@ import { showMachines } from "./machines.js";
 import { askForMetrics } from "./metrics.js";
 import { showName } from "./name.js";
 import { ask, useCode } from "./node.js";
+import { refreshQuestion } from "./question.js";
 import { showSending } from "./send.js";
 import { askForStatistics } from "./statistics.js";
 import { showWishes } from "./wishes.js";
@@ -44,6 +45,7 @@ async function refresh() {
     showSending(status);
     showJobs(status);
     showCredits(status);
+    refreshQuestion(status);
     main.hidden = false;
   } catch (error) {
     trouble = error.message;

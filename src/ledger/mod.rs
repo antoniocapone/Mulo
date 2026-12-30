@@ -99,7 +99,7 @@ impl Ledger {
     pub fn open(path: &Path, key: SecretKey) -> Result<Ledger> {
         let database = files::open_database(path, TABLES)?;
         // The first ledgers did not have these.
-        files::add_columns(&database, "trusted", &["waking", "nickname", "line"])?;
+        files::add_columns(&database, "trusted", "TEXT", &["waking", "nickname", "line"])?;
         database.execute_batch(receipts::TABLES)?;
         let us = key.public().to_string();
         let claim = "INSERT INTO identity SELECT ? WHERE NOT EXISTS (SELECT * FROM identity)";

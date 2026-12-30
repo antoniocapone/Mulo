@@ -245,8 +245,8 @@ check = ["python", "/job/check.py"]
 units find it in `/in/state`. It must be a `safetensors` file.
 
 With one unit per round this is an ordinary training that saves a checkpoint
-after every round. One machine at a time works on it, usually the fastest one
-that is free. You can also [choose which](#where-it-runs).
+after every round. One machine at a time works on it: the one where it ends
+first, or the one that [you choose](#where-it-runs).
 
 With more units, several machines train together and learn from more data in the
 same time. Your script has to take care of three things, as
@@ -270,6 +270,12 @@ reliable, because more data went into it. That pays when one machine cannot see
 all the data in the time you have. With little data, begin with one unit: when
 we trained YOLO on 480 pictures, two machines arrived hardly further than one of
 them alone in the same time.
+
+You do not have to change the manifest to try both ways. This number of units
+counts more than the one that is written there, also when the job goes on later:
+
+    mulo submit train.toml --units 1
+    mulo submit train.toml --units 3
 
 To start from a state that you already have, give it as an input called
 `state`, for example with `state = "train.toml/state"` under `[inputs]`.
@@ -305,7 +311,10 @@ names that `mulo peers` shows:
     mulo submit train.toml --on pc --on tablet
 
 Without `--on`, a job can go to all the machines that you trust, and to your
-own. With it, nobody else works on the job, not even to repeat a unit. So if you
+own. [Choose where a job goes](share.md#choose-where-a-job-goes) says how Mulo
+decides, how to see it before, and how to move a job that is running.
+
+With `--on`, nobody else works on the job, not even to repeat a unit. So if you
 choose a single machine, nobody compares its results with those of another.
 Only the job's own [check](#how-to-know-that-results-are-right) looks at them,
 on your machine as always.

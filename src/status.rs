@@ -147,6 +147,21 @@ impl PeerState {
     pub fn is_out_of_reach(&self) -> bool {
         matches!(self, PeerState::Away | PeerState::Unreachable { .. })
     }
+
+    /// Why we cannot use a machine that we trust, if so. `us` is our fingerprint.
+    pub fn problem(&self, us: &str) -> Option<String> {
+        match self {
+            PeerState::Waiting => {
+                Some(format!("it does not trust this node yet: run \"mulo trust {us}\" there"))
+            }
+            PeerState::Incompatible => {
+                Some("it has another version of Mulo: update both machines".into())
+            }
+            PeerState::Unreachable { why } => Some(why.clone()),
+            PeerState::Away => Some("not around".into()),
+            _ => None,
+        }
+    }
 }
 
 /// One of our own jobs.
@@ -156,6 +171,8 @@ pub struct JobStatus {
     pub name: String,
     /// How it is going, in a few words.
     pub state: String,
+    /// The names of the machines that are working on it now.
+    pub runs_on: Vec<String>,
     /// How long it is still going to work, such as `about 5 minutes`, if anyone can
     /// tell.
     pub time_left: Option<String>,
@@ -369,13 +386,14 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         number: job.number,
         name: job.manifest.job.name.clone(),
         state,
+        runs_on: node.names_of(&node.dispatcher.machines_of(job)),
         time_left: job.time_left(),
         is_running: end.is_none(),
         is_done: end == Some(End::Done),
         has_failed: matches!(end, Some(End::Failed(_))),
         rounds: job.manifest.has_rounds().then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
-        only_on: job.only_on.iter().map(chosen).collect(),
+        only_on: job.only_on().iter().map(chosen).collect(),
         units: assignments(node, &units),
         best: best.map(|best| best.to_string()),
         last_line,

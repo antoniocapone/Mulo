@@ -36,6 +36,7 @@ main { grid-column: 2; grid-row: 2; overflow-y: auto; padding: 24px max(16px, ca
 main[inert] { opacity: 0.4; }
 h1 { margin: 0; font-size: 40px; font-weight: 400; line-height: 1.1; overflow-wrap: anywhere; }
 h2 { margin: 28px 4px 10px; font-size: 17px; font-weight: 500; }
+h3 { margin: 18px 0 8px; font-size: 15px; font-weight: 500; }
 p { margin: 0; overflow-wrap: anywhere; }
 b { font-weight: 500; font-size: 18px; }
 a { color: var(--primary); }
@@ -55,7 +56,7 @@ button:hover { filter: brightness(1.06); }
 button.filled { background: var(--primary); color: var(--on-primary); }
 button.text { background: none; color: var(--primary); }
 button.text.bad { color: var(--bad); }
-input:not([type]), select { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--ground); color: inherit; font: inherit; }
+input:not([type]), input[type="number"], select { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--ground); color: inherit; font: inherit; }
 input[type="range"] { width: 100%; height: 32px; accent-color: var(--primary); }
 input[role="switch"] { appearance: none; flex: none; width: 52px; height: 30px; margin: 0; border-radius: 15px; background: var(--line); cursor: pointer; }
 input[role="switch"]::before { content: ""; display: block; width: 22px; height: 22px; margin: 4px; border-radius: 50%; background: var(--ground); transition: translate 0.15s; }
@@ -118,6 +119,8 @@ nav svg { flex: none; width: 24px; height: 24px; }
 .tiles button[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
 .tiles svg { flex: none; width: 26px; height: 26px; }
 #chosen { margin-top: 12px; }
+#division .choice { margin: 0 6px 8px 0; vertical-align: middle; }
+#units input { width: 76px; margin: 0 4px; }
 dl { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 18px; margin: 12px 0 16px; }
 dt { color: var(--soft); }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -125,15 +128,22 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .options { display: flex; flex-wrap: wrap; gap: 8px; }
 .options button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--ink); font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
 .options button[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }
+/* What each machine could do for a job. Our owner can press any of them. */
+.places { display: grid; gap: 8px; }
+.places button { height: auto; padding: 10px 16px; border: 1px solid var(--line); border-radius: 14px; background: none; color: var(--ink); font-weight: 400; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.places button[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }
+.places .description:not(.words) { font-size: 14px; }
+.places button:not([aria-pressed="true"]) .description { color: var(--soft); }
 .machine { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
 .machine > svg { flex: none; width: 34px; height: 34px; color: var(--primary); }
 .machine:is(.resting, .away, .unreachable, .incompatible) > svg { color: var(--line); }
 .machine > div { flex: 1; min-width: min-content; overflow-wrap: anywhere; }
 .machine > button { flex: none; }
-.machine p { font-size: 14px; color: var(--soft); }
+.machine :is(p, .description) { font-size: 14px; color: var(--soft); }
 /* Its edges, which nobody sees, take no room but can be pressed. */
 .pencil { min-height: 0; margin: -11px 0; padding: 11px; background: none; color: var(--soft); vertical-align: middle; }
 .pencil svg { display: block; width: 18px; height: 18px; }
+.description { display: block; }
 .description::first-letter { text-transform: uppercase; }
 .machine .code { white-space: nowrap; }
 

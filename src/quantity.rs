@@ -78,6 +78,15 @@ impl TimeSpan {
         };
         count((self.0 as f64 / unit).round() as u64, name)
     }
+
+    /// The same, for a time that is only a guess, such as `about 20 minutes`.
+    pub fn roughly(self) -> String {
+        let seconds = match self.0 {
+            few @ 0..120 => few.max(1).next_multiple_of(10),
+            many => many,
+        };
+        format!("about {}", TimeSpan(seconds).in_words())
+    }
 }
 
 impl Hours {
@@ -265,6 +274,25 @@ mod tests {
         for (bytes, expected) in sizes {
             assert_eq!(Size(bytes).in_words(), expected);
         }
+    }
+
+    /// Nobody can guess the single seconds.
+    #[test]
+    fn a_guess_is_said_roughly() {
+        let times = [0, 1, 30, 31, 119, 120, 880, 7200];
+        assert_eq!(
+            times.map(|seconds| TimeSpan(seconds).roughly()),
+            [
+                "about 10 seconds",
+                "about 10 seconds",
+                "about 30 seconds",
+                "about 40 seconds",
+                "about 2 minutes",
+                "about 2 minutes",
+                "about 15 minutes",
+                "about 2 hours",
+            ]
+        );
     }
 
     #[test]

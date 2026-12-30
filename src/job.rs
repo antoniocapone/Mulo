@@ -188,6 +188,28 @@ impl Manifest {
         text.is_some_and(|text| text.lines().any(|line| line.trim() == "[job]"))
     }
 
+    /// Reads a manifest for an owner who may want its rounds split into another
+    /// number of units.
+    pub fn read_with(path: &Path, units: Option<u32>) -> Result<Manifest> {
+        let mut manifest = Manifest::read(path)?;
+        units.map(|units| manifest.split_into(units)).transpose()?;
+        Ok(manifest)
+    }
+
+    fn split_into(&mut self, chosen: u32) -> Result<()> {
+        check_number_of_units(chosen)?;
+        match &mut self.work {
+            Work::Rounds { units, .. } => *units = chosen,
+            Work::Map { units, .. } => ensure!(
+                *units == chosen,
+                "only a job with rounds can be split into another number of units. What each unit \
+                 of \"{}\" does may depend on how many there are, so change \"units\" in its manifest",
+                self.job.name
+            ),
+        }
+        Ok(())
+    }
+
     /// Reads and checks a manifest. The paths in it are relative to its folder.
     pub fn read(path: &Path) -> Result<Manifest> {
         let text = read_text(path)
@@ -213,10 +235,7 @@ impl Manifest {
         for library in &manifest.job.versions {
             libraries::check_version(library)?;
         }
-        ensure!(
-            (1..=MOST_UNITS).contains(&manifest.units_per_round()),
-            "\"units\" must be between 1 and {MOST_UNITS}"
-        );
+        check_number_of_units(manifest.units_per_round())?;
         ensure!(manifest.rounds() > 0, "\"rounds\" must be at least 1");
         ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
         ensure!(
@@ -288,17 +307,31 @@ impl Manifest {
         })
     }
 
-    /// Copies the job's scripts and inputs into the store.
-    pub fn collect_files(&self, store: &Store) -> Result<Vec<UnitFile>> {
+    /// Finds the job's scripts and inputs, and the path that a unit will see for each.
+    fn find_sources(&self) -> Result<Vec<(PathBuf, String)>> {
         let mut sources = find_files(&self.job.code, "job")?;
         ensure!(!sources.is_empty(), "there are no scripts in {}", self.job.code.display());
         for (name, path) in &self.inputs {
             sources.extend(find_files(path, &format!("in/{name}"))?);
         }
-        // Better to know now than when everything is copied, or the disk is full.
+        // Better to know now than when everything is copied.
         Division::of(self, sources.iter().map(|(_, path)| path.as_str()))?;
-        store.check_room_for(sources.iter().map(|(source, _)| size_of(source)).sum())?;
+        Ok(sources)
+    }
 
+    /// Looks at the job's scripts and inputs without reading them. So it says how large
+    /// they are, and all of them have the same hash.
+    pub fn measure_files(&self) -> Result<Vec<UnitFile>> {
+        let hash = FileHash::of(b"");
+        let measure =
+            |(source, path): (PathBuf, String)| UnitFile { path, hash, size: size_of(&source) };
+        Ok(self.find_sources()?.into_iter().map(measure).collect())
+    }
+
+    /// Copies the job's scripts and inputs into the store.
+    pub fn collect_files(&self, store: &Store) -> Result<Vec<UnitFile>> {
+        let sources = self.find_sources()?;
+        store.check_room_for(sources.iter().map(|(source, _)| size_of(source)).sum())?;
         let add = |(source, path): (PathBuf, String)| {
             let (hash, size) = store.add_file(&source)?;
             Ok(UnitFile { path, hash, size })
@@ -323,6 +356,11 @@ impl UnitFile {
         );
         Ok(path)
     }
+}
+
+fn check_number_of_units(units: u32) -> Result<()> {
+    ensure!((1..=MOST_UNITS).contains(&units), "\"units\" must be between 1 and {MOST_UNITS}");
+    Ok(())
 }
 
 /// Reads the text of a manifest, or of what our owner takes for one. Without a
@@ -434,6 +472,23 @@ mod tests {
     }
 
     #[test]
+    fn only_rounds_can_be_split_in_another_way_than_the_manifest_says() {
+        let split = |text: &str, units| {
+            let mut manifest = Manifest::parse(text).unwrap();
+            manifest.split_into(units).map(|()| manifest.units_per_round())
+        };
+        assert_eq!(split(TRAINING, 1).unwrap(), 1);
+        assert_eq!(split(TRAINING, 5).unwrap(), 5);
+        assert!(split(TRAINING, 0).unwrap_err().to_string().contains("between 1 and 100000"));
+
+        let independent = TRAINING.replace("\"rounds\"", "\"map\"").replace("rounds = 10", "");
+        let independent = independent.replace("state = \"checkpoint.safetensors\"", "");
+        let error = split(&independent, 1).unwrap_err().to_string();
+        assert!(error.ends_with("so change \"units\" in its manifest"), "{error}");
+        assert_eq!(split(&independent, 2).unwrap(), 2, "this changes nothing");
+    }
+
+    #[test]
     fn only_a_small_file_is_read_as_a_manifest() {
         let folder = tempfile::tempdir().unwrap();
         let (large, device) = (folder.path().join("large.toml"), folder.path().join("null.toml"));
@@ -527,12 +582,18 @@ mod tests {
     fn scripts_and_inputs_go_where_the_unit_looks_for_them() {
         let folder = tempfile::tempdir().unwrap();
         let store = Store::open(folder.path().join("store"), Size::gigabytes(1)).unwrap();
-        let files = job_in(folder.path()).collect_files(&store).unwrap();
+        let job = job_in(folder.path());
+        let files = job.collect_files(&store).unwrap();
         let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(
             paths,
             ["job/parts/net.py", "job/train.py", "in/data/a.npy", "in/table/one.csv"]
         );
+        // Whoever only wants to know how large they are finds the same.
+        let look = |files: Vec<UnitFile>| {
+            files.into_iter().map(|file| (file.path, file.size)).collect::<Vec<_>>()
+        };
+        assert_eq!(look(job.measure_files().unwrap()), look(files));
     }
 
     #[test]

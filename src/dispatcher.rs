@@ -9,6 +9,7 @@
 //! has heard, and reads where it goes. Jobs that are split need none of this, because
 //! their units go to all machines at once.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,7 +99,11 @@ pub struct Place {
     pub after: Option<u32>,
     /// In seconds from the moment of the plan.
     pub start: f64,
-    pub end: f64,
+    /// How many seconds it takes from there.
+    pub seconds: f64,
+    /// Whether anyone knows how much work it is, and also those before it. Otherwise
+    /// this only helps to compare the machines.
+    pub is_known: bool,
 }
 
 /// Where all jobs go.
@@ -151,6 +156,57 @@ impl Dispatcher {
             true
         });
     }
+
+    /// Where a job would be done if it looked for a machine now, for an owner who has not
+    /// decided yet. The place where it ends first comes first. Also returns the machine
+    /// that it would choose by itself.
+    pub fn places_for(&self, number: u32, rest: Rest, us: NodeId) -> (Vec<Place>, Option<NodeId>) {
+        let mut jobs = self.0.borrow().jobs.clone();
+        // It may be here already.
+        let home = jobs.remove(&number).and_then(|job| job.home);
+        // Those that were sent after it come before it only if they have begun.
+        jobs.retain(|other, job| *other < number || job.home().is_some());
+        jobs.values_mut().for_each(|job| job.rest.is_asking = false);
+        let job = WholeJob { rest, home, running_since: None };
+        jobs.insert(number, job.clone());
+
+        let mut plan = Plan::of(&jobs, us);
+        let choice = plan.places.remove(&number).map(|place| place.machine);
+        let machines = job.rest.choices.keys();
+        let mut places: Vec<_> = machines.map(|machine| plan.place_on(*machine, &job)).collect();
+        places.sort_by(|a, b| plan.compare(a, b));
+        (places, choice)
+    }
+
+    /// The machines that are working on a job now. A whole one also has its machine between
+    /// a round and the next, when nothing is running.
+    pub fn machines_of(&self, job: &Job) -> BTreeSet<NodeId> {
+        let running = job.runs_on();
+        let between_two_rounds = || self.0.borrow().home_of(job.number).into_iter().collect();
+        if running.is_empty() { between_two_rounds() } else { running }
+    }
+}
+
+impl Table {
+    /// The machine that has begun a job and is about to go on with it. There is none if
+    /// the job has to wait for another one first, or moves elsewhere.
+    fn home_of(&self, number: u32) -> Option<NodeId> {
+        let place = self.places.get(&number).filter(|place| place.after.is_none())?;
+        self.jobs.get(&number)?.home().filter(|home| *home == place.machine)
+    }
+}
+
+impl Place {
+    fn end(&self) -> f64 {
+        self.start + self.seconds
+    }
+}
+
+impl Rest {
+    /// How much work a round is on this machine, if anyone knows.
+    pub fn work_on(&self, machine: NodeId) -> Option<f64> {
+        self.choices[&machine].work.or(self.work)
+    }
 }
 
 impl Seat {
@@ -165,12 +221,13 @@ impl Seat {
         self.say(WholeJob { rest, home, running_since: None });
     }
 
-    /// A round of the job is running on this machine.
-    pub fn has_started_on(&self, machine: NodeId, since: Instant) {
-        if let Some(job) = self.as_we_said() {
-            let (home, running_since) = (Some(machine), Some(since));
-            self.say(WholeJob { home, running_since, ..job });
-        }
+    /// A round of the job is running on this machine. Returns whether the one before was
+    /// elsewhere, or there was none.
+    pub fn has_started_on(&self, machine: NodeId, since: Instant) -> bool {
+        let Some(job) = self.as_we_said() else { return false };
+        let is_new_home = job.home != Some(machine);
+        self.say(WholeJob { home: Some(machine), running_since: Some(since), ..job });
+        is_new_home
     }
 
     fn as_we_said(&self) -> Option<WholeJob> {
@@ -252,7 +309,7 @@ impl Plan<'_> {
         // Between two rounds it may move, if this is really worth it.
         for (number, job) in jobs.iter().filter(|(_, job)| job.running_since.is_none()) {
             if let Some(here) = plan.places.remove(number) {
-                let is_better = |best: &Place| best.end < here.end * WORTH_MOVING;
+                let is_better = |best: &Place| best.end() < here.end() * WORTH_MOVING;
                 let place = plan.best_place(job).filter(is_better).unwrap_or(here);
                 plan.places.insert(*number, place);
             }
@@ -272,15 +329,11 @@ impl Plan<'_> {
     fn best_place(&self, job: &WholeJob) -> Option<Place> {
         let choices = &job.rest.choices;
         let places = || choices.keys().map(|machine| self.place_on(*machine, job));
-        let in_order = |a: &Place, b: &Place| {
-            let (one, other) = (a.end.total_cmp(&b.end), a.start.total_cmp(&b.start));
-            // If this changes nothing, better our own machine.
-            one.then(other).then((a.machine != self.us).cmp(&(b.machine != self.us)))
-        };
+        let in_order = |a: &Place, b: &Place| self.compare(a, b);
         // What has gone wrong somewhere may go well elsewhere. But it is not worth
         // waiting for this: trying again there says more.
         let can_try = |place: &Place| {
-            let is_free = place.after.is_none() && place.end.is_finite();
+            let is_free = place.after.is_none() && place.seconds.is_finite();
             is_free && !choices[&place.machine].has_failed
         };
         let has_failed = choices.values().any(|choice| choice.has_failed);
@@ -288,22 +341,31 @@ impl Plan<'_> {
         elsewhere.or_else(|| places().min_by(in_order))
     }
 
+    /// The place where a job ends first is the lesser one.
+    fn compare(&self, a: &Place, b: &Place) -> Ordering {
+        let (one, other) = (a.end().total_cmp(&b.end()), a.start.total_cmp(&b.start));
+        // If this changes nothing, better our own machine.
+        one.then(other).then((a.machine != self.us).cmp(&(b.machine != self.us)))
+    }
+
     /// The place that a job gets on a machine, after those that have one there.
     fn place_on(&self, machine: NodeId, job: &WholeJob) -> Place {
         let there = || self.places.iter().filter(|(_, place)| place.machine == machine);
-        let ends = there().map(|(number, place)| (place.end, Some(*number)));
+        let ends = there().map(|(number, place)| (place.end(), Some(*number)));
         let mut starts: Vec<_> = ends.chain([(0.0, None)]).collect();
         starts.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let is_possible = |start: f64| {
             // Those that still have to start count too. Otherwise small jobs would go
             // first, and one that needs much room could wait forever.
-            let others = there().filter(|(_, place)| place.end > start).map(|(other, _)| *other);
+            let others = there().filter(|(_, place)| place.end() > start).map(|(other, _)| *other);
             job.running_since.is_some() || self.is_there_room(machine, job, others)
         };
         // Once all of them have ended there is room.
         let (start, after) = starts.into_iter().find(|(start, _)| is_possible(*start)).unwrap();
-        Place { machine, after, start, end: start + self.seconds_on(machine, job) }
+        let is_known =
+            job.rest.work_on(machine).is_some() && after.is_none_or(|it| self.places[&it].is_known);
+        Place { machine, after, start, seconds: self.seconds_on(machine, job), is_known }
     }
 
     /// Whether a job can run on a machine together with these others.
@@ -334,7 +396,7 @@ impl Plan<'_> {
             return f64::INFINITY;
         };
         let usual_work = self.usual_work / f64::from(rest.rounds);
-        let work = choice.work.or(rest.work).unwrap_or(usual_work);
+        let work = rest.work_on(machine).unwrap_or(usual_work);
         let round = work / (offer.machine.speed * offer.share) + choice.seconds_per_round;
         let passed = job.running_since.map_or(0.0, |since| (self.now - since).as_secs_f64());
         // A round that takes longer than expected may end at any moment.
@@ -424,7 +486,7 @@ mod tests {
 
     /// When the only job ends, in seconds.
     fn end_of(job: WholeJob) -> f64 {
-        Plan::of(&numbered(vec![job]), someone(LAPTOP)).places[&1].end
+        Plan::of(&numbered(vec![job]), someone(LAPTOP)).places[&1].end()
     }
 
     #[test]
@@ -501,6 +563,22 @@ mod tests {
         // In the middle of a round it never does.
         let running = running_on(LAPTOP, training(None, &[(LAPTOP, 1.0), (PC, 100.0)]));
         assert_eq!(plan(vec![running]), [(LAPTOP, None)]);
+    }
+
+    #[test]
+    fn a_training_is_nowhere_while_it_waits_or_moves() {
+        let homes = |jobs: Vec<WholeJob>| {
+            let jobs = numbered(jobs);
+            let places = Plan::of(&jobs, someone(LAPTOP)).places;
+            let table = Table { jobs, places };
+            table.jobs.keys().map(|number| table.home_of(*number)).collect::<Vec<_>>()
+        };
+        let here = on(PC, training(None, &[(LAPTOP, 1.0), (PC, 1.0)]));
+        // There was room for two of them, but there is only for one now.
+        assert_eq!(homes(vec![here.clone(), here]), [Some(someone(PC)), None]);
+        let moving = on(LAPTOP, training(None, &[(LAPTOP, 1.0), (PC, 9.0)]));
+        let new = training(None, &[(TABLET, 1.0)]);
+        assert_eq!(homes(vec![moving, new]), [None, None]);
     }
 
     #[test]
@@ -607,6 +685,67 @@ mod tests {
         assert_eq!(end_of(job.clone()), 90.0);
         let last_round = WholeJob { rest: Rest { rounds_left: 1, ..job.rest.clone() }, ..job };
         assert_eq!(end_of(last_round), 0.0);
+    }
+
+    /// A machine, the job that has to end there first, and when ours would end.
+    type SeenPlace = (u8, Option<u32>, f64);
+
+    /// What our owner sees of a job with this number while the others are under way, and
+    /// the machine that it would choose.
+    fn places_of(
+        number: u32,
+        job: &WholeJob,
+        others: &[(u32, &WholeJob)],
+    ) -> (Vec<SeenPlace>, Option<u8>) {
+        let (dispatcher, us) = (Dispatcher::default(), someone(LAPTOP));
+        for (number, other) in others {
+            dispatcher.update(*number, Some((*other).clone()), us);
+        }
+        let (places, choice) = dispatcher.places_for(number, job.rest.clone(), us);
+        let number_of = |machine| (0..9).find(|number| someone(*number) == machine).unwrap();
+        let places = places.iter();
+        let places = places.map(|place| (number_of(place.machine), place.after, place.end()));
+        (places.collect(), choice.map(number_of))
+    }
+
+    #[test]
+    fn an_owner_sees_every_place_that_a_training_could_get() {
+        // The pc needs 10 seconds for it, and the laptop 100.
+        let job = training(Some(10.0), &[(LAPTOP, 1.0), (PC, 10.0)]);
+        let free = (vec![(PC, None, 10.0), (LAPTOP, None, 100.0)], Some(PC));
+        assert_eq!(places_of(1, &job, &[]), free);
+        assert_eq!(places_of(1, &job, &[(2, &job)]), free, "the other one comes later");
+        let second = (vec![(PC, Some(1), 20.0), (LAPTOP, None, 100.0)], Some(PC));
+        assert_eq!(places_of(2, &job, &[(1, &job)]), second);
+        let mut asking = job.clone();
+        asking.rest.is_asking = true;
+        assert_eq!(places_of(2, &job, &[(1, &asking)]), second);
+
+        // Whatever has begun comes first, even if it was sent later.
+        let slow = on(PC, training(Some(200.0), &[(PC, 10.0)]));
+        let behind = (vec![(LAPTOP, None, 100.0), (PC, Some(2), 210.0)], Some(LAPTOP));
+        assert_eq!(places_of(1, &job, &[(2, &slow)]), behind);
+        assert_eq!(places_of(1, &training(None, &[]), &[]), (vec![], None));
+    }
+
+    #[test]
+    fn a_training_that_is_here_would_choose_as_between_two_rounds() {
+        for (speed, goes_to) in [(1.9, LAPTOP), (2.1, PC)] {
+            let begun = running_on(LAPTOP, training(None, &[(LAPTOP, 1.0), (PC, speed)]));
+            let (places, choice) = places_of(1, &begun, &[(1, &begun)]);
+            assert!(places.iter().all(|(_, after, _)| after.is_none()), "{places:?}");
+            assert_eq!((places[0].0, choice), (PC, Some(goes_to)), "{speed}");
+        }
+    }
+
+    #[test]
+    fn nobody_knows_when_a_training_starts_if_the_one_before_is_unknown() {
+        for (before, now) in [(None, None), (None, Some(1.0)), (Some(1.0), None)] {
+            let jobs = [before, now].map(|work| training(work, &[(PC, 1.0)]));
+            let jobs = numbered(jobs.to_vec());
+            let places = Plan::of(&jobs, someone(LAPTOP)).places;
+            assert_eq!([1, 2].map(|job| places[&job].is_known), [before.is_some(), false]);
+        }
     }
 
     #[test]

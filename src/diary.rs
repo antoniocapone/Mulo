@@ -26,6 +26,7 @@ const TABLES: &str = "
         manifest TEXT NOT NULL,  -- what it said when the job was sent, or resumed
         results  TEXT NOT NULL,  -- the folder where they go
         only_on  TEXT,           -- the only machines that may work on it, if any
+        units    TEXT,           -- how many our owner wants in a round, if they have said it
         waits_for TEXT,          -- the jobs whose results it needs, if any
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
@@ -39,12 +40,14 @@ const TABLES: &str = "
         round  INTEGER NOT NULL,  -- 0 if the job has no rounds
         unit   INTEGER NOT NULL,
         worker TEXT NOT NULL,     -- who did it
+        work   REAL,              -- how much work it was
         PRIMARY KEY (job, round, unit)
     ) STRICT;
 ";
 
-/// Those that the first diaries did not have.
-const LATER_COLUMNS: [&str; 5] = ["only_on", "waits_for", "divided", "best", "lines"];
+/// Those that the first diaries did not have. They did not say how much work a unit was
+/// either.
+const LATER_COLUMNS: [&str; 6] = ["only_on", "units", "waits_for", "divided", "best", "lines"];
 
 pub struct Diary {
     database: Mutex<Connection>,
@@ -53,7 +56,8 @@ pub struct Diary {
 impl Diary {
     pub fn open(path: &Path) -> Result<Diary> {
         let database = files::open_database(path, TABLES)?;
-        files::add_columns(&database, "jobs", &LATER_COLUMNS)?;
+        files::add_columns(&database, "jobs", "TEXT", &LATER_COLUMNS)?;
+        files::add_columns(&database, "done", "REAL", &["work"])?;
         Ok(Diary { database: Mutex::new(database) })
     }
 
@@ -79,6 +83,7 @@ impl Diary {
         let only_on = only_on.unwrap_or_default();
         let waits_for = self.read("SELECT waits_for FROM jobs WHERE number = ?", number)?;
         let mut job = Job::new(number, path.into(), manifest, results.into(), only_on);
+        job.units = self.read("SELECT units FROM jobs WHERE number = ?", number)?;
         job.waits_for = waits_for.unwrap_or_default();
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
@@ -105,37 +110,48 @@ impl Diary {
         manifest: &Manifest,
         results: &Path,
         only_on: &BTreeSet<NodeId>,
+        units: Option<u32>,
         waits_for: &BTreeSet<u32>,
     ) -> Result<u32> {
         let (path, results) = (as_text(path)?, as_text(results)?);
         let manifest = serde_json::to_string(manifest)?;
         let (only_on, waits_for) =
             (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
+        let units = units.map(|units| units.to_string());
         let number = self.database().query_row(
-            "INSERT INTO jobs (path, manifest, results, only_on, waits_for)
-             VALUES (?, ?, ?, ?, ?) RETURNING number",
-            [path, &manifest, results, &only_on, &waits_for],
+            "INSERT INTO jobs (path, manifest, results, only_on, units, waits_for)
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING number",
+            params![path, manifest, results, only_on, units, waits_for],
             |row| row.get(0),
         )?;
         Ok(number)
     }
 
-    /// A job that had ended goes on, with this manifest and on these machines
-    /// from now on.
+    /// A job that had ended goes on, with this manifest, on these machines and in so
+    /// many units from now on.
     pub fn start_again(
         &self,
         job: u32,
         manifest: &Manifest,
         only_on: &BTreeSet<NodeId>,
+        units: Option<u32>,
         waits_for: &BTreeSet<u32>,
     ) -> Result<()> {
         let (only_on, waits_for) =
             (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
+        let units = units.map(|units| units.to_string());
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, only_on = ?, waits_for = ?, ended = NULL, lines = NULL
-             WHERE number = ?",
-            params![serde_json::to_string(manifest)?, only_on, waits_for, job],
+            "UPDATE jobs SET manifest = ?, only_on = ?, units = ?, waits_for = ?, ended = NULL,
+             lines = NULL WHERE number = ?",
+            params![serde_json::to_string(manifest)?, only_on, units, waits_for, job],
         )?;
+        Ok(())
+    }
+
+    /// Only these machines may work on a job from now on, or all if there are none.
+    pub fn choose_machines(&self, job: u32, only_on: &BTreeSet<NodeId>) -> Result<()> {
+        let query = "UPDATE jobs SET only_on = ? WHERE number = ?";
+        self.database().execute(query, params![serde_json::to_string(only_on)?, job])?;
         Ok(())
     }
 
@@ -211,11 +227,33 @@ impl Diary {
         Ok(rounds)
     }
 
-    /// One of the units that do not depend on each other is done.
-    pub fn unit_is_done(&self, job: u32, unit: u32, worker: NodeId) -> Result<()> {
+    /// How much work the last unit was that each machine has done, in the rounds that had
+    /// this number of units, or else in all of them. An earlier version of Mulo has not
+    /// written it down.
+    pub fn last_work(&self, job: u32, units: Option<u32>) -> Result<BTreeMap<NodeId, f64>> {
+        let database = self.database();
+        // Because of "max", all that is said of a worker comes from its last round.
+        let mut query = database.prepare(
+            "SELECT worker, work, max(round) FROM done WHERE job = ?1 AND work IS NOT NULL AND
+             (?2 IS NULL OR round IN
+              (SELECT round FROM done WHERE job = ?1 GROUP BY round HAVING count(*) = ?2))
+             GROUP BY worker",
+        )?;
+        let mut rows = query.query(params![job, units])?;
+        let mut work_on = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let (worker, work, _): (String, f64, u32) = row.try_into()?;
+            work_on.insert(worker.parse()?, work);
+        }
+        Ok(work_on)
+    }
+
+    /// One of the units that do not depend on each other is done, and was this much
+    /// work.
+    pub fn unit_is_done(&self, job: u32, unit: u32, worker: NodeId, work: f64) -> Result<()> {
         self.database().execute(
-            "INSERT OR REPLACE INTO done (job, round, unit, worker) VALUES (?, 0, ?, ?)",
-            params![job, unit, worker.to_string()],
+            "INSERT OR REPLACE INTO done (job, round, unit, worker, work) VALUES (?, 0, ?, ?, ?)",
+            params![job, unit, worker.to_string(), work],
         )?;
         Ok(())
     }
@@ -229,21 +267,21 @@ impl Diary {
         Ok(())
     }
 
-    /// All units of a round are done, by these workers, and the next round
-    /// starts from this state. The diary never says only a part of this.
+    /// All units of a round are done, by these workers and with so much work, and the
+    /// next round starts from this state. The diary never says only a part of this.
     pub fn round_is_over(
         &self,
         job: u32,
         round: u32,
-        workers: &[NodeId],
+        units: &[(NodeId, f64)],
         state: &UnitFile,
     ) -> Result<()> {
         let mut database = self.database();
         let change = database.transaction()?;
-        for (unit, worker) in workers.iter().enumerate() {
+        for (unit, (worker, work)) in units.iter().enumerate() {
             change.execute(
-                "INSERT INTO done (job, round, unit, worker) VALUES (?, ?, ?, ?)",
-                params![job, round, unit as u32, worker.to_string()],
+                "INSERT INTO done (job, round, unit, worker, work) VALUES (?, ?, ?, ?, ?)",
+                params![job, round, unit as u32, worker.to_string(), work],
             )?;
         }
         change.execute(
@@ -289,7 +327,7 @@ mod tests {
     /// Adds a job that may run anywhere.
     fn add(diary: &Diary, work: &str) -> u32 {
         let (path, results) = (Path::new("/a/job.toml"), Path::new("/a/results"));
-        diary.add(path, &manifest(work), results, &BTreeSet::new(), &BTreeSet::new()).unwrap()
+        diary.add(path, &manifest(work), results, &BTreeSet::new(), None, &BTreeSet::new()).unwrap()
     }
 
     #[test]
@@ -303,8 +341,8 @@ mod tests {
             assert_eq!(diary.files_of(job).unwrap(), None);
             assert_eq!(diary.state_of(job).unwrap(), None);
             diary.remember_files(job, &[file("job/train.py")]).unwrap();
-            diary.round_is_over(job, 0, &[one, other], &file("state-a")).unwrap();
-            diary.round_is_over(job, 1, &[other, one], &file("state-b")).unwrap();
+            diary.round_is_over(job, 0, &[(one, 2.5), (other, 3.0)], &file("state-a")).unwrap();
+            diary.round_is_over(job, 1, &[(other, 3.5), (one, 2.0)], &file("state-b")).unwrap();
         }
 
         let diary = Diary::open(&path).unwrap();
@@ -316,6 +354,11 @@ mod tests {
         assert_eq!(job.progress.report().end, None);
         assert_eq!(diary.files_of(job.number).unwrap(), Some(vec![file("job/train.py")]));
         assert_eq!(diary.state_of(job.number).unwrap(), Some(file("state-b")));
+        let last_work = |units| diary.last_work(job.number, units).unwrap();
+        for units in [None, Some(2)] {
+            assert_eq!(last_work(units), [(one, 2.0), (other, 3.5)].into());
+        }
+        assert_eq!(last_work(Some(1)), BTreeMap::new());
     }
 
     #[test]
@@ -323,7 +366,7 @@ mod tests {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (job, end) = (add(&diary, TRAINING), End::Failed("no luck".into()));
         diary.remember_files(job, &[file("job/train.py")]).unwrap();
-        diary.round_is_over(job, 0, &[someone(1); 2], &file("state")).unwrap();
+        diary.round_is_over(job, 0, &[(someone(1), 1.0); 2], &file("state")).unwrap();
         let lines = ["round 0 is done, 2 to go", "waiting for pc"].map(String::from).into();
         diary.job_has_ended(job, &end, &lines).unwrap();
         let ended = diary.job(job).unwrap();
@@ -332,7 +375,7 @@ mod tests {
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
         let others = BTreeSet::from([7, 9]);
-        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new(), &others).unwrap();
+        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new(), None, &others).unwrap();
         let again = diary.job(job).unwrap();
         assert_eq!(again.describe(), "1 of 5 rounds done");
         assert!(again.progress.report().lines.is_empty(), "they are about the time before");
@@ -352,7 +395,7 @@ mod tests {
         diary.remember_best(job, &best).unwrap();
         assert_eq!(best_now(), Some(best));
         let go_on = |manifest: Manifest| {
-            diary.start_again(job, &manifest, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+            diary.start_again(job, &manifest, &BTreeSet::new(), None, &BTreeSet::new()).unwrap();
         };
         go_on(looking_for("highest accuracy"));
         assert_eq!(best_now(), None);
@@ -361,32 +404,44 @@ mod tests {
     }
 
     #[test]
-    fn a_job_keeps_its_machines_until_others_are_chosen() {
+    fn a_job_keeps_what_its_owner_has_chosen_until_they_choose_again() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
         let (one, two) = (BTreeSet::from([someone(1)]), BTreeSet::from([someone(2), someone(3)]));
         let no_other = BTreeSet::new();
-        let job = diary.add(path, &manifest, path, &one, &no_other).unwrap();
-        assert_eq!(diary.job(job).unwrap().only_on, one);
-        for machines in [two, BTreeSet::new()] {
-            diary.start_again(job, &manifest, &machines, &no_other).unwrap();
-            assert_eq!(diary.job(job).unwrap().only_on, machines);
+        let job = diary.add(path, &manifest, path, &one, Some(1), &no_other).unwrap();
+        let chosen = || diary.job(job).map(|job| (job.only_on(), job.units)).unwrap();
+        assert_eq!(chosen(), (one, Some(1)));
+        for (machines, units) in [(two.clone(), Some(3)), (BTreeSet::new(), None)] {
+            diary.start_again(job, &manifest, &machines, units, &no_other).unwrap();
+            assert_eq!(chosen(), (machines, units));
         }
+        diary.choose_machines(job, &two).unwrap();
+        assert_eq!(chosen(), (two, None));
     }
 
     #[test]
     fn the_jobs_in_a_diary_of_an_earlier_version_run_anywhere_and_divide_nothing() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("jobs.sqlite");
-        let job = add(&Diary::open(&path).unwrap(), TRAINING);
+        let diary = Diary::open(&path).unwrap();
+        let job = add(&diary, TRAINING);
+        diary.unit_is_done(job, 0, someone(1), 1.0).unwrap();
+        drop(diary);
         let earlier = Connection::open(&path).unwrap();
         for column in LATER_COLUMNS {
             earlier.execute_batch(&format!("ALTER TABLE jobs DROP COLUMN {column}")).unwrap();
         }
-        for _ in 0..2 {
+        earlier.execute_batch("ALTER TABLE done DROP COLUMN work").unwrap();
+        for unit in 1..3 {
             let diary = Diary::open(&path).unwrap();
+            assert_eq!(diary.units_done(job).unwrap()[0].len() as u32, unit);
+            diary.unit_is_done(job, unit, someone(2), 5.0).unwrap();
+            let known = BTreeMap::from([(someone(2), 5.0)]);
+            assert_eq!(diary.last_work(job, None).unwrap(), known, "it did not say the first");
             let job_now = diary.job(job).unwrap();
             assert!(job_now.may_run_on(someone(1)) && job_now.waits_for.is_empty());
+            assert_eq!(job_now.units, None);
             assert_eq!(diary.division_of(job).unwrap(), None);
         }
     }
@@ -396,10 +451,10 @@ mod tests {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let job = add(&diary, INDEPENDENT);
         for unit in 0..3 {
-            diary.unit_is_done(job, unit, someone(1)).unwrap();
+            diary.unit_is_done(job, unit, someone(1), 1.0).unwrap();
         }
         diary.unit_is_not_done(job, 1).unwrap();
-        diary.unit_is_done(job, 2, someone(2)).unwrap();
+        diary.unit_is_done(job, 2, someone(2), 1.0).unwrap();
         let done = BTreeMap::from([(0, someone(1)), (2, someone(2))]);
         assert_eq!(diary.units_done(job).unwrap(), [done]);
         let shown = diary.job(job).unwrap().describe();
@@ -410,7 +465,7 @@ mod tests {
     fn a_job_that_is_forgotten_leaves_nothing_behind() {
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let old = add(&diary, INDEPENDENT);
-        diary.unit_is_done(old, 0, someone(1)).unwrap();
+        diary.unit_is_done(old, 0, someone(1), 1.0).unwrap();
         diary.forget(old).unwrap();
         assert!(diary.jobs().unwrap().is_empty() && diary.units_done(old).unwrap().is_empty());
         assert_eq!(add(&diary, INDEPENDENT), old + 1, "a number is never used twice");

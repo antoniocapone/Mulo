@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::iter;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -20,6 +21,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
+use crate::candidates::{self, Candidates};
 use crate::commands;
 use crate::metrics::Table;
 use crate::net::line::{self, TestedLine};
@@ -79,6 +81,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
         .route("/manifest", get(chooser::show_manifest))
+        .route("/candidates", get(show_candidates))
         .route("/command", post(carry_out))
         .route_layer(only_with_the_key)
         // Everything from here on can be seen without the key.
@@ -146,6 +149,30 @@ async fn describe_all_machines(
 /// Takes a few seconds for each machine.
 async fn test_lines(State(node): State<Arc<Node>>) -> Json<Vec<TestedLine>> {
     Json(line::test_all(&node, node.network.connected()).await)
+}
+
+/// A job that is here, or a manifest that our owner may send.
+#[derive(Deserialize)]
+struct Subject {
+    job: Option<u32>,
+    #[serde(default)]
+    path: PathBuf,
+    /// How many units our owner wants, if not those of the manifest.
+    units: Option<u32>,
+}
+
+/// What each machine could do for a job.
+async fn show_candidates(
+    State(node): State<Arc<Node>>,
+    Query(Subject { job, path, units }): Query<Subject>,
+) -> Result<Json<Candidates>, Refusal> {
+    let find = async {
+        match job {
+            Some(number) => candidates::for_job(&node, &*node.jobs.find(number)?).await,
+            None => candidates::for_manifest(&node, &path, units).await,
+        }
+    };
+    find.await.map(Json).map_err(refuse)
 }
 
 #[derive(Deserialize)]

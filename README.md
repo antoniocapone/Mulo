@@ -79,10 +79,12 @@ A training that works in rounds, such as `train.toml`, also keeps the network of
 A job goes on even if you close the terminal that sent it. If the node stops,
 even because the power is cut, its jobs go on when it starts again: a training
 from its last round. `mulo jobs` shows how they are going, and how long they
-still take as soon as this can be told. `mulo cancel` stops one. All that a job
-says stays in a file next to its results, such as `unet-train.log`. The scripts
-that it has used stay there too, in `unet-train.recipe`. With them you can [do
-the same again](docs/manifest.md#its-recipe), whatever you have changed since.
+still take as soon as this can be told. `mulo watch 2` shows [what the scripts
+of job 2 print](docs/share.md#watch-what-your-scripts-print), on whichever
+machine they run. `mulo cancel` stops one. All that a job says stays in a file
+next to its results, such as `unet-train.log`. The scripts that it has used stay
+there too, in `unet-train.recipe`. With them you can [do the same
+again](docs/manifest.md#its-recipe), whatever you have changed since.
 
 You do not have to stay and watch. You can even close the lid of a laptop: while
 it is plugged in, it [stays awake](docs/share.md#keep-the-computer-awake) until
@@ -114,10 +116,10 @@ programs, or run:
     mulo open
 
 The node opens a page in your browser. There you choose how much to lend, make
-jobs, send them and follow them, and answer the machines that would like to
-share with yours. While a network trains, the page draws how its metrics change
-from round to round, next to those of another training if you like. It only
-works on this computer, and only for you.
+jobs, send them, watch what their scripts print, and answer the machines that
+would like to share with yours. While a network trains, the page draws how its
+metrics change from round to round, next to those of another training if you
+like. It only works on this computer, and only for you.
 
 ![Choosing how much of the laptop to lend](docs/page-lend.png)
 

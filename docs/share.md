@@ -124,6 +124,27 @@ the others run next to each other, so nobody waits.
 
 In the page, the button Put first does the same for a job that waits.
 
+## Watch what your scripts print
+
+While a script runs on another machine, you can see what it prints as if you
+were sitting there, with its colours and its progress bars:
+
+    mulo watch 14
+
+With Ctrl-C you stop watching, and the job goes on. When a round ends, the next
+one writes below it, even if it runs elsewhere. Units that run at the same time
+have a screen each, and `mulo watch 14 --screen 2` shows the second one.
+
+In the page, this is the section Terminal. The button Terminal on your jobs, and
+on the machines that work for you, leads there too. It keeps the last line in
+sight, unless you go up to read something again.
+
+You can only look: nothing that you type gets to the other machine. And only you
+see it, because the node of that machine does not show it to its owner. The last
+1000 lines of each screen are there until your node stops. All that a job has
+said also stays [in a file](manifest.md#what-to-run), where a progress bar is a
+single line, as it was in the end.
+
 ## If the machines do not find each other
 
 There is no port to open. A firewall only has to let mDNS through, as `ufw`

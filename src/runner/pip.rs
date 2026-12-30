@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::pin::pin;
 
 use anyhow::{Context, Result, bail};
 use bollard::models::{ContainerCreateBody, HostConfig};
@@ -18,6 +19,8 @@ use super::image::Image;
 use crate::job::{Limits, Program, UnitFile};
 use crate::libraries::FOLDER;
 use crate::machine::Device;
+use crate::screen::{Screen, Update};
+use crate::text::printable;
 
 /// Whatever comes after this is a library, and not an option.
 const PIP: &str = "python -m pip install --user --only-binary :all: --progress-bar off \
@@ -78,18 +81,28 @@ impl DockerRunner {
         // The image has such a list too, and pip respects both.
         fs::write(inputs.path().join("job/versions.txt"), job.versions.join("\n"))?;
         let body = container_for_pip(&job.libraries, image, &limits, inputs.path());
-        let (all_lines, mut lines) = mpsc::channel::<String>(100);
-        // The other lines are about how pip chooses the versions.
-        let show_downloads = async {
-            while let Some(line) = lines.recv().await {
-                if line.starts_with("Downloading ") {
-                    let _ = output.send(line).await;
-                }
+        let screen = Screen::default();
+        let mut reader = screen.read();
+        let mut run = pin!(self.run_container(body, &limits, MOST_FILES, &screen));
+        let outcome = loop {
+            tokio::select! {
+                outcome = &mut run => break outcome,
+                update = reader.next() => show_downloads(update, &output).await,
             }
         };
-        let run = self.run_container(body, &limits, MOST_FILES, all_lines);
-        let (outcome, ()) = tokio::join!(run, show_downloads);
+        if let Some(update) = reader.rest() {
+            show_downloads(update, &output).await;
+        }
         outcome
+    }
+}
+
+/// The other lines are about how pip chooses the versions.
+async fn show_downloads(update: Update, output: &mpsc::Sender<String>) {
+    let lines = update.lines.iter().map(|line| printable(line));
+    for line in lines.filter(|line| line.starts_with("Downloading ")) {
+        // If nobody listens any more, there is nothing to do about it.
+        let _ = output.send(line).await;
     }
 }
 

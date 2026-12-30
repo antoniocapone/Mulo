@@ -193,11 +193,11 @@ async fn a_machine_says_welcome_and_then_introduces_itself() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
     assert_eq!(hear(&connection).await, "welcome");
-    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null,"revision":1}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null,"revision":2}"#);
     rename(&laptop, "old laptop").await.unwrap();
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null,"revision":1}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null,"revision":2}"#);
     take_back(&laptop, "0s").await;
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","revision":1}"#);
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","revision":2}"#);
 }
 
 /// Its introduction arrives a moment after the connection.

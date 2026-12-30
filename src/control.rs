@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -18,13 +18,17 @@ use tracing::warn;
 
 use crate::commands::{self, Request};
 use crate::node::Node;
+use crate::screen::Update;
 use crate::text::for_the_terminal;
+use crate::watching;
 
 const LINES_WAITING: usize = 100;
 
 #[derive(Debug, Serialize, Deserialize)]
 enum Reply {
     Line(String),
+    /// What is new on the screen that our owner watches.
+    Screen(Update),
     Done,
     Failed(String),
 }
@@ -58,35 +62,55 @@ pub async fn serve(node: Arc<Node>, listener: UnixListener) -> Result<()> {
 }
 
 async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
-    let (from, mut to) = stream.into_split();
+    let (from, to) = stream.into_split();
     let mut from = BufReader::new(from);
     let mut request = String::new();
     if from.read_line(&mut request).await? == 0 {
         // Someone only wanted to know whether the node is running.
         return Ok(());
     }
-    let request = serde_json::from_str(&request).context("this command is of another version")?;
+    match serde_json::from_str(&request).context("this command is of another version")? {
+        Request::Watch { job, screen } => {
+            let (listener, updates) = mpsc::channel(1);
+            let work = watching::watch(&node, job, screen, &listener);
+            pass_on(work, updates, Reply::Screen, from, to).await
+        }
+        request => {
+            let (listener, lines) = mpsc::channel(LINES_WAITING);
+            let work = commands::carry_out(&node, request, &listener);
+            pass_on(work, lines, Reply::Line, from, to).await
+        }
+    }
+}
 
-    let (listener, mut lines) = mpsc::channel(LINES_WAITING);
-    let mut work = Box::pin(commands::carry_out(&node, request, &listener));
+/// Sends the terminal all that there is to show while a command is carried out, and then
+/// how it went.
+async fn pass_on<T>(
+    work: impl Future<Output = Result<()>>,
+    mut news: mpsc::Receiver<T>,
+    show: fn(T) -> Reply,
+    mut from: impl AsyncRead + Unpin,
+    mut to: impl AsyncWrite + Unpin,
+) -> Result<()> {
+    let mut work = Box::pin(work);
     let result = loop {
         tokio::select! {
             // Show what happened before saying that it is over.
             biased;
-            Some(line) = lines.recv() => send(&mut to, Reply::Line(line)).await?,
+            Some(new) = news.recv() => send(&mut to, show(new)).await?,
             result = &mut work => break result,
             // Whoever gave the command has gone, and nobody needs the answer.
             _ = from.read_u8() => return Ok(()),
         }
     };
-    while let Ok(line) = lines.try_recv() {
-        send(&mut to, Reply::Line(line)).await?;
+    while let Ok(new) = news.try_recv() {
+        send(&mut to, show(new)).await?;
     }
     let end = result.map_or_else(|error| Reply::Failed(format!("{error:#}")), |()| Reply::Done);
     send(&mut to, end).await
 }
 
-async fn send(to: &mut (impl AsyncWriteExt + Unpin), reply: Reply) -> Result<()> {
+async fn send(to: &mut (impl AsyncWrite + Unpin), reply: Reply) -> Result<()> {
     let mut line = serde_json::to_vec(&reply)?;
     line.push(b'\n');
     Ok(to.write_all(&line).await?)
@@ -102,23 +126,50 @@ pub async fn ask(
     request: Request,
     mut show: impl FnMut(String) -> io::Result<()>,
 ) -> Result<()> {
+    let show = |reply| match reply {
+        Reply::Line(line) => show(for_the_terminal(&line)),
+        _ => Ok(()),
+    };
+    talk(folder, &request, show).await
+}
+
+/// Shows what a script of a job prints, until the job ends.
+pub async fn watch(
+    folder: &Path,
+    job: u32,
+    screen: Option<usize>,
+    mut show: impl FnMut(Update) -> io::Result<()>,
+) -> Result<()> {
+    let show = |reply| match reply {
+        Reply::Screen(update) => show(update.made_safe()),
+        _ => Ok(()),
+    };
+    talk(folder, &Request::Watch { job, screen }, show).await
+}
+
+/// Gives a command to the node, and shows what it replies until it is done.
+async fn talk(
+    folder: &Path,
+    request: &Request,
+    mut show: impl FnMut(Reply) -> io::Result<()>,
+) -> Result<()> {
     let stream = UnixStream::connect(socket_path(folder)).await.ok();
     let stream = stream.context("the node is not running: start it with \"mulo start\"")?;
     let (from, mut to) = stream.into_split();
-    let mut line = serde_json::to_vec(&request)?;
+    let mut line = serde_json::to_vec(request)?;
     line.push(b'\n');
     to.write_all(&line).await?;
 
     let mut replies = BufReader::new(from).lines();
     while let Some(reply) = replies.next_line().await? {
         match serde_json::from_str(&reply)? {
-            Reply::Line(line) => match show(for_the_terminal(&line)) {
+            Reply::Done => return Ok(()),
+            Reply::Failed(reason) => bail!(for_the_terminal(&reason)),
+            reply => match show(reply) {
                 // Whoever was reading has seen enough, as in "mulo jobs | head".
                 Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
                 shown => shown.context("cannot write the answer")?,
             },
-            Reply::Done => return Ok(()),
-            Reply::Failed(reason) => bail!(for_the_terminal(&reason)),
         }
     }
     bail!("the node has stopped. Its jobs go on when it starts again")

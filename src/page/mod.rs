@@ -19,7 +19,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::candidates::{self, Candidates};
 use crate::commands;
@@ -35,7 +35,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 21] = [
+const FILES: [(&str, &str, &str); 23] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -56,6 +56,8 @@ const FILES: [(&str, &str, &str); 21] = [
     ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),
     ("/metrics.js", "text/javascript", include_str!("../../page/metrics.js")),
     ("/chart.js", "text/javascript", include_str!("../../page/chart.js")),
+    ("/terminal.js", "text/javascript", include_str!("../../page/terminal.js")),
+    ("/colours.js", "text/javascript", include_str!("../../page/colours.js")),
     ("/credits.js", "text/javascript", include_str!("../../page/credits.js")),
 ];
 
@@ -78,6 +80,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
         .route("/machines", get(describe_all_machines))
         .route("/lines", get(test_lines))
         .route("/metrics", get(show_metrics))
+        .route("/screen", get(show_screen))
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
         .route("/manifest", get(chooser::show_manifest))
@@ -191,6 +194,40 @@ async fn show_metrics(
 ) -> Result<Json<Table>, Refusal> {
     let jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
     commands::metrics_of(&node, &jobs).await.map(Json).map_err(refuse)
+}
+
+/// What our owner watches, and what of it is on the page already.
+#[derive(Deserialize)]
+struct Watched {
+    job: u32,
+    screen: usize,
+    /// Where the lines on the page come from, if there are any.
+    id: Option<u32>,
+    /// How many of them our owner has seen.
+    #[serde(default)]
+    seen: usize,
+}
+
+/// What is new on a screen, and what the page has to say about it next time.
+#[derive(Serialize)]
+struct News {
+    lines: Vec<String>,
+    /// Those that the script can still change. They replace the ones of before.
+    unfinished: Vec<String>,
+    id: u32,
+    seen: usize,
+}
+
+/// What is new on a screen of a job. If the page shows another one, that is everything.
+async fn show_screen(
+    State(node): State<Arc<Node>>,
+    Query(Watched { job, screen, id, seen }): Query<Watched>,
+) -> Result<Json<News>, Refusal> {
+    let find = || node.jobs.find(job)?.terminal.find(screen);
+    let screen = find().map_err(refuse)?.screen;
+    let (update, seen) = screen.after(if id == Some(screen.id) { seen } else { 0 });
+    let lines = update.lines_with_gap().collect();
+    Ok(Json(News { lines, unfinished: update.unfinished, id: screen.id, seen }))
 }
 
 /// What changes from the earlier of two jobs to the later one.

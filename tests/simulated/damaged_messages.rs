@@ -14,9 +14,10 @@ use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, NodeId};
 use mulo::quantity::Size;
 use mulo::receipt::Chain;
-use mulo::requester::{self, Answer, Delivery, Failure};
+use mulo::requester::{self, Answer, Delivery, Failure, News};
 use mulo::results;
 use mulo::runner::Outcome;
+use mulo::screen::Update;
 use mulo::statistics;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -176,6 +177,7 @@ fn do_a_unit(elsewhere: &SimulatedNode, input: &UnitFile, case: u64) -> Vec<Step
     let contents = [format!("{{\"loss\": {case}}}"), "[1, 2]".into()];
     let metrics = keep(elsewhere, "metrics.json", &contents[0]);
     let results = vec![metrics, keep(elsewhere, "deep/answers.json", &contents[1])];
+    let update = Update { lost: 3, lines: vec!["one".into()], unfinished: vec!["5%".into()] };
     vec![
         Step::Listen,
         say(your_turn(100.0)),
@@ -184,6 +186,7 @@ fn do_a_unit(elsewhere: &SimulatedNode, input: &UnitFile, case: u64) -> Vec<Step
         Step::Receive(input.size as usize),
         say(Message::Started),
         say(Message::Output("a line".into())),
+        say(Message::Screen(update)),
         say(Message::Ended(Outcome::Finished { results, seconds: 1.0, memory: Some(Size(7)) })),
         Step::Listen,
         Step::Send(contents.concat().into_bytes()),
@@ -197,11 +200,18 @@ async fn a_requester_accepts_only_what_makes_sense_whatever_a_worker_says() {
     let (worker, store) = (SecretKey::generate().public(), &laptop.node.store);
     let input = keep(&laptop, "in/data/a.txt", "the input");
     let unit = unit_with(std::slice::from_ref(&input));
+    // Whatever it prints ends up on the terminal of our owner.
+    let show = |news| {
+        if let News::Printed(update) = news {
+            let lines = update.lines.iter().chain(&update.unfinished);
+            lines.for_each(|line| assert_can_be_shown(&line.replace("\x1b[", ""), CASES));
+        }
+    };
     let run = async |script, silence| -> Result<Delivery, Failure> {
         let (ours, theirs) = conversation();
         let run = async {
             match requester::ask_for_turn(worker, ours, &unit.needs).await? {
-                Answer::Yes(mut turn) => turn.run(&unit, store, |_| {}).await,
+                Answer::Yes(mut turn) => turn.run(&unit, store, show).await,
                 Answer::No(reason) => Err(Failure::Unit(reason)),
             }
         };

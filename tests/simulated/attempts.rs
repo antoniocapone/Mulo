@@ -70,7 +70,7 @@ async fn whoever_starts_again_by_mistake_hears_how_to_go_on() {
     let second = laptop.start_from(&first.path).unwrap();
     let advice = "to go on with job 1 instead of starting again, run \"mulo cancel 2\" and then \
                   \"mulo resume 1\"";
-    assert_eq!(second.progress.report().lines[1], advice);
+    assert_eq!(second.progress.report().lines.iter().nth(1).unwrap(), advice);
     laptop.command(Request::Cancel { job: 2 }).await.unwrap();
     assert!(laptop.resume(1).await.unwrap().done_before() >= 1);
 }

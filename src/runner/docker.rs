@@ -3,30 +3,32 @@
 //! A unit is someone else's program. Its container has no network, no
 //! privileges and fixed limits. Never relax these to make a job work.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
+use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
 use bollard::models::{
     ContainerCreateBody, ContainerMemoryStats, DeviceRequest, HostConfig, HostConfigLogConfig,
     Mount, MountType, ResourcesUlimits,
 };
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, DataUsageOptions, DownloadFromContainerOptionsBuilder,
-    InspectContainerOptions, ListContainersOptionsBuilder, LogsOptionsBuilder,
+    AttachContainerOptionsBuilder, CreateContainerOptionsBuilder, DataUsageOptions,
+    DownloadFromContainerOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
     RemoveContainerOptionsBuilder, StartContainerOptions, StatsOptions, WaitContainerOptions,
     WaitContainerOptionsBuilder,
 };
 use bollard::{BollardRequest, Docker};
-use futures_util::{StreamExt, TryStreamExt};
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, RwLock, mpsc};
 use tokio_util::io::{StreamReader, SyncIoBridge};
@@ -41,9 +43,9 @@ use crate::job::{Limits, Needs, Program, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
 use crate::results;
+use crate::screen::{Screen, Writer};
 use crate::settings::Settings;
 use crate::store::Store;
-use crate::text::printable;
 
 /// Marks our containers, to find them again.
 const OWNER_LABEL: &str = "mulo.node";
@@ -90,6 +92,9 @@ struct Container {
     docker: Docker,
     name: String,
 }
+
+/// What the program in a container prints, piece by piece and as soon as it does.
+type Output = Pin<Box<dyn Stream<Item = Result<LogOutput, DockerError>> + Send>>;
 
 impl DockerRunner {
     pub async fn start(
@@ -156,7 +161,7 @@ impl DockerRunner {
         image: &Image,
         unit: &WorkUnit,
         device: Device,
-        output: mpsc::Sender<String>,
+        screen: &Screen,
     ) -> Result<Outcome> {
         let (inputs, limits) = (self.empty_inputs()?, &unit.needs.limits);
         self.store.lay_out(&unit.files, inputs.path())?;
@@ -167,7 +172,7 @@ impl DockerRunner {
             host_config: Some(locked_down(limits, device, inputs.path())),
             ..Default::default()
         };
-        let outcome = self.run_container(body, limits, results::MOST_FILES, output).await?;
+        let outcome = self.run_container(body, limits, results::MOST_FILES, screen).await?;
         if let Outcome::Finished { results, .. } = &outcome {
             let fault = results::check(results, limits.results)
                 .and_then(|()| results::refuse_hidden_code(results, &self.store));
@@ -194,12 +199,12 @@ impl DockerRunner {
         body: ContainerCreateBody,
         limits: &Limits,
         most_files: usize,
-        output: mpsc::Sender<String>,
+        screen: &Screen,
     ) -> Result<Outcome> {
-        let container = self.start_container(body).await?;
+        let (container, output) = self.start_container(body).await?;
         let (started, most_memory) = (Instant::now(), AtomicU64::new(0));
         let problem = tokio::select! {
-            problem = container.run_to_the_end(limits, output) => problem?,
+            problem = container.run_to_the_end(limits, output, screen) => problem?,
             never = container.watch_memory(&most_memory) => match never {},
             () = tokio::time::sleep(limits.timeout.as_duration()) => {
                 Some(format!("it was stopped after {}, the most it asked for", limits.timeout))
@@ -229,7 +234,7 @@ impl DockerRunner {
     /// Docker creates a container that it was asked for even if we stop
     /// listening. So this always goes on to the end, in a task of its own. If
     /// nobody wants the container by then, it is dropped and thus removed.
-    async fn start_container(&self, body: ContainerCreateBody) -> Result<Container> {
+    async fn start_container(&self, body: ContainerCreateBody) -> Result<(Container, Output)> {
         let closing = self.closing.clone().read_owned().await;
         ensure!(!*closing, "the node is closing");
         let owner = (OWNER_LABEL.to_owned(), self.folder.display().to_string());
@@ -248,10 +253,12 @@ impl DockerRunner {
                 .await
                 .context("cannot create a container")?;
             let container = Container { docker: docker.clone(), name };
+            // Before it starts, so that not even its first word is lost.
+            let output = container.listen().await?;
             docker.start_container(&container.name, None::<StartContainerOptions>).await?;
             // Until here, a node that is closing waits for us.
             drop(closing);
-            Ok(container)
+            Ok((container, output))
         };
         tokio::spawn(start).await?
     }
@@ -277,13 +284,8 @@ impl DockerRunner {
 
 #[async_trait]
 impl Runner for DockerRunner {
-    async fn run(
-        &self,
-        unit: &WorkUnit,
-        device: Device,
-        output: mpsc::Sender<String>,
-    ) -> Result<Outcome> {
-        self.run_image(self.image(&unit.needs.image, device)?, unit, device, output).await
+    async fn run(&self, unit: &WorkUnit, device: Device, screen: &Screen) -> Result<Outcome> {
+        self.run_image(self.image(&unit.needs.image, device)?, unit, device, screen).await
     }
 
     fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo> {
@@ -391,14 +393,23 @@ pub(super) fn locked_down(limits: &Limits, device: Device, inputs: &Path) -> Hos
 }
 
 impl Container {
+    /// Hears all that its program prints from now on. Its log would only say it line by
+    /// line, and a progress bar is a line that does not end until all is done.
+    async fn listen(&self) -> Result<Output> {
+        let options = AttachContainerOptionsBuilder::default().stream(true).stdout(true);
+        let attached = self.docker.attach_container(&self.name, Some(options.stderr(true).build()));
+        Ok(attached.await.context("cannot follow what a container prints")?.output)
+    }
+
     /// Waits until the unit ends by itself. Returns what went wrong, if
     /// anything did.
     async fn run_to_the_end(
         &self,
         limits: &Limits,
-        output: mpsc::Sender<String>,
+        output: Output,
+        screen: &Screen,
     ) -> Result<Option<String>> {
-        let last_lines = self.follow_output(output).await?;
+        copy(output, screen).await?;
 
         // This ends with an error when the program does, so we look at the
         // container instead.
@@ -408,7 +419,7 @@ impl Container {
         let state = container.state.context("Docker did not say how the unit ended")?;
         let code = state.exit_code.context("Docker did not say how the unit ended")?;
 
-        let quote = last_lines.join("\n");
+        let quote = screen.last_lines(LAST_LINES).join("\n");
         Ok(match code {
             0 => None,
             KILLED => Some(format!(
@@ -432,27 +443,6 @@ impl Container {
             .await;
         // Docker has nothing more to say, but the unit may not have ended yet.
         std::future::pending().await
-    }
-
-    /// Passes on what the unit prints, and returns the last lines.
-    async fn follow_output(&self, output: mpsc::Sender<String>) -> Result<Vec<String>> {
-        let options = LogsOptionsBuilder::default().follow(true).stdout(true).stderr(true).build();
-        let mut lines = self.docker.logs(&self.name, Some(options));
-        let mut last_lines = VecDeque::new();
-        while let Some(line) = lines.next().await {
-            let line = printable(&line?.to_string());
-            if line.is_empty() {
-                continue;
-            }
-            // When a unit prints faster than we can send, some lines are lost.
-            // That is better than letting it slow down the node.
-            let _ = output.try_send(line.clone());
-            last_lines.push_back(line);
-            if last_lines.len() > LAST_LINES {
-                last_lines.pop_front();
-            }
-        }
-        Ok(last_lines.into())
     }
 
     /// Returns once the unit has written more than `limit` to `/out`.
@@ -500,6 +490,20 @@ impl Drop for Container {
         let (docker, name) = (self.docker.clone(), std::mem::take(&mut self.name));
         tokio::spawn(async move { remove_container(&docker, &name).await });
     }
+}
+
+/// Shows what a program prints, until it ends. A program that prints has to wait for us, so
+/// we never wait for whoever is looking at the screen.
+async fn copy(mut output: Output, screen: &Screen) -> Result<()> {
+    let mut writer = Writer::on(screen.clone());
+    while let Some(piece) = output.next().await {
+        match piece? {
+            LogOutput::StdErr { message } => writer.write_error(&message),
+            piece => writer.write(&piece.into_bytes()),
+        }
+    }
+    writer.end();
+    Ok(())
 }
 
 /// How much memory a container cannot do without. Linux also counts the files that

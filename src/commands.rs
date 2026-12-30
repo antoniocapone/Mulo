@@ -86,6 +86,13 @@ pub enum Request {
     OpenResults {
         job: u32,
     },
+    /// Show what a script of a job prints, until the job ends. `control.rs` does this, and
+    /// only for a terminal.
+    Watch {
+        job: u32,
+        /// Which one, if several run at the same time. They are counted from 1.
+        screen: Option<usize>,
+    },
     /// Show how good the results of a job are, as its script says, or compare
     /// what several jobs have arrived at.
     ShowMetrics {
@@ -182,6 +189,7 @@ pub async fn carry_out(
         }
         Request::PutFirst { job } => precedence::put_first(&node.jobs, job)?,
         Request::OpenResults { job } => open_results(node, job).await?,
+        Request::Watch { .. } => bail!("only a terminal can do this"),
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
         Request::ShowPeers => show_peers(node).await?,
         Request::TestLines { machines } => test_lines(node, &machines).await?,

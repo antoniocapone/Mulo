@@ -4,7 +4,7 @@
 //! again, its jobs go on from what this diary says. It is a small SQLite
 //! database, `jobs.sqlite` in the node's folder.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -16,6 +16,7 @@ use crate::best::BestRound;
 use crate::files;
 use crate::job::{Manifest, UnitFile};
 use crate::jobs::{Job, Options};
+use crate::last_lines::LastLines;
 use crate::net::NodeId;
 use crate::progress::{End, UnitState};
 
@@ -171,10 +172,11 @@ impl Diary {
     }
 
     /// Without its files too: if the job goes on one day, it reads them again.
-    pub fn job_has_ended(&self, job: u32, end: &End, lines: &VecDeque<String>) -> Result<()> {
+    pub fn job_has_ended(&self, job: u32, end: &End, lines: &LastLines) -> Result<()> {
+        let lines: Vec<&String> = lines.iter().collect();
         self.database().execute(
             "UPDATE jobs SET files = NULL, ended = ?, lines = ? WHERE number = ?",
-            params![serde_json::to_string(end)?, serde_json::to_string(lines)?, job],
+            params![serde_json::to_string(end)?, serde_json::to_string(&lines)?, job],
         )?;
         Ok(())
     }
@@ -383,11 +385,13 @@ mod tests {
         let (job, end) = (add(&diary, TRAINING), End::Failed("no luck".into()));
         diary.remember_files(job, &[file("job/train.py")]).unwrap();
         diary.round_is_over(job, 0, &[(someone(1), 1.0); 2], &file("state")).unwrap();
-        let lines = ["round 0 is done, 2 to go", "waiting for pc"].map(String::from).into();
+        let said = ["round 0 is done, 2 to go", "waiting for pc"];
+        let mut lines = LastLines::default();
+        said.into_iter().for_each(|line| lines.add(line.into()));
         diary.job_has_ended(job, &end, &lines).unwrap();
         let ended = diary.job(job).unwrap();
         assert_eq!(ended.progress.report().end, Some(end));
-        assert_eq!(ended.progress.report().lines, lines);
+        assert_eq!(ended.progress.report().lines.iter().collect::<Vec<_>>(), said);
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
         let others = BTreeSet::from([7, 9]);

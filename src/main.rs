@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use mulo::backup::{self, Restored};
 use mulo::commands::{Request, Submission};
+use mulo::drawing::Drawing;
 use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
@@ -86,6 +87,15 @@ enum Command {
     },
     /// Show the jobs that were sent, and how they are going
     Jobs,
+    /// Watch what the script of a job prints, on whatever machine it runs. Ctrl-C only
+    /// stops watching
+    Watch {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
+        /// Which script, if several run at the same time
+        #[arg(long, value_name = "NUMBER")]
+        screen: Option<usize>,
+    },
     /// Compare the results of a job by the numbers that its script gives, such as
     /// a loss, or those of several jobs
     Metrics {
@@ -221,6 +231,7 @@ async fn main() -> Result<()> {
         Command::New { folder } => return make_job(&folder),
         Command::Backup { file } => return save(&home, file),
         Command::Restore { file } => return restore(&home, &file).await,
+        Command::Watch { job, screen } => return watch(&home, job, screen).await,
         // The node runs in a folder of its own, so it needs whole paths.
         Command::Submit { manifests, results, on, units, first } => Request::Submit(Submission {
             manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
@@ -262,6 +273,17 @@ async fn main() -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Shows what a script of a job prints, until the job ends or our owner has seen enough.
+async fn watch(home: &Path, job: u32, screen: Option<usize>) -> Result<()> {
+    let mut drawing = Drawing::new(io::stdout(), io::stdout().is_terminal());
+    let result = tokio::select! {
+        result = control::watch(home, job, screen, |update| drawing.show(&update)) => result,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    };
+    drawing.end()?;
+    result
 }
 
 /// Shows what the node does, and what goes wrong in the libraries it uses. For

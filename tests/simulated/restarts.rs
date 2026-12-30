@@ -158,7 +158,8 @@ async fn a_job_that_has_ended_is_still_there_but_does_not_start_again() {
     let ends: Vec<String> = jobs.iter().map(|job| job.describe()).collect();
     assert_eq!(ends, ["done", "cancelled", "done"]);
     assert_eq!((&jobs[0].results, jobs[0].progress.report().rounds.len()), (&done.results, 4));
-    let last_words = |job: &jobs::Job| Vec::from(job.progress.report().lines.clone());
+    let last_words =
+        |job: &jobs::Job| -> Vec<String> { job.progress.report().lines.iter().cloned().collect() };
     assert_eq!(last_words(&jobs[0]), done.lines);
     assert_eq!(last_words(&jobs[1]), last_words(&cancelled));
 }

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use tokio::sync::{MutexGuard, mpsc};
+use tokio::sync::MutexGuard;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -13,11 +13,12 @@ use tracing::{info, warn};
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::libraries;
 use crate::machine::Device;
-use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message};
+use crate::net::{NodeId, WITH_SCREENS};
 use crate::node::Node;
 use crate::queue::Turn;
 use crate::runner::{MachineInfo, Outcome};
+use crate::screen::{Screen, Update};
 use crate::store::{OverTheLimit, Reservation};
 use crate::text::printable;
 
@@ -109,7 +110,8 @@ async fn use_turn(
     conversation.say(&Message::Started).await?;
     info!("running {} for {}", name_of(&unit), node.name_of(requester));
     turn.is_for(name_of(&unit));
-    let Some(outcome) = run_while_requested(node, &unit, device, conversation).await? else {
+    let run = run_while_requested(node, requester, &unit, device, conversation);
+    let Some(outcome) = run.await? else {
         info!("stopped {}: it is no longer needed", name_of(&unit));
         return Ok(None);
     };
@@ -158,27 +160,47 @@ async fn wait_for_arrivals<'a>(
 /// requester leaves before the end.
 async fn run_while_requested(
     node: &Node,
+    requester: NodeId,
     unit: &WorkUnit,
     device: Device,
     conversation: &mut Conversation,
 ) -> Result<Option<Outcome>> {
-    let (output, mut lines) = mpsc::channel(100);
+    let screen = Screen::default();
+    let mut reader = screen.read();
     // The unit has a task of its own, which goes on while we speak. Otherwise a
     // requester that does not listen could keep it running past its limits.
     let mut running = JoinSet::new();
     let (runner, copy) = (node.runner.clone(), unit.clone());
-    running.spawn(async move { runner.run(&copy, device, output).await });
+    running.spawn(async move { runner.run(&copy, device, &screen).await });
     let outcome = loop {
         tokio::select! {
             Some(outcome) = running.join_next() => break outcome??,
-            Some(line) = lines.recv() => conversation.say(&Message::Output(line)).await?,
+            update = reader.next() => pass_on(node, requester, update, conversation).await?,
             () = conversation.other_side_left() => return Ok(None),
         }
     };
-    while let Ok(line) = lines.try_recv() {
-        conversation.say(&Message::Output(line)).await?;
+    if let Some(update) = reader.rest() {
+        pass_on(node, requester, update, conversation).await?;
     }
     Ok(Some(outcome))
+}
+
+/// Tells the requester what is new on the screen of its unit.
+async fn pass_on(
+    node: &Node,
+    requester: NodeId,
+    update: Update,
+    conversation: &mut Conversation,
+) -> Result<()> {
+    if requester == node.id || node.network.revision_of(requester) >= WITH_SCREENS {
+        return conversation.say(&Message::Screen(update)).await;
+    }
+    // Earlier versions only know lines that have ended, one at a time.
+    let lines = update.lines.iter().map(|line| printable(line));
+    for line in lines.filter(|line| !line.is_empty()) {
+        conversation.say(&Message::Output(line)).await?;
+    }
+    Ok(())
 }
 
 /// Waits until the requester says whether the results are good. It takes a

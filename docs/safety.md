@@ -46,7 +46,9 @@ format of PyTorch is not among them, because it can carry programs.
 
 Whatever is written by others, such as the name of a machine or a line that a
 program prints, is shown as plain text and loses the characters that could take
-control of a terminal.
+control of a terminal. A program may only choose its colours. You can [watch
+it](share.md#watch-what-your-scripts-print), but nobody can type anything into
+it.
 
 ## The page is for the owner alone
 

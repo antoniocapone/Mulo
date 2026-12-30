@@ -9,6 +9,14 @@ pub mod quantity;
 pub mod results;
 pub mod store;
 
+// What its scripts print.
+pub mod drawing;
+pub mod last_lines;
+pub mod pen;
+pub mod screen;
+pub mod terminal;
+pub mod watching;
+
 // Lending this machine.
 pub mod asking;
 pub mod availability;

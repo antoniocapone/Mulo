@@ -19,6 +19,7 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | whole job | One whose rounds have a single unit, so that one machine at a time does it. Any other job is split |
 | state | What one round leaves to the next, such as a network's weights |
 | recipe | What a job was made from: its scripts, and a manifest that sends them again |
+| screen | What a script shows while it runs, as a terminal would |
 | offer | What a worker says that it could do for a unit, without promising it |
 | turn | Permission to run one unit on a worker |
 | credit | The work of a billion multiplications |
@@ -98,10 +99,10 @@ only while the machine is lent, and stop when its owner
 
 **6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
 means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container
-that sees nothing but its inputs, follows what it prints and how much memory it
-holds, and stops it if it breaks a limit. [unpack.rs](../src/runner/unpack.rs)
-brings what it leaves in `/out` to the store, and
-[results.rs](../src/results.rs) only lets plain data pass.
+that sees nothing but its inputs, follows [what it prints](#watching-a-script)
+and how much memory it holds, and stops it if it breaks a limit.
+[unpack.rs](../src/runner/unpack.rs) brings what it leaves in `/out` to the
+store, and [results.rs](../src/results.rs) only lets plain data pass.
 
 **7. The results come back, are checked, and are paid.** The requester fetches
 the files it does not have. How it knows that they are right, and what the worker
@@ -182,6 +183,31 @@ on. [moving.rs](../src/moving.rs) first makes sure that it would not have to wai
 there, because then the round that is running would be lost for nothing. Then the job
 hears about the choice: `scheduler.rs` gives to others what runs on the machines that
 are left out, and all the rest stays as it is.
+
+## Watching a script
+
+What a script prints takes this way from its container to whoever is looking:
+
+1. `docker.rs` listens to the container from before it starts, and hears every piece
+   as soon as it is written. If nobody took them the script would have to wait, so
+   this never waits for a reader.
+2. [pen.rs](../src/pen.rs) understands them as a terminal does. It knows how a
+   progress bar goes back and writes its line again.
+3. [screen.rs](../src/screen.rs) keeps the last lines, and those that the script can
+   still change. Whoever reads does so at their own pace, and gets to know how many
+   lines they have missed.
+4. `worker.rs` reads the screen of its unit, and tells the requester what is new.
+5. `scheduler.rs` writes the lines that have ended in the log of the job, and shows
+   everything in its [terminal](../src/terminal.rs). There is a screen for each unit
+   that runs at the same time as others, and the next unit goes on below.
+6. [watching.rs](../src/watching.rs) passes a screen on to `mulo watch`, which draws it
+   with [drawing.rs](../src/drawing.rs). The page asks for it twice a second, in
+   [terminal.js](../page/terminal.js).
+
+All this comes from someone else's program, so [text.rs](../src/text.rs) takes
+away whatever could do harm. The worker does this to what the script prints, and
+the requester once more to what the worker sends. Only colours are left, which
+[colours.js](../page/colours.js) shows in the page.
 
 ## Checking the others
 
@@ -432,9 +458,10 @@ program when it is built.
 **On the browser's side** there are plain JavaScript modules, without libraries
 and with nothing to build. [app.js](../page/app.js) asks for the status once a
 second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
-`send.js`, `jobs.js` and `credits.js`. Each of them builds its part of the page
-from the status, as if it were the first time. [draw.js](../page/draw.js) then
-changes only what differs from what is on the screen.
+`send.js`, `jobs.js`, `terminal.js` and `credits.js`. Each of them builds its
+part of the page from the status, as if it were the first time.
+[draw.js](../page/draw.js) then changes only what differs from what is on the
+screen.
 
 Some of what the page shows takes longer to find out, so it asks for it only while
 our owner is looking. In the cards from which they choose where a job goes, in

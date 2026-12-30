@@ -11,7 +11,6 @@ use anyhow::{Context, Result, bail};
 use bollard::query_parameters::InspectImageOptions;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::Outcome;
@@ -19,6 +18,7 @@ use super::docker::DockerRunner;
 use crate::job::{Limits, Needs, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
+use crate::screen::Screen;
 
 /// Images with the same text in this label give the same results.
 const CONTENTS_LABEL: &str = "mulo.contents";
@@ -116,8 +116,7 @@ impl DockerRunner {
             run: vec!["python".into(), "/job/test.py".into()],
             files: [UnitFile { path: "job/test.py".into(), hash, size }].into(),
         };
-        let (output, _) = mpsc::channel(1);
-        let results = match self.run_image(image, &unit, device, output).await? {
+        let results = match self.run_image(image, &unit, device, &Screen::default()).await? {
             Outcome::Finished { results, .. } => results,
             Outcome::Failed { reason } => bail!("its test failed: {reason}"),
         };

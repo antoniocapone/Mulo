@@ -78,7 +78,8 @@ async fn news_of_a_unit<Work: Future>(
     let tell = |told| {
         let text = match told {
             News::Started => "started".into(),
-            News::Line(line) => line,
+            News::Files(how_it_goes) => how_it_goes,
+            News::Printed(update) => update.lines.join("\n"),
         };
         news.borrow_mut().push((start.elapsed().as_secs(), text));
     };

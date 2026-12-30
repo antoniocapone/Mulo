@@ -27,7 +27,7 @@ It says what the node is called, for how long its machine is still lent, how to
 wake it, and which questions it can answer:
 
     {"name": "office pc", "lent_for": "10m",
-     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"}, "revision": 1}
+     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"}, "revision": 2}
 
 `lent_for` is `null` if no end is in sight, and `"0s"` if the machine is not
 lent now. It is not a time of the day, because the clocks of two machines may
@@ -41,14 +41,14 @@ network card. Here nothing is encrypted, but all that it says is that address,
 which every machine on the same network can see anyway. The code is in
 [waking.rs](../src/net/waking.rs).
 
-`revision` grows whenever there is something new to ask. A node waits for this
-introduction, and then only asks what the other one can answer. So machines with
-different versions of Mulo go on working together. Version 0.1.0 says nothing
-about it, which counts as 0:
+`revision` grows whenever there is something new to say. A node only says what
+the other one can understand, so machines with different versions of Mulo go on
+working together. Version 0.1.0 says nothing about it, which counts as 0:
 
 | Revision | What is new |
 |---|---|
 | 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
+| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended |
 
 ## A whole conversation
 
@@ -65,8 +65,8 @@ unit, and it ends when either side closes it. The code is in
     the files, one after the other  ───────>
                                 <───────────  Started
                                               starts the container
-                                <───────────  Output "a line it printed"
-                                <───────────  Output "another line"
+                                <───────────  Screen {what is new there}
+                                <───────────  Screen {what is new there}
                                 <───────────  Ended {results, seconds, memory}
     SendFiles [the ones it is missing]  ───>
                                 <───────────  the files, one after the other
@@ -85,7 +85,25 @@ for one unit at a time, and then the others are missing little or nothing.
 The last answer may take a while, if the requester asks another machine to
 repeat the unit. In the meantime the worker is already serving others.
 
-Other endings are possible:
+### What a unit prints
+
+A progress bar is a line that does not end for minutes, and changes many times a
+second. So a worker does not pass on each letter. It keeps what a terminal would
+show, and says what is new there a few times a second:
+
+    {"Screen": {"lost": 0, "lines": ["loss 0.5"], "unfinished": [" 62%|██████▏   |"]}}
+
+`lines` are those that have ended since the last time. The unit can still change
+the others, so they replace the ones of before. The worker remembers the last
+1000 lines. If a unit prints more in the meantime, the first ones never arrive,
+and `lost` says how many they were.
+
+A requester whose revision is lower than 2 gets `Output "loss 0.5"` for each
+line that has ended.
+
+### Other endings
+
+The conversation above is one that goes well. It may also end in another way:
 
 - the worker cannot help: it answers `Refuse {reason}`, and the requester asks
   again after a minute;

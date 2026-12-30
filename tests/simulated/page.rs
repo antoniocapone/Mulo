@@ -93,6 +93,7 @@ async fn the_page_works_only_for_whoever_has_the_key() {
             "/machines",
             "/lines",
             "/metrics?job=1",
+            "/screen?job=1&screen=1",
             "/comparison?job=1",
             "/folder",
             "/manifest?path=/etc/passwd",

@@ -17,6 +17,14 @@
   /* Next to the primary one in a chart. People who see colours differently can
      tell them apart too. */
   --second: light-dark(#c8500a, #f28a4d);
+  /* The terminal is always dark, because programs choose their colours for that. These are
+     the 16 that have a name: black, red, green, yellow, blue, magenta, cyan and white, and
+     then the bright ones. */
+  --screen: #0a1010;
+  --colour-0: #5f6e6d; --colour-1: #f0807c; --colour-2: #86cc82; --colour-3: #e3bd74;
+  --colour-4: #7ab4f0; --colour-5: #cf9eee; --colour-6: #66ccc7; --colour-7: #d0dad9;
+  --colour-8: #93a19f; --colour-9: #ffa49d; --colour-10: #aae6a5; --colour-11: #f7da94;
+  --colour-12: #a3d0ff; --colour-13: #e5beff; --colour-14: #96ebe6; --colour-15: #ffffff;
 }
 
 /* Everywhere */
@@ -138,7 +146,7 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .machine > svg { flex: none; width: 34px; height: 34px; color: var(--primary); }
 .machine:is(.resting, .away, .unreachable, .incompatible) > svg { color: var(--line); }
 .machine > div { flex: 1; min-width: min-content; overflow-wrap: anywhere; }
-.machine > button { flex: none; }
+.actions { display: grid; flex: none; }
 .machine :is(p, .description) { font-size: 14px; color: var(--soft); }
 /* Its edges, which nobody sees, take no room but can be pressed. */
 .pencil { min-height: 0; margin: -11px 0; padding: 11px; background: none; color: var(--soft); vertical-align: middle; }
@@ -197,6 +205,18 @@ th button { min-height: 36px; padding: 0 10px; border-radius: 8px; background: n
 [aria-sort="descending"] button::after { content: " ↓"; }
 /* Upside down, so that it stays at the end when lines are added. */
 pre { display: flex; flex-direction: column-reverse; max-height: 320px; margin: 0; overflow: auto; padding: 12px; border-radius: 10px; background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; font-family: "Roboto Mono", "JetBrains Mono", ui-monospace, monospace; }
+
+/* Terminal: it takes all the room that there is. */
+main:has(> #terminal:not([hidden])) { padding: 16px; overflow: hidden; }
+#terminal, #watching { height: 100%; }
+#watching { position: relative; display: flex; flex-direction: column; gap: 10px; }
+#output { flex: 1; overflow: auto; padding: 12px 16px; border: 1px solid var(--high); border-radius: 14px; background: var(--screen); color: var(--colour-7); font: 14px/1.45 "Roboto Mono", "JetBrains Mono", ui-monospace, monospace; }
+#output > div > div { min-height: 1.45em; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A progress bar that is too long is cut, as a terminal does. */
+#output > #unfinished > div { overflow: hidden; white-space: pre; }
+[aria-pressed="false"] > .lamp { color: var(--primary); }
+#to-the-end { position: absolute; right: 26px; bottom: 50px; }
+#watched { font-size: 14px; }
 
 /* Credits */
 #shares { display: grid; gap: 4px; overflow-x: auto; }

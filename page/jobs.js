@@ -4,6 +4,7 @@ import { button, find, make, show, tell } from "./draw.js";
 import { metricsOf, showMetrics } from "./metrics.js";
 import { command } from "./node.js";
 import { askForMachines, askOwner } from "./question.js";
+import { watchJob } from "./terminal.js";
 
 /** With more units than this, each one is only a small square. */
 const MOST_NAMES = 40;
@@ -67,7 +68,7 @@ function lastLines({ lines, log }) {
 function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
-  const details = [showLines(job), showMetrics(job)];
+  const details = [watchJob(job), showLines(job), showMetrics(job)];
   if (job.is_running) {
     return [
       button("Cancel", () => cancel(job), "text bad"),

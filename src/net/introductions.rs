@@ -19,7 +19,7 @@ use crate::quantity::TimeSpan;
 /// More than an introduction with the longest name can take.
 const MOST_BYTES: usize = 512;
 
-/// For example `{"name": "office pc", "lent_for": "10m", "revision": 1}`.
+/// For example `{"name": "office pc", "lent_for": "10m", "revision": 2}`.
 #[derive(Serialize, Deserialize)]
 struct Introduction {
     name: String,

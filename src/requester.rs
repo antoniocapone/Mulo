@@ -17,6 +17,7 @@ use crate::quantity::Size;
 use crate::reduce::Outline;
 use crate::results;
 use crate::runner::{MachineInfo, Outcome};
+use crate::screen::Update;
 use crate::store::{Reservation, Store};
 use crate::text::{printable, printable_lines};
 
@@ -48,8 +49,10 @@ pub enum Answer<T> {
 pub enum News {
     /// The worker has all the files, and the unit is running.
     Started,
-    /// A line to show to our owner.
-    Line(String),
+    /// This is new on the screen of the unit.
+    Printed(Update),
+    /// The files of the unit have been travelling for long, and this is how it goes.
+    Files(String),
 }
 
 /// What a worker gave back for a unit. The files are in our store.
@@ -113,13 +116,13 @@ impl GrantedTurn {
         &mut self,
         unit: &WorkUnit,
         store: &Arc<Store>,
-        tell: impl Fn(News),
+        mut tell: impl FnMut(News),
     ) -> Result<Delivery, Failure> {
         let started = Instant::now();
         let traffic = self.conversation.traffic.clone();
         self.conversation.say(&Message::Run(Box::new(unit.clone()))).await?;
         let send = self.conversation.hand_over(&unit.files, store);
-        follow(send, "sending files", &traffic.sending, &tell).await?;
+        follow(send, "sending files", &traffic.sending, &mut tell).await?;
         match self.conversation.hear_soon().await? {
             Message::Started => tell(News::Started),
             other => return Err(instead_of_an_answer(other).into()),
@@ -127,7 +130,7 @@ impl GrantedTurn {
 
         let limits = &unit.needs.limits;
         let time = limits.timeout.as_duration() + DELAYS;
-        let outcome = timeout(time, self.wait_for_the_end(&tell))
+        let outcome = timeout(time, self.wait_for_the_end(&mut tell))
             .await
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
         let (results, seconds, memory) = match outcome {
@@ -140,7 +143,7 @@ impl GrantedTurn {
         results::check(&results, limits.results)?;
         let kept = Some(Arc::new(store.reserve(&results)?));
         let receive = self.conversation.fetch_missing(&results, store);
-        follow(receive, "receiving results", &traffic.receiving, &tell).await?;
+        follow(receive, "receiving results", &traffic.receiving, &mut tell).await?;
         results::refuse_hidden_code(&results, store)?;
         // Nobody can have worked for longer than we have waited.
         let seconds = seconds.min(started.elapsed().as_secs_f64()).max(0.0);
@@ -161,11 +164,16 @@ impl GrantedTurn {
         self.conversation.say(&Message::Refuse { reason }).await
     }
 
-    async fn wait_for_the_end(&mut self, tell: impl Fn(News)) -> Result<Outcome> {
+    async fn wait_for_the_end(&mut self, mut tell: impl FnMut(News)) -> Result<Outcome> {
         loop {
             match self.conversation.hear().await? {
                 // The worker may be anyone: never trust what it wants to show.
-                Message::Output(line) => tell(News::Line(printable(&line))),
+                Message::Screen(update) => tell(News::Printed(update.made_safe())),
+                // Earlier versions only pass on the lines that have ended.
+                Message::Output(line) => {
+                    let update = Update { lines: vec![line], ..Default::default() };
+                    tell(News::Printed(update.made_safe()));
+                }
                 Message::Ended(outcome) => return Ok(outcome),
                 other => return Err(instead_of_an_answer(other)),
             }
@@ -179,7 +187,7 @@ async fn follow<T>(
     transfer: impl Future<Output = T>,
     what: &str,
     meter: &Meter,
-    tell: impl Fn(News),
+    mut tell: impl FnMut(News),
 ) -> T {
     let mut transfer = pin!(transfer);
     let mut time = TIME_TO_WONDER;
@@ -189,7 +197,7 @@ async fn follow<T>(
         }
         // Nothing travels yet if the worker is receiving the files of others.
         if let Some(progress) = meter.progress() {
-            tell(News::Line(format!("{what}, {progress}")));
+            tell(News::Files(format!("{what}, {progress}")));
             time = TIME_BETWEEN_REPORTS;
         }
     }

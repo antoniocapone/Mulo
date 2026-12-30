@@ -7,6 +7,8 @@
 //! These are the programs:
 //! - `train STEPS`
 //! - `measure STEPS`, which does the same, and says how good the result is
+//! - `draw STEPS`, which does the same, and shows how far it is with a bar in colour
+//! - `shout LINES`, which prints so many lines at once
 //! - `diverge ROUND`, which goes wrong at that round, as real trainings may do
 //! - `infer STEPS`
 //! - `guess STEPS`, which never gives the same result twice
@@ -33,6 +35,7 @@ use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
 use crate::quantity::Size;
 use crate::runner::{MachineInfo, Outcome, Runner};
+use crate::screen::{Screen, Writer};
 use crate::store::{FileHash, Store};
 
 /// The result that holds the state of the fake training.
@@ -41,6 +44,8 @@ pub const STATE: &str = "state.safetensors";
 pub const UNKNOWN_LIBRARY: &str = "no-such-library";
 const WEIGHTS: usize = 32;
 const STEPS_BEFORE_DIVERGING: u32 = 100;
+/// How many times a bar changes before it is full.
+const WIDTH_OF_THE_BAR: u32 = 20;
 const ANSWERS: u32 = 10;
 
 /// What a worker does with the units it receives.
@@ -70,34 +75,39 @@ pub struct FakeRunner {
 
 #[async_trait]
 impl Runner for FakeRunner {
-    async fn run(
-        &self,
-        unit: &WorkUnit,
-        _device: Device,
-        output: mpsc::Sender<String>,
-    ) -> Result<Outcome> {
+    async fn run(&self, unit: &WorkUnit, _device: Device, screen: &Screen) -> Result<Outcome> {
         let program = unit.run.first().context("no program to run")?;
         let steps = unit.run.get(1).map_or(Ok(0), |steps| steps.parse::<u32>())?;
         let limits = &unit.needs.limits;
-        let _ = output.try_send(format!("{program}: {steps} steps"));
+        let mut writer = Writer::on(screen.clone());
+        writer.write(format!("{program}: {steps} steps\n").as_bytes());
         if let Some(library) = unit.run.get(2)
             && !self.has_library(unit, library)
         {
             return Ok(Outcome::Failed { reason: format!("there is no library {library}") });
         }
 
-        let time_needed = Duration::from_secs_f64(f64::from(steps) / self.speed);
+        let time_needed = match program.as_str() {
+            "shout" => Duration::ZERO,
+            _ => Duration::from_secs_f64(f64::from(steps) / self.speed),
+        };
         if time_needed > limits.timeout.as_duration() {
             tokio::time::sleep(limits.timeout.as_duration()).await;
             return Ok(Outcome::Failed { reason: format!("it took over {}", limits.timeout) });
         }
-        tokio::time::sleep(time_needed).await;
+        match program.as_str() {
+            "draw" => draw_a_bar(time_needed, &mut writer).await,
+            "shout" => {
+                (0..steps).for_each(|line| writer.write(format!("line {line}\n").as_bytes()))
+            }
+            _ => tokio::time::sleep(time_needed).await,
+        }
 
         let result = match program.as_str() {
-            "train" | "measure" => Ok((STATE, self.train(unit, steps)?)),
+            "train" | "measure" | "draw" => Ok((STATE, self.train(unit, steps)?)),
             "diverge" => Ok((STATE, self.train(unit, STEPS_BEFORE_DIVERGING)?)),
             "stumble" if unit.unit == steps => Err("it has stumbled".into()),
-            "infer" | "stumble" => Ok(("answers.json", self.infer(unit)?)),
+            "infer" | "stumble" | "shout" => Ok(("answers.json", self.infer(unit)?)),
             "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
             "list" => Ok(("inputs.json", list(&unit.files)?)),
             "check" => self.check(unit)?.map(|()| ("verdict.json", b"{}".to_vec())),
@@ -247,6 +257,17 @@ impl FakeRunner {
         let has_helped = distance_from_target(&after) < distance_from_target(&before);
         Ok(has_helped.then_some(()).ok_or("training did not help".into()))
     }
+}
+
+/// Shows for this long how a bar gets full, like the libraries that many scripts use.
+async fn draw_a_bar(time: Duration, writer: &mut Writer) {
+    for full in 0..=WIDTH_OF_THE_BAR {
+        let (percent, bar) = (full * 100 / WIDTH_OF_THE_BAR, "#".repeat(full as usize));
+        let bar = format!("\r{percent:3}%|\x1b[32m{bar:<20}\x1b[0m|");
+        writer.write_error(bar.as_bytes());
+        tokio::time::sleep(time / (WIDTH_OF_THE_BAR + 1)).await;
+    }
+    writer.write_error(b"\n");
 }
 
 /// Says how good a trained state is, as a real script may do.

@@ -21,6 +21,7 @@ use crate::job::{Needs, UnitFile, WorkUnit, total_size};
 use crate::offers::Offer;
 use crate::receipt::SignedReceipt;
 use crate::runner::{MachineInfo, Outcome};
+use crate::screen::Update;
 use crate::statistics::Description;
 use crate::store::{FileHash, Store};
 use crate::text::printable;
@@ -49,8 +50,11 @@ pub enum Message {
     SendFiles(Vec<FileHash>),
     /// Worker: I have all the files, so the unit starts now.
     Started,
-    /// Worker: the unit printed this line.
+    /// Worker: the unit printed this line. This is for requesters that do not know the
+    /// next message, because their version of Mulo is older.
     Output(String),
+    /// Worker: this is new on the screen of the unit.
+    Screen(Update),
     /// Worker: the unit ended, and this is how.
     Ended(Outcome),
     /// Worker: my owner has taken this machine back, so I have stopped.
@@ -332,6 +336,7 @@ mod tests {
             json!({"SendFiles": [hash]}),
             json!("Started"),
             json!({"Output": "loss 0.5"}),
+            json!({"Screen": {"lost": 0, "lines": ["loss 0.5"], "unfinished": [" 20%|##  |"]}}),
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "memory": "1GB"}}}),
             // The first nodes did not measure the memory, and do not mind if others do.
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),

@@ -5,6 +5,7 @@ import { recall, remember } from "./memory.js";
 import { command } from "./node.js";
 import { askForText, askOwner } from "./question.js";
 import { describeMachine } from "./statistics.js";
+import { watchMachine } from "./terminal.js";
 
 /** The fingerprints of machines whose requests our owner does not want to see. */
 let refused = recall("refused", []);
@@ -46,9 +47,11 @@ function rowOf(peer, us) {
       make("p", {}, describe(peer)),
       peer.state.is === "waiting" && make("p", { class: "code" }, us.fingerprint),
       ...describeMachine(peer)),
-    peer.is_trusted
-      ? button("Stop trusting", () => stopTrusting(peer), "text")
-      : button("Trust", () => trust(peer)));
+    make("span", { class: "actions" },
+      watchMachine(peer, us),
+      peer.is_trusted
+        ? button("Stop trusting", () => stopTrusting(peer), "text")
+        : button("Trust", () => trust(peer))));
 }
 
 function describe({ state, can_be_woken, sending, receiving, wrong }) {

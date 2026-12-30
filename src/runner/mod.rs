@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::machine::Device;
 use crate::quantity::Size;
+use crate::screen::Screen;
 
 mod disk;
 pub mod docker;
@@ -64,16 +65,11 @@ impl MachineInfo {
 #[async_trait]
 pub trait Runner: Send + Sync {
     /// Runs a unit whose files are already in the store, and adds its results
-    /// to the store. What the unit prints goes to `output`, line by line.
+    /// to the store. What the unit prints appears on the screen.
     ///
     /// Dropping the returned future stops the unit. Cancelling a job, losing
     /// the requester and shutting down all rely on this.
-    async fn run(
-        &self,
-        unit: &WorkUnit,
-        device: Device,
-        output: mpsc::Sender<String>,
-    ) -> Result<Outcome>;
+    async fn run(&self, unit: &WorkUnit, device: Device, screen: &Screen) -> Result<Outcome>;
 
     /// Describes this machine as seen by a unit with these needs, or explains
     /// why it cannot run it.

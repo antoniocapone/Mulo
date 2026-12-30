@@ -187,13 +187,15 @@ pub struct JobStatus {
     pub rounds: Option<u32>,
     pub units_per_round: u32,
     /// The only machines that may work on it. If there are none, all may.
-    pub only_on: Vec<ChosenMachine>,
+    pub only_on: Vec<KnownMachine>,
     /// Whether it has to wait for others now, and our owner could put it before them.
     pub could_come_first: bool,
     /// Who got each unit of the rounds that have started.
     pub units: Vec<Vec<Option<Assignment>>>,
     /// The best round so far, in words, if the job looks for it.
     pub best: Option<String>,
+    /// What its scripts print. If several run at the same time, each has its own.
+    pub screens: Vec<ScreenStatus>,
     pub last_line: Option<String>,
     /// The last things it said, if they were asked for.
     pub lines: Vec<String>,
@@ -206,11 +208,21 @@ pub struct JobStatus {
     pub results: Option<PathBuf>,
 }
 
-/// A machine that our owner has chosen for a job.
+/// What our owner calls a machine, and what tells it from all others.
 #[derive(Serialize)]
-pub struct ChosenMachine {
+pub struct KnownMachine {
     pub name: String,
     pub fingerprint: String,
+}
+
+/// Who writes on a screen of a job, or was the last that did.
+#[derive(Serialize)]
+pub struct ScreenStatus {
+    /// They are counted from 1.
+    pub number: usize,
+    pub unit: u32,
+    pub worker: KnownMachine,
+    pub is_running: bool,
 }
 
 #[derive(Serialize)]
@@ -379,14 +391,19 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
 
 fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) -> JobStatus {
     let state = job.describe();
-    let chosen =
-        |id: &NodeId| ChosenMachine { name: node.name_of(*id), fingerprint: fingerprint(*id) };
+    let known = |id: NodeId| KnownMachine { name: node.name_of(id), fingerprint: fingerprint(id) };
+    let screens = job.terminal.tabs().into_iter().zip(1..).map(|(tab, number)| ScreenStatus {
+        number,
+        unit: tab.unit,
+        worker: known(tab.worker),
+        is_running: tab.is_running,
+    });
     let wants_lines = lines_of == Some(job.number);
     // The job waits while we look at its report, so take what we need and go.
     let (units, best, end, last_line, lines) = {
         let report = job.progress.report();
         let lines = report.lines.iter().filter(|_| wants_lines).cloned().collect();
-        let (units, last_line) = (report.rounds.clone(), report.lines.back().cloned());
+        let (units, last_line) = (report.rounds.clone(), report.lines.iter().next_back().cloned());
         (units, report.best.clone(), report.end.clone(), last_line, lines)
     };
     JobStatus {
@@ -401,10 +418,11 @@ fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) 
         has_failed: matches!(end, Some(End::Failed(_))),
         rounds: job.manifest.has_rounds().then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
-        only_on: job.only_on().iter().map(chosen).collect(),
+        only_on: job.only_on().into_iter().map(known).collect(),
         could_come_first: precedence::could_come_first(jobs, job),
         units: assignments(node, &units),
         best: best.map(|best| best.to_string()),
+        screens: screens.collect(),
         last_line,
         lines,
         log: Some(log::place(&job.results)).filter(|file| file.exists()),

@@ -398,17 +398,46 @@ impl Scheduler {
         self.has_explained = false;
         self.rounds.get_or_insert_with(|| Rounds::since(Instant::now()));
         self.known_units.entry(turn.worker).or_default().insert(unit);
-        let name = self.node.name_of(turn.worker);
-        let label = format!("{} on {name}", self.describe(unit, current));
-        let (progress, device) = (self.job.progress.clone(), turn.machine.device.name());
-        let tell = move |news| {
-            progress.tell(match news {
-                News::Started => format!("{label}: {what} ({device})"),
-                News::Line(line) => format!("{label}: {line}"),
-            });
-        };
+        let tell = self.reporter(unit, &turn, current, what);
         let (node, job, unit) = (self.node.clone(), self.job.clone(), current.units.unit(unit));
         current.runs.spawn(run_and_check(node, job, turn, unit, tell));
+    }
+
+    /// Makes a function that tells our owner how a run goes, and shows what it prints.
+    fn reporter(
+        &self,
+        unit: u32,
+        turn: &GrantedTurn,
+        current: &CurrentRound,
+        what: &'static str,
+    ) -> impl FnMut(News) + use<> {
+        let job = self.job.clone();
+        let (worker, device) = (turn.worker, turn.machine.device.name());
+        let name = self.node.name_of(worker);
+        let label = format!("{} on {name}", self.describe(unit, current));
+        // All units of a whole training have the same number, so it would say nothing.
+        let title = match job.manifest.work {
+            Work::Rounds { .. } if current.is_whole => {
+                format!("round {} on {name} ({device})", current.units.round())
+            }
+            _ => format!("{label} ({device})"),
+        };
+        // It gets a screen when it starts, and leaves it when this is dropped.
+        let mut place = None;
+        move |news| match news {
+            News::Started => {
+                job.progress.tell(format!("{label}: {what} ({device})"));
+                place = Some(job.terminal.open(unit, worker, &title));
+            }
+            News::Files(how_it_goes) => job.progress.tell(format!("{label}: {how_it_goes}")),
+            News::Printed(update) => {
+                let lines = update.lines_with_gap().map(|line| printable(&line));
+                lines
+                    .filter(|line| !line.is_empty())
+                    .for_each(|line| job.progress.tell(format!("{label}: {line}")));
+                place.iter().for_each(|place| place.show(&update));
+            }
+        }
     }
 
     async fn handle_end(&mut self, end: EndOfRun, current: &mut CurrentRound) -> Result<()> {
@@ -745,7 +774,7 @@ async fn run_and_check(
     job: Arc<Job>,
     mut turn: GrantedTurn,
     unit: WorkUnit,
-    tell: impl Fn(News),
+    tell: impl FnMut(News),
 ) -> Result<EndOfRun> {
     let worker = turn.worker;
     let mut result = tokio::select! {

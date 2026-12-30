@@ -5,6 +5,7 @@
 //!
 //!     cargo test --test local -- --ignored
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,13 +23,13 @@ use mulo::node::Node;
 use mulo::progress::End;
 use mulo::quantity::TimeSpan;
 use mulo::runner::Outcome;
+use mulo::screen::Screen;
 use mulo::settings::Changes;
 use mulo::store::Store;
 use safetensors::{SafeTensors, tensor::TensorView};
 use tempfile::TempDir;
 use tokio::process::Child;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
 
 /// Far more than any of these jobs takes, even on a slow machine.
 const LONGEST_JOB: Duration = Duration::from_secs(10 * 60);
@@ -92,8 +93,7 @@ impl TestNode {
         let (hash, size) = self.node.store.add(state).unwrap();
         let result = UnitFile { path: "in/result/checkpoint.safetensors".into(), hash, size };
         unit.files = unit.files.iter().cloned().chain([result]).collect();
-        let (output, _lines) = mpsc::channel(100);
-        match self.node.runner.run(&unit, Device::Cpu, output).await.unwrap() {
+        match self.node.runner.run(&unit, Device::Cpu, &Screen::default()).await.unwrap() {
             Outcome::Finished { .. } => Ok(()),
             Outcome::Failed { reason } => Err(reason),
         }
@@ -421,6 +421,78 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
     wait_until_no_container_is_left(test.folder.path()).await;
 }
 
+/// A progress bar is a line that does not end until all is done.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_progress_bar_is_seen_while_it_moves() {
+    let test = TestNode::start().await;
+    let script = r#"
+import sys, time
+
+for step in range(5):
+    bar = f"\r{25 * step:3}%|\x1b[32m{'#' * step:<4}\x1b[0m|"
+    print(bar, end="", file=sys.stderr, flush=True)
+    time.sleep(0.5)
+# This would clear the terminal of whoever is watching, and give its window another name.
+print("\x1b[2J\x1b]0;mine\x07that is all")
+open("/out/end.json", "w").write("1")
+"#;
+    let job = test.start_job(&write_job(test.folder.path(), "bar", script, ""));
+    job.terminal.wait_for_a_screen().await;
+    let screen = job.terminal.find(1).unwrap().screen;
+    let (mut reader, mut bars) = (screen.read(), BTreeSet::new());
+    let end = loop {
+        tokio::select! {
+            update = reader.next() => bars.extend(update.unfinished),
+            end = job.progress.wait_for_the_end() => break end,
+        }
+    };
+    assert!(matches!(end, End::Done), "{end:?}");
+    assert!(bars.len() >= 3, "{bars:?}");
+    let lines = screen.after(0).0.lines;
+    assert_eq!(lines[1..], ["that is all", "100%|\x1b[32m####\x1b[0m|"]);
+}
+
+/// Python needs a moment before it can say anything, but other programs do not.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn the_only_word_of_a_program_that_ends_at_once_is_heard() {
+    let test = TestNode::start().await;
+    let manifest = write_job(test.folder.path(), "short", "", "");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let run = r#"["sh", "-c", "echo hello; echo 1 > /out/end.json"]"#;
+    let text = text.replace(r#"["python", "/job/script.py"]"#, run);
+    fs::write(&manifest, text.replace("units = 1", "units = 5")).unwrap();
+    test.run(&manifest).await.unwrap();
+    let job = &test.node.jobs.list()[0];
+    let hellos = job.progress.report().lines.iter().filter(|line| line.ends_with("hello")).count();
+    assert_eq!(hellos, 5, "{:#?}", job.progress.report().lines);
+}
+
+/// A program that prints has to wait until someone takes what it says.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_script_that_prints_too_fast_is_not_slowed_down() {
+    let test = TestNode::start().await;
+    let script = r#"
+import json, time
+
+start = time.monotonic()
+for line in range(100_000):
+    print("line", line, flush=True)
+json.dump(time.monotonic() - start, open("/out/seconds.json", "w"))
+"#;
+    let start = Instant::now();
+    let results = test.run_script("shouts", script, "").await.unwrap();
+    let seconds = fs::read_to_string(results.join("seconds.json")).unwrap();
+    println!("100,000 lines took {seconds} s");
+    assert!(seconds.parse::<f64>().unwrap() < 10.0, "{seconds}");
+    // Docker keeps what we have not taken yet, and the unit does not end before we have.
+    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+    let screen = test.node.jobs.list()[0].terminal.find(1).unwrap().screen;
+    assert_eq!(screen.after(0).0.lines.last().unwrap(), "line 99999");
+}
+
 /// Linux also counts the files that a unit has just written, but does not need to.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Docker and the torch image"]
@@ -542,8 +614,8 @@ async fn a_unit_cancelled_while_it_starts_leaves_nothing_behind() {
     let manifest = Manifest::read(&script).unwrap();
     let unit = unit_of(&manifest, manifest.job.run.clone(), &test.node.store);
     for milliseconds in (0..100).step_by(5) {
-        let (output, _lines) = mpsc::channel(100);
-        let run = test.node.runner.run(&unit, Device::Cpu, output);
+        let screen = Screen::default();
+        let run = test.node.runner.run(&unit, Device::Cpu, &screen);
         let moment = Duration::from_millis(milliseconds);
         assert!(tokio::time::timeout(moment, run).await.is_err());
     }

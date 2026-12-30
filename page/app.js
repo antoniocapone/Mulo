@@ -13,6 +13,7 @@ import { ask, useCode } from "./node.js";
 import { refreshQuestion } from "./question.js";
 import { showSending } from "./send.js";
 import { askForStatistics } from "./statistics.js";
+import { keepWatching, showTerminal } from "./terminal.js";
 import { showWishes } from "./wishes.js";
 
 const TIME_BETWEEN_QUESTIONS = 1000;
@@ -44,6 +45,7 @@ async function refresh() {
     showWishes(status);
     showSending(status);
     showJobs(status);
+    showTerminal(status);
     showCredits(status);
     refreshQuestion(status);
     main.hidden = false;
@@ -66,6 +68,7 @@ addEventListener("hashchange", arrive);
 addEventListener("refresh", refresh);
 
 await arrive().catch((error) => tell(error.message));
+keepWatching();
 while (true) {
   await refresh();
   await new Promise((resume) => setTimeout(resume, TIME_BETWEEN_QUESTIONS));

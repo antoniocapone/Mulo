@@ -46,6 +46,8 @@ these choices.
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
 | The page and the terminal give the same commands | Whatever one can do, so can the other |
 | `mulo new` copies a small training that works, which is inside the program | Whoever begins can try it before changing anything, and the tests run it too |
+| Whoever sent a job can watch what its scripts print, but cannot type anything | Typing would be a door to someone else's machine. And a script that waits for an answer would stop a training as soon as nobody is looking |
+| The owner of the machine where a script runs is not shown what it prints | It may say much about the data of whoever sent the job. Nothing keeps owners from finding it out, because the machine is theirs, but Mulo does not do it for them |
 | A script writes how good its result is in a file, `metrics.json` | Every script prints in its own way, so a node would have to guess what the numbers mean |
 | A training can also keep the state of its best round, if its manifest says which number matters. But it always goes on from the last one | A node does not know what a job computes, so only its author can say what makes a network good. The numbers may come from the machine of someone else, so they do not decide where a training goes |
 | They decide when a training ends only if its manifest says how patient to be. An early end is a good end, but a number that is not finite is a mistake | Whoever has found the best network does not want to wait for the last round. But from a loss of `NaN` there is no way back, so whoever sent the job has to change something |

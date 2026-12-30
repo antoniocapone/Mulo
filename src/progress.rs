@@ -3,20 +3,16 @@
 //! The job writes here and never waits for anyone. Whoever wants to know, such
 //! as the terminal that sent the job, reads at its own pace.
 
-use std::collections::VecDeque;
 use std::fmt;
-use std::mem;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use crate::best::BestRound;
+use crate::last_lines::LastLines;
 use crate::log::Log;
 use crate::net::NodeId;
-
-/// Older lines are only in the log. This is enough for a reader to catch up.
-const MOST_LINES: usize = 1000;
 
 /// Where a job writes. All copies are the same report.
 #[derive(Clone, Default)]
@@ -34,10 +30,8 @@ pub struct Report {
     pub waiting_for: Option<String>,
     /// Missing if nobody can tell, for example because nobody is working on it.
     pub expected_end: Option<Instant>,
-    /// The last things that the job said.
-    pub lines: VecDeque<String>,
-    /// How many lines came before these.
-    forgotten: usize,
+    /// The last things that the job said. Older ones are only in the log.
+    pub lines: LastLines,
     /// Where all lines go, as long as the job runs and this is possible.
     log: Option<Log>,
     /// Missing until the job ends.
@@ -66,7 +60,8 @@ impl Progress {
     pub fn write_down_in(&self, log: Log) {
         self.0.send_modify(|report| {
             report.log = Some(log);
-            mem::take(&mut report.lines).into_iter().for_each(|line| report.add(line));
+            let already_said: Vec<String> = report.lines.iter().cloned().collect();
+            already_said.iter().for_each(|line| report.write_down(line));
         });
     }
 
@@ -133,14 +128,13 @@ impl Progress {
     /// ended.
     pub async fn follow(&self, listener: &mpsc::Sender<String>) -> End {
         let mut reports = self.0.subscribe();
-        let mut heard: usize = 0;
+        let mut heard = 0;
         loop {
             let (lines, end) = {
                 let report = reports.borrow_and_update();
-                let already_heard = heard.saturating_sub(report.forgotten);
-                let new_lines = report.lines.iter().skip(already_heard).cloned();
-                heard = report.forgotten + report.lines.len();
-                (new_lines.collect::<Vec<_>>(), report.end.clone())
+                let (_, new_lines) = report.lines.after(heard);
+                heard = report.lines.count();
+                (new_lines.cloned().collect::<Vec<_>>(), report.end.clone())
             };
             for line in lines {
                 // If nobody listens any more, there is nothing to do about it.
@@ -163,17 +157,17 @@ impl Report {
     }
 
     fn add(&mut self, line: String) {
+        self.write_down(&line);
+        self.lines.add(line);
+    }
+
+    fn write_down(&mut self, line: &str) {
         if let Some(log) = &mut self.log
-            && let Err(error) = log.add(&line)
+            && let Err(error) = log.add(line)
         {
             self.log = None;
             self.add(format!("cannot write down what this job says any more: {error}"));
         }
-        if self.lines.len() == MOST_LINES {
-            self.lines.pop_front();
-            self.forgotten += 1;
-        }
-        self.lines.push_back(line);
     }
 }
 
@@ -193,6 +187,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::last_lines::MOST_LINES;
     use crate::log::tests::log_on_a_full_disk;
     use crate::round::tests::someone;
 
@@ -240,9 +235,10 @@ mod tests {
             progress.tell(line.into());
         }
         progress.end(End::Done);
-        let lines = &progress.report().lines;
+        let report = progress.report();
+        let lines: Vec<&String> = report.lines.iter().collect();
         assert!(lines[0].contains("No space left on device"), "{lines:?}");
-        assert_eq!(lines.range(1..).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(lines[1..], ["one", "two"]);
     }
 
     #[test]

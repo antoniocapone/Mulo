@@ -28,6 +28,7 @@ use crate::quantity::{TimeSpan, count};
 use crate::recipe;
 use crate::saving;
 use crate::submit;
+use crate::terminal::Terminal;
 
 /// Jobs that have ended are remembered as long as there are no more than these.
 const MOST_JOBS: usize = 50;
@@ -66,6 +67,8 @@ pub struct Job {
     /// all its patience again.
     pub resumed_at: u32,
     pub progress: Progress,
+    /// What its scripts print. If the node starts again, this is empty.
+    pub terminal: Terminal,
     /// When our owner sent it, or resumed it. Missing if the node has started
     /// since then.
     pub sent_at: Option<Instant>,
@@ -404,8 +407,10 @@ impl Jobs {
         let only_on = only_on.unwrap_or_else(|| job.only_on());
         // Whatever it came before when it was sent may have ended long ago.
         let options = Options { only_on, units, precedence: 0 };
+        // Its scripts go on below what they have printed before.
+        let terminal = job.terminal.clone();
         self.diary.start_again(number, &manifest, &waits_for, &options)?;
-        list[place] = Arc::new(self.diary.job(number)?.sent_now(news));
+        list[place] = Arc::new(Job { terminal, ..self.diary.job(number)?.sent_now(news) });
         Ok(list[place].clone())
     }
 }
@@ -439,6 +444,7 @@ impl Job {
             precedence: watch::Sender::new(options.precedence),
             resumed_at: 0,
             progress: Progress::default(),
+            terminal: Terminal::default(),
             sent_at: None,
             stop: SetOnce::new(),
         }

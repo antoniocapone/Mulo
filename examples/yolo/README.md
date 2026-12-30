@@ -65,9 +65,10 @@ or with this command:
 
     mulo share --allow ultralytics-opencv-headless
 
-One machine at a time works on the training, usually the fastest that is free.
-With `units = 2`, two of them do every round together: each learns from half of
-the pictures, and in the next round they swap.
+One machine at a time works on the training: [the one where it ends
+first](../../docs/share.md#choose-where-a-job-goes), or the one that you choose.
+If you send it with `--units 2`, two of them do every round together: each learns
+from half of the pictures, and in the next round they swap.
 [docs/manifest.md](../../docs/manifest.md#how-to-split-it) says when this pays.
 
 ## Go on with it

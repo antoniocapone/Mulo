@@ -148,7 +148,9 @@ A machine answers at once, even if it is busy, and promises nothing: the request
 still has to ask for a turn. If it could not run the unit, it says
 `Refuse {reason}`, as it would when asked for a turn, and its owner gets to know
 which libraries were wanted. The requester asks again after a minute, because by
-then others may have come or gone. The code is in [offers.rs](../src/offers.rs).
+then others may have come or gone. It also asks when its owner wants to know [where
+a job could go](share.md#choose-where-a-job-goes), before sending it. The code is in
+[offers.rs](../src/offers.rs).
 
 ## Asking how a machine is
 

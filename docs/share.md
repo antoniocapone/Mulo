@@ -96,6 +96,8 @@ In the page, each machine has a card that says all this, and how busy it is.
 Click on one to choose it. The button Move does the same for a job that is
 running.
 
+![Choosing the machine for a training](page-choose.png)
+
 **A training may also move by itself**, but only between two rounds, and only if
 elsewhere the rest takes less than half the time. If its machine is switched off
 or taken back, it goes on elsewhere from its last whole round. But if you have

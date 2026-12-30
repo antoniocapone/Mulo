@@ -48,7 +48,9 @@ all of them to a file next to the results.
 **2. The manifest becomes files.** Whoever has none begins with a copy of
 [examples/new](../examples/new), which [new_job.rs](../src/new_job.rs) makes.
 [job.rs](../src/job.rs) reads the manifest and lists the job's scripts and
-inputs. Some inputs may be what another job makes: [inputs.rs](../src/inputs.rs)
+inputs. If our owner wants its rounds split into another number of units, that
+number takes the place of the one in the manifest here, so nobody else has to know
+about it. Some inputs may be what another job makes: [inputs.rs](../src/inputs.rs)
 finds out which job that is, and waits until it is done.
 
 All these files are copied to the store, [store.rs](../src/store.rs), which
@@ -146,12 +148,14 @@ owner. Every time that something changes, it makes one `Plan` for all of them:
    time elsewhere.
 3. The others follow in the order in which they were sent. Each goes where it ends
    first, after those that are already there. Two run together only if there is room
-   for both, and never on the same GPU.
+   for both, and never on the same GPU. As they [slow each other
+   down](measurements.md#several-trainings-at-once), a free machine is often better.
 
-How long a job takes follows from the work of its last units, from the speed of the
-machine and our part of its time, and from the files that have to travel, if anyone
-has ever measured the line. As long as nobody knows how much work a job is, it counts
-as much as the others.
+How long a job takes follows from how much work it is, from the speed of the machine
+and our part of its time, and from the files that have to travel, if anyone has ever
+measured the line. [experience.rs](../src/experience.rs) knows how much work it is:
+first from the last time that the same manifest was sent, and then from the rounds
+that are done. As long as nobody knows, a job counts as much as the others.
 
 **Going there.** In every round `find_a_place` in `scheduler.rs` tells the
 dispatcher how the job is doing, and reads where it goes. It asks only that machine
@@ -162,6 +166,17 @@ tries, as long as one is free.
 A machine that has a whole job to do gives no second opinions, unless we have to find
 out who is wrong. One with version 0.1.0 of Mulo cannot say what it could do, so it
 gets a whole job only if nobody else can do it.
+
+**Showing it before.** Our owner may want to know all this before sending a job, with
+`mulo where` or in the page. [candidates.rs](../src/candidates.rs) then asks the
+machines the same question as a job that begins, and gives their answers to the same
+dispatcher. So what it shows is what would happen.
+
+**Moving it.** With `mulo move`, our owner chooses other machines for a job that goes
+on. [moving.rs](../src/moving.rs) first makes sure that it would not have to wait
+there, because then the round that is running would be lost for nothing. Then the job
+hears about the choice: `scheduler.rs` gives to others what runs on the machines that
+are left out, and all the rest stays as it is.
 
 ## Checking the others
 
@@ -414,7 +429,12 @@ and with nothing to build. [app.js](../page/app.js) asks for the status once a
 second and passes it on to `name.js`, `lend.js`, `machines.js`, `wishes.js`,
 `send.js`, `jobs.js` and `credits.js`. Each of them builds its part of the page
 from the status, as if it were the first time. [draw.js](../page/draw.js) then
-changes only what differs from what is on the screen. If our owner wants to see
+changes only what differs from what is on the screen.
+
+Some of what the page shows takes longer to find out, so it asks for it only while
+our owner is looking. In the cards from which they choose where a job goes, in
+[where.js](../page/where.js), `candidates.rs` says what each machine could do, and
+[statistics.js](../page/statistics.js) how busy it is. If our owner wants to see
 the metrics of a job, alone or next to those of another,
 [metrics.js](../page/metrics.js) asks for them too, and for what differs between
 the two recipes. [chart.js](../page/chart.js) draws the metrics that change.
@@ -462,9 +482,9 @@ containers of a crash from those of now.
 ## Going on after a stop
 
 A node may stop at any moment: its owner logs out, Mulo is updated, the power is
-cut. So [diary.rs](../src/diary.rs) keeps on the disk which jobs there are, the
-machines chosen for each of them, the files that it started with, and what is
-done.
+cut. So [diary.rs](../src/diary.rs) keeps on the disk which jobs there are, what
+our owner has chosen for each of them, the files that it started with, what is
+done, and how much work this was.
 
 **What counts as done.** If the units are independent, each one whose results
 are saved. In a training only whole rounds count, because what a round leaves is
@@ -488,7 +508,7 @@ that has just started has not found them yet.
 **When our owner says so.** `resume` takes up a job that has ended: it failed,
 was cancelled, or is done but could do more rounds. This time the manifest, the
 scripts and the inputs are read again, because our owner may have corrected
-them. Our owner may also choose other machines.
+them. Our owner may also choose other machines, or split the rest in another way.
 
 ## When something goes wrong
 
@@ -511,7 +531,7 @@ them. Our owner may also choose other machines.
 | The job that makes one of its inputs fails or is cancelled | The job stops and says so. Our owner can resume it later |
 | Another node has a version of Mulo that does not understand ours | They do not connect, and `mulo peers` says to update both |
 | A friend shows receipts that do not fit those it showed before | Its work for our other friends stops counting here, and theirs for it. `mulo credits` says why. Jobs go on as usual |
-| The machine chosen for the job is away | It waits for that machine, until our owner cancels the job and resumes it elsewhere |
+| The machine chosen for the job is away | It waits for that machine, until our owner moves the job elsewhere |
 
 A machine that loses power cannot say goodbye. It counts as gone after 15
 seconds of silence.

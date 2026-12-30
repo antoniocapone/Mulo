@@ -3,6 +3,11 @@
 //!
 //!     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 
+use std::sync::Arc;
+use std::time::Instant;
+
+use futures_util::future::join_all;
+use mulo::jobs;
 use mulo::runner::fake::Behaviour;
 use tokio::task::JoinSet;
 
@@ -12,6 +17,13 @@ use crate::receipts::friend_helper_and_newcomer;
 use crate::simulation::{Job, Machine, introduce};
 
 const JOBS: usize = 20;
+/// It takes two seconds on a fast machine, and forty on a slow one.
+const WHOLE: Job = Job {
+    run: r#"["train", "2000"]"#,
+    work: "kind = \"rounds\"\nrounds = 4\nunits = 1\nstate = \"state.safetensors\"",
+    limits: "cpus = 4",
+    verify: "",
+};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "it measures, so it cannot fail"]
@@ -98,4 +110,41 @@ async fn measure_what_work_for_a_friend_is_worth() {
     for (name, given) in ["friend", "helper", "newcomer"].iter().zip(totals) {
         println!("| {name} | {:.0}% |", 100.0 * given / all);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "it measures, so it cannot fail"]
+async fn measure_when_several_trainings_are_done() {
+    println!("\n| Trainings | Machines | Done after |\n|---|---|---|");
+    let slow = Machine { speed: 200.0, ..Machine::named("laptop") }.start().await;
+    let fast = Machine { speed: 4000.0, kind: "pc", ..Machine::named("pc") }.start().await;
+    introduce(&slow, &fast).await;
+    let start = Instant::now();
+    let jobs = [(); 3].map(|()| slow.start_job(WHOLE));
+    println!("| 3 | A laptop, and a pc 20 times faster | {} |", ends_of(&jobs, start).await);
+
+    let start = Instant::now();
+    let mut jobs = Vec::new();
+    for _ in 0..4 {
+        jobs.push(slow.start_job_on(&["pc"], WHOLE).await);
+    }
+    println!("| 4, sent to the pc | The same | {} |", ends_of(&jobs, start).await);
+
+    let equal = ["laptop", "pc", "tablet"]
+        .map(|name| Machine { speed: 4000.0, kind: name, ..Machine::named(name) }.start());
+    let equal = join_all(equal).await;
+    introduce(&equal[0], &equal[1]).await;
+    introduce(&equal[0], &equal[2]).await;
+    let start = Instant::now();
+    let jobs = [(); 3].map(|()| equal[0].start_job(WHOLE));
+    println!("| 3 | Three, as fast as each other | {} |", ends_of(&jobs, start).await);
+}
+
+/// When each of the jobs ends, in the order in which they were sent.
+async fn ends_of(jobs: &[Arc<jobs::Job>], start: Instant) -> String {
+    let end_of = async |job: &Arc<jobs::Job>| {
+        job.progress.wait_for_the_end().await;
+        format!("{:.1}", start.elapsed().as_secs_f64())
+    };
+    format!("{} seconds", join_all(jobs.iter().map(end_of)).await.join(", "))
 }

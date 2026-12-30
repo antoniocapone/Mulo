@@ -6,7 +6,8 @@ lend, and the more you lend the more you get.
 
 A job is a folder of scripts, run in a container without network. Any neural
 network works, for training as well as for inference, and a job can bring the
-libraries that it needs, such as `transformers`.
+libraries that it needs, such as `transformers`. Send several trainings, and each
+goes to the machine where it ends first, or to the one that you choose.
 
 ![Two machines training a network together](docs/page-jobs.png)
 
@@ -140,9 +141,17 @@ shows a request to answer, with the fingerprint to compare.
 That is all. From now on `mulo submit` uses both machines, and a job survives if
 one of them is switched off.
 
-[Share with other machines](docs/share.md) says how to choose which machine does
-what, how much each one lends, what its owner gets back, and how a job can wake
-one that is asleep.
+Each training goes to the machine where it ends first, and several of them wait for
+each other there. To see where one would go, or to decide by yourself, before you
+send it or while it runs:
+
+    mulo where train.toml
+    mulo submit train.toml --on pc
+    mulo move 12 --on laptop
+
+[Share with other machines](docs/share.md) says more about this, about how much
+each machine lends and what its owner gets back, and how a job can wake one that is
+asleep.
 
 ## Where to go from here
 

@@ -31,9 +31,13 @@ there, on the same machine or on another.
 ![Three units start from the same state. Each learns from different data, and the average of what they arrive at is the state from which the next round starts.](rounds.svg)
 
 With one unit in each round, this is an ordinary training that saves a
-checkpoint now and then. With more units, all of them start from the same state,
-each learns from different data, and Mulo averages the states that they arrive
-at.
+checkpoint now and then. One machine at a time does the whole of it, and the
+others are free for the next training. With more units, all of them start from
+the same state, each learns from different data, and Mulo averages the states
+that they arrive at.
+
+The scripts are the same in both cases. So the manifest only proposes a number of
+units, and whoever sends the job [can choose another](manifest.md#how-to-split-it).
 
 ## Why the average makes sense
 
@@ -63,7 +67,8 @@ An average does not add steps up. Two units of 100 steps are not 200 steps, but
 - **Little is lost.** After a crash, a training goes on from its last whole
   round.
 - **Machines can come and go.** If one is switched off, or its owner takes it
-  back, another one does that round again.
+  back, another one does that round again. If a much faster one arrives, the
+  training [moves there](share.md#choose-where-a-job-goes) for the next round.
 - **Mistakes are found early.** What a round leaves is checked before the next
   one starts from it.
 

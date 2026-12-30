@@ -63,6 +63,42 @@ At first, when three units with `transformers` started together on another
 machine, each of them asked for all the files, and 608 MB travelled. Now the
 first one gets them for all: 207 MB.
 
+## Several trainings at once
+
+**A fast machine does one training after the other.** Simulated machines get
+trainings that take 2 seconds on the fast ones. Mulo used to look for a machine
+again in every round of each job, without thinking of the others. Now it plans all
+of them together:
+
+| Trainings | Machines | Done after, before | Now |
+|---|---|---|---|
+| 3 | A laptop, and a pc 20 times faster | 4.0, 4.9 and 12.7 seconds | 2.0, 4.1 and 6.1 seconds |
+| 4, sent to the pc | The same | 6.6, 7.1, 7.6 and 8.1 seconds | 2.0, 4.0, 6.1 and 8.1 seconds |
+| 3 | Three, as fast as each other | 3.2 seconds each | 2.0 seconds each |
+
+In the first row, one of the trainings had begun on the laptop, and then the pc
+had nothing to do for almost 6 seconds. In the second one they took turns, so
+even the first was done only when most of the work was. In the third one they
+jumped from one machine to another, and lost time in every round.
+
+**Side by side, trainings slow each other down.** Each round of the U-Net in the
+examples uses two processors. The laptop has twelve, and still it needs more time
+for rounds that run together:
+
+| Rounds at the same time | Seconds until they are done |
+|---|---|
+| 1 | 7.2 |
+| 2 | 10.5 |
+| 3 | 15.3 |
+
+So Mulo expects that each neighbour makes a round last longer by half of its time.
+It looks for a free machine first, unless a busy one would still be faster.
+
+**A training that moves loses only a part of a round.** Two nodes on the laptop
+trained this U-Net, and in the middle of its third round we moved it from one to
+the other. The round began again there 0.1 seconds after the command, and the last
+network was the same as without the move, bit by bit.
+
 ## Checking results
 
 **Training on two different machines gives different weights.** The table shows
@@ -153,7 +189,7 @@ The first column is what the old rule gives by calculation, and the second one
 is measured. That work for friends counts half is a choice of ours: whoever
 works for us should come first.
 
-To repeat the measurements about cheaters, checks and merit:
+To repeat the measurements about several trainings, cheaters, checks and merit:
 
     cargo test --test simulated measure -- --ignored --nocapture --test-threads 1
 
@@ -188,6 +224,15 @@ the line, so then no speed is shown.
 
 A job used to say that a unit had started when its files had only begun to
 travel. In the first two rows, that was 17 and 8 seconds too early.
+
+**A test of the line takes two or three seconds.** This is what `mulo speed` finds
+out about the same lines, next to what a plain connection carries:
+
+| Line | To the other machine | From it | Plain connection | The test takes |
+|---|---|---|---|---|
+| 8 Mbit/s | 0.93 MB/s | 0.93 MB/s | 0.91 MB/s | 3.0 seconds |
+| 100 Mbit/s | 12 MB/s | 11 MB/s | 11 MB/s | 1.8 seconds |
+| 1000 Mbit/s | 113 MB/s | 113 MB/s | 114 MB/s | 2.4 seconds |
 
 **Hours of accidents lose nothing.** Two nodes sent each other one job after the
 other, in real containers, while things went wrong on purpose. We killed nodes,

@@ -178,6 +178,10 @@ impl Training<'_> {
             // One more round may be running there, so we ask again after this.
             Some(Ok(Some(collected))) => self.take(collected, &keeper, units).await.map(|()| true),
             Some(Ok(None)) => {
+                if units.round() == 0 {
+                    // It has only waited there, so it may still begin elsewhere.
+                    self.scheduler.give_up_seat();
+                }
                 self.node.jobs.keepers.is_known(job, asked_at);
                 Ok(false)
             }

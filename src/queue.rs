@@ -413,6 +413,13 @@ impl Queue {
         self.is_there_room(&claim.limits, claim.device, state.claims.iter().filter(running))
     }
 
+    /// Whether a unit could start here now, if nobody else were waiting.
+    pub fn has_room_now(&self, limits: &Limits, device: Device) -> bool {
+        let state = self.state.lock().unwrap();
+        let running = state.claims.iter().filter(|claim| claim.usage.is_some());
+        self.is_there_room(limits, device, running)
+    }
+
     /// Whether a unit can run here together with all of `these`.
     fn is_there_room<'a>(
         &self,

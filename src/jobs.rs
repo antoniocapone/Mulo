@@ -326,11 +326,6 @@ impl Jobs {
         self.list.lock().unwrap().clone()
     }
 
-    /// Whether some of them have not ended yet.
-    pub fn are_under_way(&self) -> bool {
-        self.list().iter().any(|job| !job.has_ended())
-    }
-
     pub fn find(&self, number: u32) -> Result<Arc<Job>> {
         let list = self.list();
         Ok(list[place_of(number, &list)?].clone())
@@ -392,6 +387,7 @@ impl Jobs {
         self.diary.give_precedence(job.number, precedence)?;
         job.progress.tell("this job comes before the others from now on".into());
         job.precedence.send_replace(precedence);
+        self.keepers.report_new_order();
         Ok(())
     }
 
@@ -485,8 +481,12 @@ impl Job {
 
     /// Whether this job comes before another one, if both want the same machine.
     pub fn comes_before(&self, other: &Job) -> bool {
-        let order = |job: &Job| (Reverse(*job.precedence.borrow()), job.number);
-        order(self) < order(other)
+        self.order() < other.order()
+    }
+
+    /// The first job is the one with the least.
+    pub fn order(&self) -> (Reverse<u32>, u32) {
+        (Reverse(*self.precedence.borrow()), self.number)
     }
 
     /// Reports every new choice of our owner.

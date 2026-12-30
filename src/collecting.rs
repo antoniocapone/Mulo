@@ -133,6 +133,7 @@ impl Collector<'_> {
             let name = self.node.name_of(self.keeper.worker);
             let problem = printable(&problem);
             self.job.progress.tell(format!("{name} could not do more by itself: {problem}"));
+            self.node.jobs.keepers.has_stopped(self.job.number);
         }
 
         let in_order = (from..self.job.manifest.rounds()).take(done.len());

@@ -27,6 +27,7 @@ use crate::text::printable;
 /// How long a unit waits for others that are receiving files. After a minute
 /// without an answer its requester would give up.
 const TIME_TO_WAIT_FOR_FILES: Duration = Duration::from_secs(45);
+const NOT_AS_ANNOUNCED: &str = "the unit is not the one announced";
 
 /// What a requester thinks of a unit that has run here.
 enum Verdict {
@@ -79,7 +80,7 @@ async fn serve_one_unit(
     };
     let Some((unit, files)) = received else { return Ok(()) };
     let run = Run::start(node, requester, &unit, (machine, turn), files);
-    let errand = node.errands.begin(node, requester, &unit, &run).await;
+    let errand = node.errands.begin(node, requester, &unit, Some(&run)).await;
     let result = follow(node, requester, &unit, &run, conversation).await;
     if let Some(errand) = &errand {
         match &result {
@@ -102,10 +103,15 @@ pub async fn give_turn(
     requester: NodeId,
     needs: &Needs,
 ) -> Result<(MachineInfo, Turn)> {
-    let device = node.queue.device_for(requester, needs)?;
-    let machine = node.runner.describe(needs, device)?;
+    let machine = machine_for(node, requester, needs)?;
     let turn = node.queue.wait_for_turn(requester, needs, &machine).await?;
     Ok((machine, turn))
+}
+
+/// What this machine is like for units that need this. Fails if it cannot run them now.
+pub fn machine_for(node: &Node, requester: NodeId, needs: &Needs) -> Result<MachineInfo> {
+    let device = node.queue.device_for(requester, needs)?;
+    node.runner.describe(needs, device)
 }
 
 /// Receives the unit with its files, for a turn on this machine. Returns nothing if there
@@ -121,10 +127,23 @@ async fn receive_unit(
     let Ok(Message::Run(unit)) = conversation.hear_soon().await else {
         return Ok(None);
     };
+    ensure!(unit.needs == *needs, "{NOT_AS_ANNOUNCED}");
+    let files = receive_files(node, &unit, &[], conversation).await?;
+    Ok(files.map(|files| (*unit, files)))
+}
+
+/// Receives the files of a unit. Returns nothing if there is no room for them now, together
+/// with these `others`.
+pub async fn receive_files(
+    node: &Node,
+    unit: &WorkUnit,
+    others: &[UnitFile],
+    conversation: &mut Conversation,
+) -> Result<Option<Reservation>> {
     // Our owner decides about libraries, so they cannot come without a word.
-    let has_said_it = needs.libraries.is_some() || !libraries::are_among(&unit.files);
-    ensure!(unit.needs == *needs && has_said_it, "the unit is not the one announced");
-    let files = match node.store.reserve(&unit.files) {
+    let has_said_it = unit.needs.libraries.is_some() || !libraries::are_among(&unit.files);
+    ensure!(has_said_it, "{NOT_AS_ANNOUNCED}");
+    let files = match node.store.reserve(&[others, &unit.files].concat()) {
         Err(error) if error.is::<OverTheLimit>() => {
             conversation.say(&Message::NoRoom).await?;
             return Ok(None);
@@ -133,7 +152,7 @@ async fn receive_unit(
     };
     let _arrivals = wait_for_arrivals(node, &unit.files).await?;
     conversation.fetch_missing(&unit.files, &node.store).await?;
-    Ok(Some((*unit, files)))
+    Ok(Some(files))
 }
 
 /// Units that start together often need the same files. So they receive them

@@ -67,6 +67,7 @@ pub mod units;
 
 // Going on with a training while its requester is away.
 pub mod collecting;
+pub mod entrusting;
 pub mod errands;
 pub mod keepers;
 pub mod leaving;

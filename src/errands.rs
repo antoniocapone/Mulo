@@ -6,6 +6,9 @@
 //! comes out until the requester is back, and `collecting.rs` gives it all. In the
 //! meantime `notebook.rs` remembers it, so this machine can start again.
 //!
+//! A training that waits for its turn here comes even before its first round, as
+//! `entrusting.rs` says. Those of the same requester go on in the order that it wants.
+//!
 //! The rules of our owner stay the same. For each round the training waits for its turn
 //! like any other unit, and only while this machine is lent. Our owner also says for how
 //! long it may go on alone.
@@ -54,6 +57,10 @@ const LONGEST_STAY: Duration = Duration::from_secs(30 * 24 * 3600);
 const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10 * 60);
 /// This machine may not be lent at the moment, or have no room.
 const TIME_TO_TRY_AGAIN: Duration = Duration::from_secs(2);
+/// If another training of the same requester comes first, this one looks again after this.
+const TIME_TO_LET_OTHERS_GO: Duration = Duration::from_millis(200);
+/// The files that are needed again must not seem older than those that nobody needs.
+const TIME_BETWEEN_USES: Duration = Duration::from_secs(5 * 60);
 /// What to call the file with what a round has printed.
 const PRINTED: &str = "printed";
 
@@ -137,6 +144,8 @@ pub struct Progress {
     is_over: bool,
     /// Since when the requester is away, if it is.
     alone_since: Option<DateTime<Utc>>,
+    /// Of the trainings of the same requester, those with a lesser one come first.
+    place: u32,
 }
 
 /// What the notebook knows of a training.
@@ -199,25 +208,35 @@ impl Errands {
         Ok(Errands { list: Mutex::new(list), notebook })
     }
 
-    /// A round of someone else has started here. If it came with instructions, and our
-    /// owner agrees, the training goes on from now on even without its requester.
+    /// Fails if a training cannot go on here without its requester, from this unit on.
+    pub fn check(&self, node: &Node, requester: NodeId, unit: &WorkUnit) -> Result<Instructions> {
+        let instructions = unit.errand.clone().filter(|errand| unit.round < errand.rounds);
+        let instructions = instructions.context("it does not say how to go on")?;
+        ensure!(node.queue.lent().alone != Alone::Never, "its owner does not let it go on alone");
+        let others = self.names_of(requester).into_iter().filter(|name| *name != unit.job);
+        ensure!(others.count() < MOST_ERRANDS, "it keeps {MOST_ERRANDS} of our jobs already");
+        Ok(instructions)
+    }
+
+    /// A round of someone else has started here, or has to wait for its turn, if there is no
+    /// `run`. If it came with instructions, and our owner agrees, the training goes on from
+    /// now on even without its requester.
     pub async fn begin(
         &self,
         node: &Arc<Node>,
         requester: NodeId,
         unit: &WorkUnit,
-        run: &Arc<Run>,
+        run: Option<&Arc<Run>>,
     ) -> Option<Arc<Errand>> {
+        let places = self.of(requester).into_iter().map(|errand| errand.place());
+        let mut place = places.max().map_or(0, |last| last + 1);
         // If it was here already, the requester has decided how it goes on from now on.
         if let Some(earlier) = self.find(requester, &unit.job) {
+            place = earlier.place();
             self.forget(&earlier).await;
         }
-        let instructions = unit.errand.clone().filter(|errand| unit.round < errand.rounds)?;
-        let is_wanted = node.queue.lent().alone != Alone::Never;
-        if !is_wanted || self.names_of(requester).len() >= MOST_ERRANDS {
-            return None;
-        }
-        let state = State::new(&instructions, unit.round, run.clone());
+        let instructions = self.check(node, requester, unit).ok()?;
+        let state = State::new(&instructions, unit.round, place, run.cloned());
         let errand = Arc::new(Errand::new(requester, unit.clone(), instructions, state));
         let mut task = JoinSet::new();
         task.spawn(look_after(node.clone(), errand.clone()));
@@ -226,16 +245,62 @@ impl Errands {
         Some(errand)
     }
 
+    /// A training has come before its turn, with all its files. Fails if it cannot stay.
+    pub async fn wait_for_turn(
+        &self,
+        node: &Arc<Node>,
+        requester: NodeId,
+        unit: &WorkUnit,
+    ) -> Result<()> {
+        // Its turn may have come while the files were travelling.
+        let is_further = |errand: Arc<Errand>| {
+            let progress = &errand.state.borrow().progress;
+            progress.round >= unit.round && !progress.is_over
+        };
+        if !self.find(requester, &unit.job).is_some_and(is_further) {
+            self.check(node, requester, unit)?;
+            self.begin(node, requester, unit, None).await;
+        }
+        Ok(())
+    }
+
+    /// Whether this training may ask for its next turn, although others of its requester come
+    /// first. Those that can go on must be running already, and leave room for this one.
+    fn may_ask_for_a_turn(&self, errand: &Errand, node: &Node) -> bool {
+        let mut earlier = self.of(errand.requester);
+        earlier.retain(|other| other.place() < errand.place());
+        if earlier.iter().any(|other| other.wants_a_turn(node)) {
+            return false;
+        }
+        let needs = &errand.unit.needs;
+        let has_room = || {
+            let machine = worker::machine_for(node, errand.requester, needs);
+            machine.is_ok_and(|it| node.queue.has_room_now(&needs.limits, it.device))
+        };
+        !earlier.iter().any(|other| other.is_running()) || has_room()
+    }
+
+    /// The files that the next rounds of all trainings need.
+    pub fn files_to_come(&self) -> Vec<UnitFile> {
+        let files = |errand: Arc<Errand>| errand.next_unit().files.to_vec();
+        self.all().into_iter().flat_map(files).collect()
+    }
+
     pub fn find(&self, requester: NodeId, job: &str) -> Option<Arc<Errand>> {
         let list = self.list.lock().unwrap();
         list.get(&(requester, job.to_owned())).map(|entry| entry.errand.clone())
     }
 
-    /// What a requester calls the trainings that it has left here.
+    /// What a requester calls the trainings that it has left here, in the order that it wants.
     pub fn names_of(&self, requester: NodeId) -> Vec<String> {
-        let list = self.list.lock().unwrap();
-        let theirs = list.keys().filter(|(other, _)| *other == requester);
-        theirs.map(|(_, job)| job.clone()).collect()
+        self.of(requester).iter().map(|errand| errand.name.clone()).collect()
+    }
+
+    fn of(&self, requester: NodeId) -> Vec<Arc<Errand>> {
+        let mut theirs = self.all();
+        theirs.retain(|errand| errand.requester == requester);
+        theirs.sort_by_key(|errand| errand.place());
+        theirs
     }
 
     fn all(&self) -> Vec<Arc<Errand>> {
@@ -288,6 +353,7 @@ async fn look_after(node: Arc<Node>, errand: Arc<Errand>) {
     tokio::select! {
         () = work => {}
         () = errand.watch_the_requester(&node) => {}
+        () = errand.keep_its_files(&node.store) => {}
         () = errand.wait_until_too_old() => {
             info!("nobody has collected the training {} for a month", errand.name);
             node.errands.forget(&errand).await;
@@ -338,7 +404,9 @@ impl Errand {
                 return;
             }
             node.network.wait_until_lost(self.requester).await;
-            if let Err(reason) = self.do_next_round(node).await {
+            if !node.errands.may_ask_for_a_turn(self, node) {
+                sleep(TIME_TO_LET_OTHERS_GO).await;
+            } else if let Err(reason) = self.do_next_round(node).await {
                 debug!("cannot go on with the training {}: {reason:#}", self.name);
                 sleep(TIME_TO_TRY_AGAIN).await;
             }
@@ -363,6 +431,27 @@ impl Errand {
         let run = Run::start(node, self.requester, &unit, turn, files);
         self.state.send_modify(|state| state.run = Some(run));
         Ok(())
+    }
+
+    fn place(&self) -> u32 {
+        self.state.borrow().progress.place
+    }
+
+    /// The requester wants so many others before this one.
+    pub fn comes_after(&self, others: u32) {
+        self.state.send_modify(|state| state.progress.place = others);
+    }
+
+    fn is_running(&self) -> bool {
+        self.state.borrow().run.is_some()
+    }
+
+    /// Whether it is waiting for its next turn, or about to. If this machine cannot do the
+    /// round at the moment, others need not wait for it.
+    fn wants_a_turn(&self, node: &Node) -> bool {
+        let is_over = self.state.borrow().progress.is_over;
+        let is_possible = || worker::machine_for(node, self.requester, &self.unit.needs).is_ok();
+        !is_over && !self.is_running() && is_possible()
     }
 
     /// The round that comes next.
@@ -421,6 +510,18 @@ impl Errand {
             node.network.wait_until_connected(self.requester).await;
             self.state.send_modify(|state| state.progress.alone_since = None);
             self.write_down(&node.errands.notebook, &node.store).await;
+        }
+    }
+
+    /// It may wait for days before it needs its files. In the meantime others that nobody
+    /// needs should make room first.
+    async fn keep_its_files(&self, store: &Store) {
+        loop {
+            sleep(TIME_BETWEEN_USES).await;
+            if !self.state.borrow().progress.is_over {
+                // If there is no room at the moment, those that are running come first.
+                let _ = store.reserve(&self.next_unit().files);
+            }
         }
     }
 
@@ -534,7 +635,7 @@ impl Errand {
 }
 
 impl State {
-    fn new(instructions: &Instructions, round: u32, run: Arc<Run>) -> State {
+    fn new(instructions: &Instructions, round: u32, place: u32, run: Option<Arc<Run>>) -> State {
         let progress = Progress {
             round,
             state: None,
@@ -544,8 +645,9 @@ impl State {
             problem: None,
             is_over: false,
             alone_since: None,
+            place,
         };
-        State { progress, run: Some(run), done: Vec::new(), _kept: None }
+        State { progress, run, done: Vec::new(), _kept: None }
     }
 
     /// One more round is done. Keeps what it has left, and gets the next one ready.

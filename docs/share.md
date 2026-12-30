@@ -107,19 +107,22 @@ it.
 
 ## Switch your machine off
 
-A training that runs on another machine goes on there without yours. `mulo jobs` and
-the page say when you can leave:
+A training that runs on another machine goes on there without yours, and those that wait
+for their turn there follow. `mulo jobs` and the page say when you can leave:
 
-    You can switch this machine off: pc goes on with job 12 by itself.
+    You can switch this machine off: pc goes on with jobs 12 and 13 by itself.
 
 It makes no difference whether you switch your machine off, suspend it or carry it
 out of the house. When it is back, it collects all the rounds that were done in the
 meantime, with their metrics and what the scripts have printed. Of the networks it
 only gets the last one and the best one.
 
-- **This is for trainings that one machine at a time does**, and only for the one that
-  is running. The jobs that wait and those that are split stop until you are back, and
-  so do those that run on your own machine.
+- **This is for trainings that one machine at a time does.** Those that are split stop
+  until you are back, and so do those that run on your own machine, or that wait for the
+  results of another job.
+- **Those that wait are done one after the other**, in the same order as if you were
+  there. Their files travel in advance, which takes a moment after you send them. If the
+  other machine has no room for them, Mulo tells you.
 - **The rules of the other machine stay the same.** It works only while its owner lends
   it, and within the same limits. If its owner takes it back, only the round that was
   running is done again. Its owner also [decides for how
@@ -304,6 +307,9 @@ A computer that is asleep does not work, and nobody can reach it. So as long as
 one of your jobs is under way, yours does not fall asleep, not even if you close
 the lid. It only locks the screen then. A minute after your last job has ended,
 it goes to sleep as usual.
+
+It may also sleep if other machines can do all that is left [without
+it](#switch-your-machine-off). When it wakes up, it collects what they have done.
 
 All this is only so while the computer is plugged in. And if you choose to
 suspend it, for example in a menu, it goes to sleep at once.

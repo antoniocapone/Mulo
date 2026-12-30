@@ -29,6 +29,8 @@ these choices.
 | Of the states of the rounds that a machine does by itself, it keeps the last one and the best one | A network may take gigabytes, and nobody needs the others |
 | A machine works for whoever is away for a day, unless its owner chooses otherwise | Whoever does not come back does not pay either. But if every owner had to allow it first, nobody would find it when they need it |
 | A round that a machine does by itself is on its disk before the next one begins. While the requester is there, it is not | The requester writes it down itself. To do it twice would only wear out the disk |
+| A training that waits for its turn on another machine is left there in advance | Otherwise that machine would do one training at night and then nothing. If the training goes elsewhere in the end, its files have travelled for nothing, which costs less |
+| Trainings that wait are done one after the other, in the order of whoever sent them | That is what happens when their requester is there. Taking turns would only make the first ones end later |
 | Rounds that a machine has done by itself get no second opinion | To repeat them, someone else would need the state of each, and as much time again |
 | How long a job takes is guessed from the last time that the same manifest was sent, until its own first round is over | A node does not know what a job computes, but whoever trains a network sends it again and again, with small changes |
 | A job stays where it is if it would have to wait on the machine that its owner moves it to | The round that is running would be lost for nothing. Whoever wants this all the same can cancel the job, and resume it there |
@@ -45,7 +47,7 @@ these choices.
 | A node whose key or ledger is damaged does not start, and says what to do | It could make a new key and go on, but as a stranger to its friends, and nobody would know why its credit is gone |
 | Owners get their machine back at the time they said, even if a unit of someone else is running | They decide about their machine, and a unit may take an hour. The others know that time in advance, and give the machine only what should end before |
 | A node says for how long it is still lent, not until what time | Two clocks may disagree |
-| A job keeps the computer awake, but not if its owner chooses to suspend it, nor on its battery | Whoever closes the lid wants the job to go on. Whoever suspends the computer, or takes it away in a bag, does not. systemd could also refuse to suspend it, but then a job would decide instead of its owner |
+| A job keeps the computer awake, but not if another machine can do the rest of it alone, nor if its owner chooses to suspend it, nor on its battery | Whoever closes the lid wants the job to go on. Whoever suspends the computer, or takes it away in a bag, does not. If nothing would stop, there is no reason to stay awake. systemd could also refuse to suspend it, but then a job would decide instead of its owner |
 | Others may wake a computer only if its owner has said so, in the hours in which it is lent, and once for each job | It may be in somebody's bedroom. And whoever puts it back to sleep should not have to do it again and again |
 | A job wakes others only after half a minute, unless nobody else can do it | Many jobs are over before another computer is awake |
 | A node deletes the files that no job has used for a week, and has no setting for this | Much of what it keeps belongs to others, who should know how long it stays there, whoever the owner is |

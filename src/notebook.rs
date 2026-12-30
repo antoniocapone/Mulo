@@ -173,7 +173,7 @@ mod tests {
     fn progress(round: u32, first_unknown: u32) -> Progress {
         serde_json::from_value(json!({
             "round": round, "state": null, "search": null, "first_unknown": first_unknown,
-            "failures": 0, "problem": null, "is_over": false, "alone_since": null,
+            "failures": 0, "problem": null, "is_over": false, "alone_since": null, "place": 0,
         }))
         .unwrap()
     }

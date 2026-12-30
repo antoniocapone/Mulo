@@ -25,6 +25,7 @@ use tracing::{debug, info};
 use crate::asking::Asking;
 use crate::availability::Availability;
 use crate::collecting;
+use crate::entrusting;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
 use crate::offers;
@@ -594,6 +595,7 @@ pub async fn answer(node: &Arc<Node>, other: NodeId, mut conversation: Conversat
         Message::DescribeMachine => statistics::describe_ours(node, conversation).await,
         Message::TestLine => line::serve(node, other, conversation).await,
         Message::AskForOffer(needs) => offers::show_ours(node, other, &needs, conversation).await,
+        Message::LeaveErrand(unit) => entrusting::receive(node, other, *unit, conversation).await,
         Message::ShowErrands => unwanted::hear_theirs(node, other, conversation).await,
         Message::Collect { job, from } => {
             collecting::give(node, other, &job, from, conversation).await

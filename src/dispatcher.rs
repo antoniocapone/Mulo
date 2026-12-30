@@ -207,6 +207,13 @@ impl Dispatcher {
         (places, choice)
     }
 
+    /// How many seconds are left until the end of a whole job, if anyone knows. This counts
+    /// those that come before it.
+    pub fn seconds_left(&self, number: u32) -> Option<f64> {
+        let table = self.0.borrow();
+        table.places.get(&number).filter(|place| place.is_known).map(Place::end)
+    }
+
     /// The machines that are working on a job now. A whole one also has its machine between
     /// a round and the next, when nothing is running. But if the job waits for that machine
     /// to come back, nobody can see what is going on there.
@@ -270,6 +277,11 @@ impl Seat {
         let (home, running_since, precedence) = (Some(machine), Some(since), self.precedence());
         self.say(WholeJob { precedence, home, running_since, ..job });
         is_new_home
+    }
+
+    /// The job has not begun anywhere, and wants nothing for the moment.
+    pub fn give_up(&self) {
+        self.node.dispatcher.update(self.job.number, None, self.node.id);
     }
 
     fn precedence(&self) -> u32 {
@@ -338,7 +350,7 @@ impl Seat {
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        self.node.dispatcher.update(self.job.number, None, self.node.id);
+        self.give_up();
     }
 }
 

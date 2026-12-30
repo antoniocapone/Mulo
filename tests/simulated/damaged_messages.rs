@@ -1,9 +1,10 @@
 //! Machines that we trust, but whose messages make no sense. Their program may
 //! be of another version, or have a mistake, or be made to do harm.
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
 use iroh::SecretKey;
@@ -27,6 +28,7 @@ use mulo::saving::ResultsFolder;
 use mulo::screen::Update;
 use mulo::settings::Changes;
 use mulo::statistics;
+use mulo::store::FileHash;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::time::{sleep, timeout};
@@ -141,17 +143,30 @@ fn ask_for_a_unit(elsewhere: &SimulatedNode, input: &str) -> Vec<Step> {
 
 /// The same about a round of a training that goes on when its requester is away.
 fn ask_for_a_training(elsewhere: &SimulatedNode, input: &str, name: &str) -> Vec<Step> {
+    ask_for(first_round_of(elsewhere, input, name), input)
+}
+
+/// The same for one that has to wait for its turn.
+fn leave_a_training(elsewhere: &SimulatedNode, input: &str, name: &str) -> Vec<Step> {
+    leave(first_round_of(elsewhere, input, name), input)
+}
+
+fn leave(unit: WorkUnit, input: &str) -> Vec<Step> {
+    let leave = say(Message::LeaveErrand(Box::new(unit)));
+    vec![leave, Step::Listen, Step::Send(input.into()), Step::Listen]
+}
+
+fn first_round_of(elsewhere: &SimulatedNode, input: &str, name: &str) -> WorkUnit {
     let file = keep(elsewhere, "in/data/a.txt", input);
     let search = json!({"goal": "lowest loss", "patience": 10, "since": 0, "best": null});
     let errand = json!({"rounds": ROUNDS, "state": STATE, "search": search});
-    let unit = WorkUnit {
+    WorkUnit {
         job: name.into(),
         units: 1,
         run: vec!["measure".into(), "10".into()],
         errand: serde_json::from_value(errand).unwrap(),
         ..unit_with(&[file])
-    };
-    ask_for(unit, input)
+    }
 }
 
 fn ask_for(unit: WorkUnit, input: &str) -> Vec<Step> {
@@ -228,7 +243,8 @@ async fn a_machine_that_goes_on_alone_survives_whatever_its_requester_says() {
     let cases = CASES / 4;
     for case in 0..cases {
         let (mut damage, name) = (Damage::new(case), format!("training-{case}"));
-        let mut order = ask_for_a_training(&elsewhere, &format!("the input of case {case}"), &name);
+        let order = if case % 2 == 0 { ask_for_a_training } else { leave_a_training };
+        let mut order = order(&elsewhere, &format!("the input of case {case}"), &name);
         let mut question = collect(&name, 1);
         // Either what it has to do makes no sense, or the question how far it has got.
         let spoiled = if damage.happens(0.5) { &mut order } else { &mut question };
@@ -281,13 +297,40 @@ async fn a_friend_cannot_leave_a_training_where_the_owner_does_not_want_it() {
     let changes = Changes { alone: Some(Alone::Never), ..Changes::default() };
     pc.command(Request::Share(changes)).await.unwrap();
     let friend: NodeId = SecretKey::generate().public();
-    let (ours, theirs) = conversation();
     let elsewhere = Machine::named("elsewhere").start_alone().await;
-    let script = ask_for_a_training(&elsewhere, "the input", "unwanted");
-    let answer = net::answer(&pc.node, friend, ours);
-    tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
-    assert_eq!(pc.units_begun(), 1, "it does the round that it was asked for");
-    assert!(pc.node.errands.names_of(friend).is_empty());
+    for ask in [leave_a_training, ask_for_a_training] {
+        let (ours, theirs) = conversation();
+        let script = ask(&elsewhere, "the input", "unwanted");
+        let answer = net::answer(&pc.node, friend, ours);
+        tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
+        assert!(pc.node.errands.names_of(friend).is_empty());
+    }
+    assert_eq!(pc.units_begun(), 1, "it only does the round that it was asked for");
+}
+
+/// Those that nobody has used for longest make room for others.
+#[tokio::test(start_paused = true)]
+async fn the_files_of_a_training_that_waits_do_not_grow_old() {
+    let pc = Machine::named("pc").start_alone().await;
+    let friend: NodeId = SecretKey::generate().public();
+    let elsewhere = Machine::named("elsewhere").start_alone().await;
+    let mut long = first_round_of(&elsewhere, "another input", "running");
+    long.run = vec!["train".into(), "3000000".into()];
+    long.needs.limits.cpus = 4;
+    let waiting = leave_a_training(&elsewhere, "the input", "waiting");
+    for script in [leave(long, "another input"), waiting] {
+        let (ours, theirs) = conversation();
+        let answer = net::answer(&pc.node, friend, ours);
+        tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
+        wait_until("the long one to run", || pc.units_begun() == 1).await;
+    }
+    let place = pc.node.store.path(FileHash::of(b"the input"));
+    let days_ago = SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+    File::open(&place).unwrap().set_modified(days_ago).unwrap();
+    sleep(Duration::from_secs(10 * 60)).await;
+    let age = place.metadata().unwrap().modified().unwrap().elapsed().unwrap();
+    assert!(age < Duration::from_secs(3600), "{age:?}");
+    assert_eq!(pc.units_begun(), 1, "its turn has come, so this shows nothing");
 }
 
 /// The worker's side of a conversation about a unit with this input.

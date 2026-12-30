@@ -4,6 +4,8 @@
 //! some, it does not fall asleep because nobody touches it, and if the work is
 //! for our owner, not even because they close the lid. What they ask for, such as
 //! Suspend in a menu, always works. On its battery, the computer does as usual.
+//!
+//! A job that another machine can do to its end by itself is no reason to stay awake.
 
 use std::fs;
 use std::io::{self, PipeWriter};
@@ -14,6 +16,7 @@ use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, sleep};
 
+use crate::leaving;
 use crate::node::Node;
 
 /// Once the lid is closed, the screen must lock soon.
@@ -85,13 +88,19 @@ pub async fn watch(node: &Node) {
 
 impl LastWork {
     fn look_at(&mut self, node: &Node) {
-        if node.jobs.are_under_way() {
+        if needs_us(node) {
             self.for_us = Some(Instant::now());
         }
         if node.queue.is_used_by_others() {
             self.for_others = Some(Instant::now());
         }
     }
+}
+
+/// Whether a job of our owner would stop if this computer fell asleep.
+pub fn needs_us(node: &Node) -> bool {
+    let jobs = node.jobs.list();
+    jobs.iter().any(|job| !job.has_ended() && !leaving::can_do_without_us(node, job))
 }
 
 fn is_recent(work: Option<Instant>) -> bool {

@@ -174,18 +174,37 @@ there, `Rounds` also has the `problem`. The state is only among the results of
 the last round and of the best one, because nobody needs the others.
 
 The worker keeps everything on its disk until it hears `Accept`, even if it starts
-again. If the connection is lost before, the requester asks again. If it hears `Refuse {reason}`, it forgets the
-training, and so it does if the requester no longer wants it. A job may have been
-cancelled, or gone on elsewhere, while the two could not talk. So a requester asks
-as soon as they are connected, and every time that this changes:
+again. If the connection is lost before, the requester asks again. If the worker hears
+`Refuse {reason}`, it forgets the training.
+
+A training may also have to wait for its turn, because others come first on that
+machine. The requester then leaves it there in advance, with the unit that it would
+begin with:
+
+    LeaveErrand {the unit, its files, how to go on}  >
+                                <───────────  SendFiles [the ones it is missing]
+    the files  ────────────────────────────>
+                                <───────────  ErrandKept
+
+As long as the requester is there, nothing else changes: it still asks for a turn, and
+says `Run`. If it is gone, the worker begins by itself. If the files do not fit beside
+those of the trainings that are there already, the worker says `NoRoom`.
+
+The two may disagree about what is still to do. A job may have been cancelled, or gone
+on elsewhere, while they could not talk. And only the requester knows which of its
+trainings comes first. So it asks as soon as they are connected, and every time that
+this changes:
 
     ShowErrands  ──────────────────────────>
-                                <───────────  Errands [unet-train-5d1c9a02]
-    Forget [those that it no longer wants]  >
+                                <───────────  Errands [unet-train-5d1c9a02, yolo-77e0b1c4]
+    KeepErrands [yolo-77e0b1c4]  ──────────>  forgets the other one
     closes
 
-The code is in [collecting.rs](../src/collecting.rs) and
-[unwanted.rs](../src/net/unwanted.rs).
+`KeepErrands` names those that the requester still wants, in the order in which it wants
+them.
+
+The code is in [collecting.rs](../src/collecting.rs),
+[entrusting.rs](../src/entrusting.rs) and [unwanted.rs](../src/net/unwanted.rs).
 
 ## Showing receipts
 

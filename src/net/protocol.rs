@@ -90,8 +90,13 @@ pub enum Message {
     ShowErrands,
     /// Worker: those with these names.
     Errands(Vec<String>),
-    /// Requester: I no longer want these.
-    Forget(Vec<String>),
+    /// Requester: of these I only want those that follow, in this order.
+    KeepErrands(Vec<String>),
+    /// Requester: this has to wait for its turn on your machine. Take its files, and if I
+    /// am away by then, do it.
+    LeaveErrand(Box<WorkUnit>),
+    /// Worker: I have them all, and I will.
+    ErrandKept,
     /// Requester: what have you done of this training since I went away? I have all the
     /// rounds before this one.
     Collect { job: String, from: u32 },
@@ -397,7 +402,9 @@ mod tests {
             json!({"Offer": {"machine": machine, "share": 0.25, "cpus": 8, "memory": "16GB"}}),
             json!("ShowErrands"),
             json!({"Errands": ["unet-train-5d1c9a02"]}),
-            json!({"Forget": ["unet-train-5d1c9a02"]}),
+            json!({"KeepErrands": ["unet-train-5d1c9a02"]}),
+            json!({"LeaveErrand": round_of_a_training}),
+            json!("ErrandKept"),
             json!({"Collect": {"job": "unet-train-5d1c9a02", "from": 3}}),
             json!({"StillRunning": {"round": 5, "machine": machine}}),
             json!({"Rounds": {"done": [

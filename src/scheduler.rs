@@ -15,6 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::audit::{self, Audit, Opinion, Verdict};
 use crate::dispatcher::{Choice, Place, Rest, Seat};
+use crate::entrusting::Entrusting;
 use crate::errands::Instructions;
 use crate::forecast::{self, Rounds};
 use crate::job::{Work, WorkUnit};
@@ -56,6 +57,8 @@ pub struct Scheduler {
     team: Team,
     /// Only a whole job uses it, to find out where it goes.
     seat: Seat,
+    /// Only a whole training uses it, if it has to wait for its turn elsewhere.
+    entrusting: Entrusting,
     /// Reports when our owner chooses other machines.
     choices: watch::Receiver<BTreeSet<NodeId>>,
     /// The units that each machine has got so far. If the next round gives it the
@@ -129,6 +132,7 @@ impl Scheduler {
             tally: Tally::new(node.clone(), job.clone()),
             team: Team::new(node.clone(), job.clone()),
             seat: Seat::new(node.clone(), job.clone()),
+            entrusting: Entrusting::new(node.clone(), job.clone()),
             choices: job.choices(),
             results,
             known_units: BTreeMap::new(),
@@ -173,6 +177,7 @@ impl Scheduler {
             }
             if current.is_whole {
                 self.find_a_place(&mut current);
+                self.entrusting.wait_on(self.where_it_waits(&current), &current.units)?;
             }
             let can_help = |worker, machine: Option<&_>| current.has_work_for(worker, machine);
             self.team.ask_for_turns(current.units.needs(), can_help);
@@ -219,7 +224,21 @@ impl Scheduler {
         // We hear about its run soon, even if only that it is out of reach.
         let is_running = current.round.runs().any(|run| run.worker == keeper.worker);
         let is_expected = !keeper.is_given_up || network.connected().contains(&keeper.worker);
-        !current.round.is_over() && !is_running && is_expected
+        // The same goes for a training that is on its way there.
+        let is_under_way = is_running || self.entrusting.is_sending();
+        !current.round.is_over() && !is_under_way && is_expected
+    }
+
+    /// The machine where a training waits for its turn, if it could go on there without us,
+    /// and does not have all that it needs yet.
+    fn where_it_waits(&self, current: &CurrentRound) -> Option<NodeId> {
+        let machine = current.place.as_ref()?.machine;
+        let can_go_on = matches!(self.node.network.time_alone_on(machine), Some(Alone::For(_)));
+        let keeper = self.node.jobs.keepers.of(self.job.number);
+        let is_there = keeper.is_some_and(|keeper| keeper.worker == machine && keeper.is_ready);
+        let is_training = self.job.manifest.state().is_some();
+        let is_wanted = is_training && machine != self.node.id && can_go_on && !is_there;
+        (is_wanted && current.is_idle()).then_some(machine)
     }
 
     /// Finds out where a whole job goes now, and lets the others know how it is doing.
@@ -256,6 +275,11 @@ impl Scheduler {
         let choice = self.choice_of(worker, offer.as_ref(), units);
         self.seat.look_for_a_place(self.what_is_left(units, BTreeMap::from([(worker, choice)])));
         self.seat.has_started_on(worker, Instant::now());
+    }
+
+    /// That machine has not begun with the job.
+    pub fn give_up_seat(&self) {
+        self.seat.give_up();
     }
 
     /// What is left of a whole job, for whoever decides where it goes.
@@ -363,6 +387,11 @@ impl Scheduler {
                 current.last_end = Instant::now();
             }
             () = self.seat.wait_for_changes(), if current.is_whole => {}
+            arrived = self.entrusting.wait_for_news(), if current.is_whole => {
+                if let Some(worker) = arrived? {
+                    self.known_units.entry(worker).or_default().insert(0);
+                }
+            }
             () = sleep_until(current.last_end + TIME_TO_OFFER), if is_asking => {}
             () = sleep_until(current.started + TIME_TO_ANSWER), if is_holding_turns => {}
             () = sleep_until(current.last_end + TIME_TO_ANSWER), if may_be_finished => {}

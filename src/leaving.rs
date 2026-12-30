@@ -1,7 +1,8 @@
 //! Tells our owner what becomes of their jobs if they switch this machine off.
 //!
-//! A whole training that runs on another machine goes on there by itself. All the others
-//! stop, and go on when this machine is back.
+//! A whole training that runs on another machine goes on there by itself, and one that waits
+//! for its turn there begins by itself. All the others stop, and go on when this machine is
+//! back.
 
 use std::collections::BTreeMap;
 
@@ -20,7 +21,7 @@ pub fn what_to_expect(node: &Node) -> Option<String> {
         match who_goes_on_with(node, job) {
             Some((worker, limit)) => {
                 go_on.entry(worker).or_default().push(job.number);
-                if takes_longer_than(limit, job) {
+                if takes_longer_than(limit, node, job) {
                     let (name, number) = (node.name_of(worker), job.number);
                     warnings +=
                         &format!(" But {name} stops after {limit}, and job {number} needs longer.");
@@ -31,6 +32,12 @@ pub fn what_to_expect(node: &Node) -> Option<String> {
     }
     let go_on: Vec<_> = go_on.iter().map(|(who, jobs)| (node.name_of(*who), jobs)).collect();
     describe(&go_on, &stop).map(|what| what + &warnings)
+}
+
+/// Whether a job gets to its end even if this machine falls asleep now, as far as we know.
+pub fn can_do_without_us(node: &Node, job: &Job) -> bool {
+    let keeper = who_goes_on_with(node, job);
+    keeper.is_some_and(|(_, limit)| !takes_longer_than(limit, node, job))
 }
 
 /// The machine that would go on with a job, and for how long. It has to be here, and to
@@ -44,9 +51,16 @@ fn who_goes_on_with(node: &Node, job: &Job) -> Option<(NodeId, TimeSpan)> {
 }
 
 /// Whether what is left of a job takes longer than this, as far as we know.
-fn takes_longer_than(limit: TimeSpan, job: &Job) -> bool {
-    let end = job.progress.report().expected_end;
-    end.is_some_and(|end| end > Instant::now() + limit.as_duration())
+fn takes_longer_than(limit: TimeSpan, node: &Node, job: &Job) -> bool {
+    let limit = limit.as_duration();
+    match job.progress.report().expected_end {
+        Some(end) => end > Instant::now() + limit,
+        // It may have to wait for others that come first.
+        None => {
+            let seconds = node.dispatcher.seconds_left(job.number);
+            seconds.is_some_and(|seconds| seconds > limit.as_secs_f64())
+        }
+    }
 }
 
 fn describe(go_on: &[(String, &Vec<u32>)], stop: &[u32]) -> Option<String> {

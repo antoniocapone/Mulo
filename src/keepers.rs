@@ -1,11 +1,13 @@
 //! Which machines go on with our trainings while we are away.
 //!
-//! Whoever gets a round of a training also gets the instructions for those that follow. So
-//! that machine keeps the training: it can go on by itself if we are switched off, asleep,
-//! or without a network. The diary says who has which one. So even a node that has just
-//! started knows whom to ask how far it has got.
+//! Whoever gets a round of a training also gets the instructions for those that follow. And
+//! `entrusting.rs` leaves them where a training waits for its turn. So that machine keeps
+//! the training: it can go on by itself if we are switched off, asleep, or without a
+//! network. The diary says who has which one. So even a node that has just started knows
+//! whom to ask how far it has got.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +27,7 @@ pub struct Keeper {
     pub worker: NodeId,
     /// What it calls the training.
     pub name: String,
-    /// When it got its first round.
+    /// When it got its first round, or was about to.
     pub since: DateTime<Utc>,
     /// Whether it has all that it needs to go on by itself.
     #[serde(skip)]
@@ -94,7 +96,15 @@ impl Keepers {
 
     /// The keeper of a job has all the files that it needs.
     pub fn is_ready(&self, job: u32) {
-        self.change(job, |keeper| keeper.is_ready = true);
+        // Only now it can hear which of our jobs come before this one.
+        self.list.send_if_modified(|list| {
+            list.get_mut(&job).is_some_and(|keeper| !mem::replace(&mut keeper.is_ready, true))
+        });
+    }
+
+    /// The keeper of a job does nothing more by itself, until it hears from us again.
+    pub fn has_stopped(&self, job: u32) {
+        self.change(job, |keeper| keeper.is_ready = false);
     }
 
     /// We know all that the keeper of a job had done at this moment.
@@ -146,14 +156,21 @@ impl Keepers {
         others.try_for_each(|(job, _)| self.dismiss(*job))
     }
 
-    /// What a machine calls the trainings of ours that it has to keep.
-    pub fn kept_by(&self, worker: NodeId) -> BTreeSet<String> {
+    /// What a machine calls those of these jobs that it has to keep, in the same order.
+    pub fn kept_by(&self, worker: NodeId, jobs: impl IntoIterator<Item = u32>) -> Vec<String> {
         let list = self.list.borrow();
-        let theirs = list.values().filter(|keeper| keeper.worker == worker);
+        let keepers = jobs.into_iter().filter_map(|job| list.get(&job));
+        let theirs = keepers.filter(|keeper| keeper.worker == worker);
         theirs.map(|keeper| keeper.name.clone()).collect()
     }
 
-    /// Reports when a machine has one more training to keep, or one less.
+    /// Our owner has put a job before the others, which its keeper has to know.
+    pub fn report_new_order(&self) {
+        self.list.send_modify(|_| {});
+    }
+
+    /// Reports when a machine has one more training to keep, or one less, or has to do them
+    /// in another order.
     pub fn changes(&self) -> watch::Receiver<BTreeMap<u32, Keeper>> {
         self.list.subscribe()
     }
@@ -184,10 +201,13 @@ mod tests {
         keepers.entrust(one, someone(1), "unet-1").unwrap();
         keepers.entrust(other, someone(1), "yolo-1").unwrap();
         assert!(changes.has_changed().unwrap());
-        assert_eq!(keepers.kept_by(someone(1)), ["unet-1", "yolo-1"].map(String::from).into());
+        let kept_by = |machine, jobs: [u32; 2]| keepers.kept_by(someone(machine), jobs);
+        assert_eq!(kept_by(1, [one, other]), ["unet-1", "yolo-1"]);
+        assert_eq!(kept_by(1, [other, one]), ["yolo-1", "unet-1"]);
         let since = keepers.of(one).unwrap().since;
 
         // One more round changes nothing that others have to know.
+        keepers.is_ready(one);
         changes.mark_unchanged();
         keepers.is_ready(one);
         keepers.entrust(one, someone(1), "unet-1").unwrap();
@@ -198,8 +218,8 @@ mod tests {
         keepers.entrust(one, someone(2), "unet-1").unwrap();
         assert!(!keepers.of(one).unwrap().is_ready);
         keepers.dismiss(other).unwrap();
-        assert!(keepers.kept_by(someone(1)).is_empty());
-        assert_eq!(keepers.kept_by(someone(2)), ["unet-1".into()].into());
+        assert!(kept_by(1, [one, other]).is_empty());
+        assert_eq!(kept_by(2, [one, other]), ["unet-1"]);
     }
 
     #[test]

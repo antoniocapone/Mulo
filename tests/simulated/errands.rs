@@ -31,7 +31,7 @@ use crate::simulation::{
 use crate::taking_back::{lend_again, take_back};
 
 /// Each round takes a fifth of a second.
-const TRAINING: Job = Job {
+pub const TRAINING: Job = Job {
     run: r#"["measure", "400"]"#,
     work: "kind = \"rounds\"\nrounds = 8\nunits = 1\nstate = \"state.safetensors\"\n\
            best = \"lowest loss\"",
@@ -41,7 +41,7 @@ const TRAINING: Job = Job {
 
 /// A laptop that sends trainings, and a pc of the same kind, so that the results are the
 /// same wherever they are done. Both notice within a second when the other one leaves.
-async fn laptop_and_pc() -> (SimulatedNode, SimulatedNode) {
+pub async fn laptop_and_pc() -> (SimulatedNode, SimulatedNode) {
     let laptop = Machine::doomed("laptop").start().await;
     let pc = Machine::doomed("pc").start().await;
     introduce(&laptop, &pc).await;
@@ -76,7 +76,7 @@ fn state_in(results: &Path, folder: &str) -> Vec<u8> {
 }
 
 /// Whether both have arrived at the same network, and at the same best one.
-fn are_the_same(one: &Path, other: &Path) -> bool {
+pub fn are_the_same(one: &Path, other: &Path) -> bool {
     ["state", "best"].iter().all(|folder| state_in(one, folder) == state_in(other, folder))
 }
 
@@ -302,7 +302,11 @@ async fn nobody_else_can_take_or_stop_a_training() {
     conversation.say(&Message::ShowErrands).await.unwrap();
     let answer = conversation.hear().await.unwrap();
     assert!(matches!(&answer, Message::Errands(names) if names.is_empty()), "{answer:?}");
-    conversation.say(&Message::Forget(vec![name.clone()])).await.unwrap();
+    drop(conversation);
+    // It can only speak about its own.
+    let mut conversation = talk().await;
+    conversation.say(&Message::ShowErrands).await.unwrap();
+    conversation.say(&Message::KeepErrands(Vec::new())).await.unwrap();
     drop(conversation);
 
     laptop.wait_for(job.number).await.unwrap();
@@ -324,7 +328,7 @@ async fn a_machine_with_an_older_version_gets_no_instructions() {
 }
 
 /// Our owner chooses other machines for a job, or any if there are none.
-fn move_to(machines: &[&str], job: u32) -> Request {
+pub fn move_to(machines: &[&str], job: u32) -> Request {
     let on = machines.iter().map(ToString::to_string).collect();
     Request::Move { job, on, start_again: false }
 }
@@ -533,7 +537,7 @@ async fn a_machine_that_was_given_up_can_still_come_back() {
 
 /// Both have been switched off in the meantime. In a simulation they get other addresses, so
 /// they need help to find each other.
-async fn come_back_to(pc: &SimulatedNode, laptop: SleepingMachine) -> SimulatedNode {
+pub async fn come_back_to(pc: &SimulatedNode, laptop: SleepingMachine) -> SimulatedNode {
     let laptop = laptop.wake_up().await;
     introduce(&laptop, pc).await;
     laptop
@@ -546,7 +550,7 @@ fn change_the_notebook(folder: &Path, change: &str) {
 }
 
 /// The owner of a machine decides for how long it goes on with trainings by itself.
-async fn let_it_work_alone(machine: &SimulatedNode, time: &str) {
+pub async fn let_it_work_alone(machine: &SimulatedNode, time: &str) {
     let changes = Changes { alone: Some(time.parse().unwrap()), ..Changes::default() };
     machine.command(Request::Share(changes)).await.unwrap();
 }

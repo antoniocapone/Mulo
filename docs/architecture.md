@@ -20,7 +20,7 @@ open, and [lib.rs](../src/lib.rs) lists them all, grouped by what they are for.
 | state | What one round leaves to the next, such as a network's weights |
 | recipe | What a job was made from: its scripts, and a manifest that sends them again |
 | screen | What a script shows while it runs, as a terminal would |
-| errand | A training that a requester has left on a worker, which can go on with it alone |
+| errand | A training that a requester has left on a worker, which can begin or go on with it alone |
 | keeper | The worker that has such an errand of ours |
 | offer | What a worker says that it could do for a unit, without promising it |
 | turn | Permission to run one unit on a worker |
@@ -199,12 +199,17 @@ the two lose sight of each other.
 **On the worker's side:**
 
 1. With each round come the instructions for those that follow. `begin` in
-   [errands.rs](../src/errands.rs) keeps them as an errand.
+   [errands.rs](../src/errands.rs) keeps them as an errand. A training that waits for its
+   turn comes before its first round, through `receive` in
+   [entrusting.rs](../src/entrusting.rs).
 2. The unit runs in [running.rs](../src/running.rs), apart from the conversation about
    it. So `worker.rs` can lose the conversation without stopping the unit. It stops it if
    the requester closes the conversation, because then it no longer wants the unit.
 3. `look_after` waits for the end of the round. If the requester is out of reach, it
    gets the next one ready, waits for a turn in the queue like anyone else, and runs it.
+   If the same requester has left several trainings, `may_ask_for_a_turn` keeps them in its
+   order. The queue cannot do this. After every round a training goes to its end again, so
+   two of them would take turns.
    It ends the training in the same cases as the requester would, with the same code in
    `best.rs`. It also ends when our owner no longer wants to work for someone who is away.
 4. After each of these rounds, [notebook.rs](../src/notebook.rs) writes down how far the
@@ -213,22 +218,25 @@ the two lose sight of each other.
 
 **On our side:**
 
-1. [keepers.rs](../src/keepers.rs) knows which worker has the errand for a job, and when
+1. If the dispatcher has given a training a place where it has to wait, `scheduler.rs`
+   leaves it there with [entrusting.rs](../src/entrusting.rs). If it begins elsewhere in
+   the end, nothing is lost but the time that its files have travelled.
+2. [keepers.rs](../src/keepers.rs) knows which worker has the errand for a job, and when
    we last knew all that it had done. The diary knows the first of the two as well, so a
    node that starts again asks the right one.
-2. If we have lost sight of the keeper since then, `catch_up` in `training.rs` comes
+3. If we have lost sight of the keeper since then, `catch_up` in `training.rs` comes
    before the next round is given to anyone. It waits for the keeper.
    [presence.rs](../src/net/presence.rs) works out whether it was the keeper that left or
    us, from whether this computer has slept and still has its place in the network. Only
    if it was the keeper, others go on after a minute.
-3. [collecting.rs](../src/collecting.rs) follows the round that is running there, and
+4. [collecting.rs](../src/collecting.rs) follows the round that is running there, and
    brings the results of the others. `take` in `training.rs` checks them, writes them in
    the diary all at once, and pays for them. Only then the worker forgets them.
 
 The two may disagree about what is still to do, for example because we have cancelled the
 job while the worker was away. So whenever they meet,
-[unwanted.rs](../src/net/unwanted.rs) tells it what to forget.
-[leaving.rs](../src/leaving.rs) tells our owner which jobs would go on without this
+[unwanted.rs](../src/net/unwanted.rs) tells it which ones we still want, and in which
+order. [leaving.rs](../src/leaving.rs) tells our owner which jobs would go on without this
 machine.
 
 ## Watching a script
@@ -462,8 +470,8 @@ forever.
 
 A computer that falls asleep leaves its work halfway. While there is some, and
 the computer is plugged in, [awake.rs](../src/awake.rs) prevents it. It looks
-once a second at whether a job of our owner is under way, and whether the queue
-is serving others.
+once a second at whether a job of our owner would stop without this machine, and
+whether the queue is serving others. `leaving.rs` knows which jobs would not.
 
 Only the desktop and systemd can keep a computer awake, and each has a program
 to ask them. The node runs those that it needs:

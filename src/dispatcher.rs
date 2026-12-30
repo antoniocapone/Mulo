@@ -465,18 +465,23 @@ impl Plan<'_> {
     fn first_start(&self, machine: NodeId, job: &WholeJob, from: f64) -> (f64, Option<u32>) {
         let there = || self.places.iter().filter(|(_, place)| place.machine == machine);
         let ends = there().map(|(number, place)| (place.end(), Some(*number)));
-        let mut starts: Vec<_> =
-            ends.filter(|(end, _)| *end >= from).chain([(from, None)]).collect();
+        // Sorting keeps the order of those at the same time. So if there is room at once,
+        // nobody waits for a round that is late.
+        let mut starts = vec![(from, None)];
+        starts.extend(ends.filter(|(end, _)| *end >= from));
         starts.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-        let is_possible = |start: f64| {
+        let is_possible = |start: f64, first: Option<u32>| {
+            // A round that is late may end at any moment, but until then it is still there.
             // Those that still have to start count too. Otherwise small jobs would go
             // first, and one that needs much room could wait forever.
-            let others = there().filter(|(_, place)| place.end() > start).map(|(other, _)| *other);
+            let is_there =
+                |place: &Place| place.end() > start || first.is_none() && place.end() == start;
+            let others = there().filter(|(_, place)| is_there(place)).map(|(other, _)| *other);
             self.is_there_room(machine, job, others)
         };
         // Once all of them have ended there is room.
-        starts.into_iter().find(|(start, _)| is_possible(*start)).unwrap()
+        starts.into_iter().find(|(start, first)| is_possible(*start, *first)).unwrap()
     }
 
     /// The jobs that would slow this one down on a machine, if it ran there from `start`
@@ -709,6 +714,27 @@ mod tests {
         for (speed, places) in [(1.0, [LAPTOP, PC]), (1.4, [PC, LAPTOP]), (1.6, [PC, PC])] {
             let training = half(training(None, &[(LAPTOP, 1.0), (PC, speed)]));
             assert_eq!(plan(vec![training; 2]), places.map(|name| (name, None)), "{speed}");
+        }
+    }
+
+    /// What we expect is never exact. A round that should be over by now may still take
+    /// long, and this only matters to those that have no room beside it.
+    #[test]
+    fn a_job_waits_for_a_late_round_only_if_there_is_no_room() {
+        // Each round takes a second there, and this one began a minute ago.
+        let since = Some(Instant::now() - Duration::from_secs(60));
+        for (is_small, waits_for) in [(true, None), (false, Some(2))] {
+            let training = training(Some(1.0), &[(PC, 1.0)]);
+            let training = if is_small { half(training) } else { training };
+            let late = WholeJob { running_since: since, ..on(PC, training.clone()) };
+            let comes_first = first(1, training.clone());
+            assert_eq!(plan(vec![comes_first, late.clone()])[0], (PC, waits_for));
+
+            // The same for one that comes later, if the late round is the last.
+            let mut last = late;
+            last.rest.rounds_left = 1;
+            let places = plan(vec![last, training]);
+            assert_eq!(places, [(PC, None), (PC, waits_for.map(|_| 1))]);
         }
     }
 

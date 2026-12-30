@@ -127,7 +127,8 @@ async fn a_machine_that_is_busy_with_our_jobs_says_with_which() {
     let half = Job { limits: "cpus = 2", ..ENDLESS };
     let on_the_pc = keep_busy(&laptop, "pc", half).await;
     let new_half = laptop.write_manifest(half);
-    let there_is_room = "pc free, 20 times as fast as this machine";
+    let there_is_room =
+        format!("pc shared with job {}, 20 times as fast as this machine", on_the_pc.number);
     assert_eq!(candidates(&laptop, &new_half, None).await[0], there_is_room);
     on_the_pc.cancel();
     let first = laptop.start_from_on(&["pc"], &known).await;

@@ -210,7 +210,8 @@ impl Question {
         if offer.share == 0.0 {
             return "busy with the jobs of its owner".into();
         }
-        let state = match (place.after, self.split_job_on(node, machine)) {
+        let beside = place.beside.or_else(|| self.split_job_on(node, machine));
+        let state = match (place.after, beside) {
             _ if self.runs_on.contains(&machine) => "it is there now".into(),
             (Some(other), _) if self.is_whole() => format!("after job {other}"),
             (Some(other), _) | (None, Some(other)) => format!("shared with job {other}"),

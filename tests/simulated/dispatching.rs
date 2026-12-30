@@ -145,6 +145,18 @@ async fn trainings_that_fit_on_a_machine_together_do_not_wait() {
 }
 
 #[tokio::test]
+async fn a_training_goes_to_a_free_machine_even_if_it_would_fit_next_to_another() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { kind: "pc", ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+    let half = Job { limits: "cpus = 2", ..ENDLESS };
+    let first = laptop.start_job(half);
+    wait_until("the first one to start", || has_said(&first, "on laptop: started")).await;
+    let second = laptop.start_job(half);
+    wait_until("the second one to start", || has_said(&second, "on pc: started")).await;
+}
+
+#[tokio::test]
 async fn a_training_moves_to_a_much_faster_machine_that_arrives() {
     let laptop = Machine::named("laptop").start().await;
     let pc = Machine::fast("pc").start().await;

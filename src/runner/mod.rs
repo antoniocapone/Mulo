@@ -46,6 +46,11 @@ pub struct MachineInfo {
 
 /// Far more than any machine can do, in billions of multiplications per second.
 const TOO_FAST: f64 = 1e6;
+/// Units that run side by side slow each other down, even if each has processors of its
+/// own. Every neighbour makes a unit last longer by this part of its time. We measured it
+/// with a U-Net on a laptop: two at once took 1.5 times as long as one alone, and three
+/// 2.1 times.
+pub const SLOWDOWN: f64 = 0.5;
 
 impl MachineInfo {
     /// Fails if a machine says something absurd about itself.

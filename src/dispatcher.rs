@@ -23,6 +23,7 @@ use crate::net::NodeId;
 use crate::node::Node;
 use crate::offers::Offer;
 use crate::quantity::Size;
+use crate::runner::SLOWDOWN;
 
 /// A job that has begun on a machine moves only if elsewhere the rest takes less
 /// than this part of the time. What we expect is never exact, and every move costs
@@ -97,6 +98,8 @@ pub struct Place {
     pub machine: NodeId,
     /// The job that has to end there first, if there is no room for both.
     pub after: Option<u32>,
+    /// A job that runs there at the same time, if this makes both slower.
+    pub beside: Option<u32>,
     /// In seconds from the moment of the plan.
     pub start: f64,
     /// How many seconds it takes from there.
@@ -365,7 +368,29 @@ impl Plan<'_> {
         let (start, after) = starts.into_iter().find(|(start, _)| is_possible(*start)).unwrap();
         let is_known =
             job.rest.work_on(machine).is_some() && after.is_none_or(|it| self.places[&it].is_known);
-        Place { machine, after, start, seconds: self.seconds_on(machine, job), is_known }
+
+        let alone = self.seconds_on(machine, job);
+        let neighbours = self.neighbours(machine, job, start, start + alone);
+        let beside = neighbours.first().map(|(number, _)| *number);
+        let time_together: f64 = neighbours.iter().map(|(_, seconds)| seconds).sum();
+        let seconds = alone + SLOWDOWN * time_together;
+        Place { machine, after, beside, start, seconds, is_known }
+    }
+
+    /// The jobs that would slow this one down on a machine, if it ran there from `start`
+    /// to `end`, and for how many seconds each of them is there too.
+    fn neighbours(&self, machine: NodeId, job: &WholeJob, start: f64, end: f64) -> Vec<(u32, f64)> {
+        let mut neighbours = Vec::new();
+        for (number, place) in &self.places {
+            let seconds = place.end().min(end) - place.start.max(start);
+            // Whoever uses the GPU leaves the processors to the others.
+            let both_need_processors =
+                !uses_gpu(job, machine) && !uses_gpu(&self.jobs[number], machine);
+            if place.machine == machine && both_need_processors && seconds > 0.0 {
+                neighbours.push((*number, seconds));
+            }
+        }
+        neighbours
     }
 
     /// Whether a job can run on a machine together with these others.
@@ -376,8 +401,6 @@ impl Plan<'_> {
         others: impl Iterator<Item = u32>,
     ) -> bool {
         let others: Vec<&WholeJob> = others.map(|number| &self.jobs[&number]).collect();
-        let uses_gpu =
-            |job| offer_to(job, machine).is_some_and(|offer| offer.machine.device == Device::Cuda);
         let Some(offer) = offer_to(job, machine).filter(|_| !others.is_empty()) else {
             return others.is_empty();
         };
@@ -385,10 +408,11 @@ impl Plan<'_> {
         let memory: u64 = others.iter().map(|other| other.rest.memory.0).sum();
         cpus + job.rest.cpus <= offer.cpus
             && Size(memory + job.rest.memory.0) <= offer.memory
-            && !(uses_gpu(job) && others.into_iter().any(uses_gpu))
+            && !(uses_gpu(job, machine) && others.iter().any(|other| uses_gpu(other, machine)))
     }
 
-    /// How many seconds a machine needs for the rest of a job, once it has started.
+    /// How many seconds a machine needs for the rest of a job, once it has started, and
+    /// if nothing else runs there.
     fn seconds_on(&self, machine: NodeId, job: &WholeJob) -> f64 {
         let (rest, choice) = (&job.rest, &job.rest.choices[&machine]);
         let Some(offer) = choice.offer.as_ref().filter(|offer| offer.share > 0.0) else {
@@ -407,6 +431,10 @@ impl Plan<'_> {
 
 fn offer_to(job: &WholeJob, machine: NodeId) -> Option<&Offer> {
     job.rest.choices.get(&machine)?.offer.as_ref()
+}
+
+fn uses_gpu(job: &WholeJob, machine: NodeId) -> bool {
+    offer_to(job, machine).is_some_and(|offer| offer.machine.device == Device::Cuda)
 }
 
 /// How much work a job is of which nobody knows it: as much as the others.
@@ -484,9 +512,29 @@ mod tests {
         plan.places.values().map(|place| (number(place.machine), place.after)).collect()
     }
 
-    /// When the only job ends, in seconds.
+    /// When each of the jobs ends, in seconds.
+    fn ends_of(jobs: Vec<WholeJob>) -> Vec<f64> {
+        let jobs = numbered(jobs);
+        let plan = Plan::of(&jobs, someone(LAPTOP));
+        plan.places.values().map(Place::end).collect()
+    }
+
+    /// The same for the only one.
     fn end_of(job: WholeJob) -> f64 {
-        Plan::of(&numbered(vec![job]), someone(LAPTOP)).places[&1].end()
+        ends_of(vec![job])[0]
+    }
+
+    /// The same job, but there is room for two of them on a machine.
+    fn half(mut job: WholeJob) -> WholeJob {
+        (job.rest.cpus, job.rest.memory) = (2, Size::gigabytes(4));
+        job
+    }
+
+    /// The same job, but the pc has a GPU for it.
+    fn on_gpu(mut job: WholeJob) -> WholeJob {
+        let choice = job.rest.choices.get_mut(&someone(PC)).unwrap();
+        choice.offer.as_mut().unwrap().machine.device = Device::Cuda;
+        job
     }
 
     #[test]
@@ -509,8 +557,7 @@ mod tests {
 
     #[test]
     fn trainings_share_a_machine_only_if_there_is_room() {
-        let mut small = training(None, &[(PC, 1.0)]);
-        (small.rest.cpus, small.rest.memory) = (2, Size::gigabytes(4));
+        let mut small = half(training(None, &[(PC, 1.0)]));
         assert_eq!(plan(vec![small.clone(); 3]), [(PC, None), (PC, None), (PC, Some(1))]);
 
         // Enough processors or enough memory is not enough.
@@ -521,15 +568,34 @@ mod tests {
         }
 
         // Two never share a GPU, but one that needs none may run next to them.
-        let mut on_gpu = small.clone();
-        let choice = on_gpu.rest.choices.get_mut(&someone(PC)).unwrap();
-        choice.offer.as_mut().unwrap().machine.device = Device::Cuda;
+        let mut on_gpu = on_gpu(small.clone());
         assert_eq!(plan(vec![on_gpu.clone(), on_gpu.clone()]), [(PC, None), (PC, Some(1))]);
         assert_eq!(plan(vec![on_gpu.clone(), small.clone()]), [(PC, None), (PC, None)]);
         // It does not even wait for those that do, if there is room for all of them.
         (on_gpu.rest.cpus, small.rest.memory) = (1, Size::gigabytes(0));
         let jobs = vec![on_gpu.clone(), on_gpu, small];
         assert_eq!(plan(jobs), [(PC, None), (PC, Some(1)), (PC, None)]);
+    }
+
+    #[test]
+    fn trainings_side_by_side_slow_each_other_down() {
+        // On the pc, each of them takes 10 seconds alone.
+        let training = half(training(Some(10.0), &[(PC, 10.0)]));
+        assert_eq!(ends_of(vec![training.clone(); 2]), [10.0, 15.0]);
+        // The first one is there only for a part of the time.
+        let mut short = training.clone();
+        short.rest.rounds_left = 2;
+        assert_eq!(ends_of(vec![short, training.clone()]), [2.0, 11.0]);
+        // Those that use the GPU do not need the processors.
+        assert_eq!(ends_of(vec![on_gpu(training.clone()), training]), [10.0, 10.0]);
+    }
+
+    #[test]
+    fn a_training_shares_a_machine_only_if_no_other_is_quicker_alone() {
+        for (speed, places) in [(1.0, [LAPTOP, PC]), (1.4, [PC, LAPTOP]), (1.6, [PC, PC])] {
+            let training = half(training(None, &[(LAPTOP, 1.0), (PC, speed)]));
+            assert_eq!(plan(vec![training; 2]), places.map(|name| (name, None)), "{speed}");
+        }
     }
 
     /// Otherwise small ones could keep it waiting forever.

@@ -11,6 +11,7 @@ use crate::net::NodeId;
 use crate::progress::UnitState;
 use crate::reduce::Outline;
 use crate::requester::Delivery;
+use crate::runner::SLOWDOWN;
 
 pub struct Round {
     /// In the order of their numbers.
@@ -83,14 +84,12 @@ impl Round {
     }
 
     /// Which of these machines, each with its speed, would be the first to finish one
-    /// more unit. Returns its position.
-    ///
-    /// Units that run side by side slow each other down. So a machine shares its speed
-    /// among them, and the next unit goes there only if no other one is faster alone.
+    /// more unit. Returns its position. One that already has some is slower, so machines
+    /// that are almost as fast get one each.
     pub fn fastest_of(&self, machines: impl Iterator<Item = (NodeId, f64)>) -> Option<usize> {
         let speed_for_one_more = |(worker, speed): (NodeId, f64)| {
             let units = self.runs().filter(|run| run.worker == worker).count();
-            speed / (units + 1) as f64
+            speed / (1.0 + SLOWDOWN * units as f64)
         };
         let speeds = machines.map(speed_for_one_more).enumerate();
         // The first counts if several are as fast.
@@ -335,9 +334,9 @@ pub mod tests {
     #[test]
     fn a_machine_gets_one_more_unit_only_if_no_other_would_do_it_sooner() {
         assert_eq!(deal(2, &[1.0, 1.0]), [1, 1]);
-        assert_eq!(deal(2, &[1.9, 1.0]), [1, 1], "side by side they would take longer");
-        assert_eq!(deal(2, &[2.1, 1.0]), [2, 0], "the slow one would keep everybody waiting");
-        assert_eq!(deal(5, &[1.0, 1.5, 0.9]), [2, 2, 1]);
+        assert_eq!(deal(2, &[1.4, 1.0]), [1, 1], "side by side they would take longer");
+        assert_eq!(deal(2, &[1.6, 1.0]), [2, 0], "the slow one would keep everybody waiting");
+        assert_eq!(deal(5, &[1.0, 1.2, 0.9]), [2, 2, 1]);
         assert_eq!(deal(3, &[1.0]), [3], "there is no other");
     }
 

@@ -179,7 +179,7 @@ async fn a_machine_that_nobody_can_check_is_paid_at_the_end_of_the_round() {
 /// other conversations after 64 of them.
 #[tokio::test]
 async fn a_machine_that_nobody_can_check_works_as_long_as_there_is_work() {
-    let laptop = Machine::named("laptop").start().await;
+    let laptop = Machine { speed: 200.0, ..Machine::named("laptop") }.start().await;
     let pc = Machine { kind: "pc", speed: 40_000.0, ..Machine::named("pc") }.start().await;
     introduce(&laptop, &pc).await;
 

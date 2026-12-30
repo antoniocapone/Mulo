@@ -99,6 +99,8 @@ struct CurrentRound {
     is_whole: bool,
     /// Where this is, if anyone can run it.
     place: Option<Place>,
+    /// Since when no other whole job comes first there.
+    free_since: Instant,
     /// The machines that have other whole jobs of ours to do.
     busy: BTreeSet<NodeId>,
     /// Where the round has gone wrong, whoever is to blame.
@@ -160,6 +162,7 @@ impl Scheduler {
             last_end: Instant::now(),
             is_whole: self.job.manifest.is_whole(),
             place: None,
+            free_since: Instant::now(),
             busy: BTreeSet::new(),
             failed_on: BTreeSet::new(),
         };
@@ -208,7 +211,11 @@ impl Scheduler {
             self.team.ask_for_offers(current.units.needs());
             self.seat.look_for_a_place(self.what_is_left(current));
         }
+        let had_to_wait = current.has_to_wait();
         (current.place, current.busy) = self.seat.place();
+        if had_to_wait && !current.has_to_wait() {
+            current.free_since = Instant::now();
+        }
     }
 
     /// What is left of a whole job, for whoever decides where it goes.
@@ -258,8 +265,7 @@ impl Scheduler {
     /// Whether nothing is happening, and our owner does not know why.
     fn must_explain(&self, current: &CurrentRound) -> bool {
         // If it comes after another job, the seat has already said so.
-        let has_to_wait = current.place.as_ref().is_some_and(|place| place.after.is_some());
-        let is_known = self.has_explained || has_to_wait || self.is_choosing(current);
+        let is_known = self.has_explained || current.has_to_wait() || self.is_choosing(current);
         !is_known && current.is_idle()
     }
 
@@ -275,7 +281,7 @@ impl Scheduler {
                 [] => "waiting for a node that can run this job".into(),
                 names => format!("waiting for {}: this job runs only there", names.join(" or ")),
             });
-        } else if Instant::now() >= current.last_end + TIME_TO_EXPLAIN {
+        } else if Instant::now() >= current.time_to_explain() {
             self.tell(format!("waiting for our turn on {asked}"));
         } else {
             return;
@@ -309,6 +315,7 @@ impl Scheduler {
         let is_holding_turns = !current.granted.is_empty();
         let may_be_finished = current.round.is_over() && !current.audit.is_under_way();
         let must_explain = self.must_explain(current);
+        let time_to_explain = current.time_to_explain();
         let is_asking = self.is_asking(current);
         tokio::select! {
             turn = self.team.wait_for_turn(self.price.now()) => current.granted.extend(turn?),
@@ -320,7 +327,7 @@ impl Scheduler {
             () = sleep_until(current.last_end + TIME_TO_OFFER), if is_asking => {}
             () = sleep_until(current.started + TIME_TO_ANSWER), if is_holding_turns => {}
             () = sleep_until(current.last_end + TIME_TO_ANSWER), if may_be_finished => {}
-            () = sleep_until(current.last_end + TIME_TO_EXPLAIN), if must_explain => {}
+            () = sleep_until(time_to_explain), if must_explain => {}
         }
         Ok(())
     }
@@ -673,6 +680,16 @@ impl CurrentRound {
     fn goes_to(&self) -> Option<NodeId> {
         let place = self.place.as_ref()?;
         place.after.is_none().then_some(place.machine)
+    }
+
+    /// Whether another whole job comes first on the machine where this one goes.
+    fn has_to_wait(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| place.after.is_some())
+    }
+
+    /// When our owner should know that we are still waiting for a machine.
+    fn time_to_explain(&self) -> Instant {
+        self.last_end.max(self.free_since) + TIME_TO_EXPLAIN
     }
 
     /// Whether this worker may get a unit that nobody has done.

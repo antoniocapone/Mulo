@@ -121,6 +121,34 @@ async fn whoever_waits_for_a_busy_machine_knows_why_nothing_happens() {
     assert!(job.unwrap().has_shown("waiting for our turn on laptop"));
 }
 
+/// The turn usually comes at once, so there would be nothing to say.
+#[tokio::test(start_paused = true)]
+async fn a_job_says_that_it_waits_for_its_turn_only_after_five_seconds() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let ten_seconds = Job { run: TRAINING.run, limits: "cpus = 4", ..JOB };
+    let units = "kind = \"map\"\nunits = 3";
+    let job = laptop.start_job(Job { run: r#"["train", "4000"]"#, work: units, ..ten_seconds });
+    wait_until("the first unit to start", || has_said(&job, "unit 0 on laptop: started")).await;
+    // By now the job has already asked for its second turn, but not for the third.
+    laptop.start_job(ten_seconds);
+    wait_until("the other job to start", || done_so_far(&job) == 2).await;
+    for (seconds, is_waiting) in [(4, false), (2, true)] {
+        sleep(Duration::from_secs(seconds)).await;
+        assert_eq!(has_said(&job, "waiting for our turn on laptop"), is_waiting);
+    }
+}
+
+/// The other job has kept it waiting, and not the machine.
+#[tokio::test(start_paused = true)]
+async fn a_training_that_comes_after_another_does_not_wait_for_a_turn_too() {
+    let laptop = Machine::named("laptop").start_alone().await;
+    let [_first, second] =
+        [(); 2].map(|()| laptop.start_job(Job { limits: "cpus = 4", ..TRAINING }));
+    let second = laptop.wait_for(second.number).await.unwrap();
+    let said = ["waiting for job 1", "waiting for our turn"].map(|text| second.times_shown(text));
+    assert_eq!(said, [1, 0], "{:?}", second.lines);
+}
+
 #[tokio::test(start_paused = true)]
 async fn whoever_gets_a_turn_and_does_not_use_it_loses_it() {
     let laptop = Machine::named("laptop").start_alone().await;

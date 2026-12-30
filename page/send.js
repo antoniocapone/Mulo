@@ -36,14 +36,16 @@ find("new").onclick = async () => {
   await choose(manifest);
 };
 
-find("division").oninput = () => dispatchEvent(new Event("refresh"));
+for (const id of ["division", "first"]) {
+  find(id).oninput = () => dispatchEvent(new Event("refresh"));
+}
 
 form.onsubmit = async (event) => {
   event.preventDefault();
   const { path, name } = chosen;
-  const units = otherUnits();
+  const [units, first] = [otherUnits(), comesFirst()];
   const results = form.elements.results.value.trim();
-  await command({ Submit: { manifests: [path], results, on: machines, units, follow: false } });
+  await command({ Submit: { manifests: [path], results, on: machines, units, first } });
   rememberFirst({ path, name, units, machines });
   chosen = undefined;
   location.hash = "jobs";
@@ -57,9 +59,12 @@ export function showSending(status) {
   find("chosen-name").textContent = chosen.name;
   showPlan(chosen);
   showDivision(chosen.work);
+  // The units of a job that is split run next to those of the others, so nobody is first.
+  const isInLine = ({ is_running, units_per_round }) => is_running && units_per_round === 1;
+  find("first").hidden = wantedUnits() > 1 || !status.jobs.some(isInLine);
   machines = leaveOutStrangers(status, machines);
   showPlaces(find("places"), status, {
-    job: { path: chosen.path, units: otherUnits() },
+    job: { path: chosen.path, units: otherUnits(), first: comesFirst() },
     isWhole: wantedUnits() === 1,
     chosen: machines,
     choose: pickMachines,
@@ -114,6 +119,11 @@ function otherUnits() {
   return units === chosen.work.units ? undefined : units;
 }
 
+/** Whether our owner wants it to come before their other jobs. */
+function comesFirst() {
+  return !find("first").hidden && form.elements.first.checked;
+}
+
 const openFiles = () => command({ OpenFiles: { manifest: chosen.path } });
 
 function pickMachines(picked) {
@@ -158,6 +168,7 @@ function fillIn({ work, results }, before) {
   // Whoever splits a whole training after all needs a number to begin from.
   form.elements.units.value = units === 1 ? Math.max(work.units, 2) : units;
   form.elements.results.value = results;
+  form.elements.first.checked = false;
 }
 
 function rememberFirst(manifest) {

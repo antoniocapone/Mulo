@@ -39,6 +39,7 @@ pub mod metrics;
 pub mod moving;
 pub mod naming;
 pub mod offers;
+pub mod precedence;
 pub mod price;
 pub mod progress;
 pub mod receipt;

@@ -5,7 +5,7 @@ use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::job::UnitFile;
 use mulo::net;
 use mulo::net::protocol::{Conversation, Message};
@@ -180,10 +180,8 @@ async fn send_to_the_pc(laptop: &SimulatedNode, megabytes: usize) {
     let code = manifest.with_file_name("code");
     fs::write(code.join("network.safetensors"), vec![7; megabytes * MEGABYTE]).unwrap();
     let (manifests, on) = (vec![manifest], vec!["pc".into()]);
-    laptop
-        .command(Request::Submit { manifests, results: None, on, units: None, follow: false })
-        .await
-        .unwrap();
+    let submission = Submission { manifests, on, ..Submission::default() };
+    laptop.command(Request::Submit(submission)).await.unwrap();
     let job = laptop.node.jobs.list().pop().unwrap();
     laptop.wait_for(job.number).await.unwrap();
 }

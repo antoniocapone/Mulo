@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use mulo::backup;
-use mulo::commands::{self, Request};
+use mulo::commands::{self, Request, Submission};
 use mulo::control;
 use mulo::dispatcher::Dispatcher;
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
-use mulo::jobs::{self, Jobs};
+use mulo::jobs::{self, Jobs, Options};
 use mulo::ledger::History;
 use mulo::load::{AskGpu, Gauges};
 use mulo::machine::{self, Device, Gpu};
@@ -254,7 +254,7 @@ impl SimulatedNode {
     /// The same, from a manifest that is already there.
     pub fn start_from(&self, manifest: &Path) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
-        jobs::start(&self.node, manifest, None, BTreeSet::new(), None)
+        jobs::start(&self.node, manifest, None, &Options::default())
     }
 
     /// Sends a job that only these machines may work on, without waiting for it.
@@ -265,8 +265,8 @@ impl SimulatedNode {
     /// The same, from a manifest that is already there.
     pub async fn start_from_on(&self, machines: &[&str], manifest: &Path) -> Arc<jobs::Job> {
         let (manifests, on) = (vec![manifest.to_owned()], names(machines));
-        let request = Request::Submit { manifests, results: None, on, units: None, follow: false };
-        self.command(request).await.unwrap();
+        let submission = Submission { manifests, on, ..Submission::default() };
+        self.command(Request::Submit(submission)).await.unwrap();
         self.node.jobs.list().pop().unwrap()
     }
 

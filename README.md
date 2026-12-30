@@ -149,6 +149,10 @@ send it or while it runs:
     mulo submit train.toml --on pc
     mulo move 12 --on laptop
 
+One that takes five minutes does not have to wait for one that takes all night:
+
+    mulo submit short.toml --first
+
 [Share with other machines](docs/share.md) says more about this, about how much
 each machine lends and what its owner gets back, and how a job can wake one that is
 asleep.

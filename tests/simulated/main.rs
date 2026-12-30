@@ -26,6 +26,7 @@ mod names;
 mod network;
 mod notices;
 mod page;
+mod precedence;
 mod receipts;
 mod recipes;
 mod restarts;

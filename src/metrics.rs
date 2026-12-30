@@ -246,7 +246,6 @@ impl fmt::Display for Value {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::slice;
 
     use serde_json::json;
@@ -255,6 +254,7 @@ mod tests {
     use super::*;
     use crate::best::BestRound;
     use crate::best::tests::goal;
+    use crate::jobs::Options;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::round::tests::someone;
 
@@ -271,7 +271,7 @@ mod tests {
     fn setting_of(number: u32, work: &str) -> Setting {
         let folder = tempfile::tempdir().unwrap();
         let (path, results) = (folder.path().join("job.toml"), folder.path().join("results"));
-        let job = Job::new(number, path, manifest(work), results, BTreeSet::new());
+        let job = Job::new(number, path, manifest(work), results, Options::default());
         Setting { _folder: folder, job: Arc::new(job) }
     }
 

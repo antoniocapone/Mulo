@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use mulo::backup::{self, Restored};
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
@@ -68,6 +68,9 @@ enum Command {
         /// says. With 1, one machine at a time does the whole job
         #[arg(long, value_name = "NUMBER")]
         units: Option<u32>,
+        /// Let it come before your other jobs, as with "mulo first"
+        #[arg(long)]
+        first: bool,
     },
     /// Before you send a job, show which machines could run it, and how long each of
     /// them would take
@@ -77,6 +80,9 @@ enum Command {
         /// As if you split each round into this many units
         #[arg(long, value_name = "NUMBER")]
         units: Option<u32>,
+        /// As if you let it come before your other jobs
+        #[arg(long)]
+        first: bool,
     },
     /// Show the jobs that were sent, and how they are going
     Jobs,
@@ -127,6 +133,14 @@ enum Command {
         /// Move it even if it has to begin again from nothing
         #[arg(long)]
         start_again: bool,
+    },
+    /// Let a job come before your others
+    ///
+    /// It starts as soon as the round that is running on its machine is over. Then the
+    /// job that was there goes on from that round.
+    First {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
     },
     /// Show the nodes around this one, and which of them are trusted
     Peers,
@@ -208,15 +222,16 @@ async fn main() -> Result<()> {
         Command::Backup { file } => return save(&home, file),
         Command::Restore { file } => return restore(&home, &file).await,
         // The node runs in a folder of its own, so it needs whole paths.
-        Command::Submit { manifests, results, on, units } => Request::Submit {
+        Command::Submit { manifests, results, on, units, first } => Request::Submit(Submission {
             manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
             results: results.map(std::path::absolute).transpose()?,
             on,
             units,
+            first,
             follow: true,
-        },
-        Command::Where { manifest, units } => {
-            Request::ShowCandidates { manifest: std::path::absolute(manifest)?, units }
+        }),
+        Command::Where { manifest, units, first } => {
+            Request::ShowCandidates { manifest: std::path::absolute(manifest)?, units, first }
         }
         Command::Jobs => Request::ShowJobs,
         Command::Metrics { jobs } => Request::ShowMetrics { jobs },
@@ -228,6 +243,7 @@ async fn main() -> Result<()> {
         Command::Move { job, on, anywhere: _, start_again } => {
             Request::Move { job, on, start_again }
         }
+        Command::First { job } => Request::PutFirst { job },
         Command::Peers => Request::ShowPeers,
         Command::Speed { machines } => Request::TestLines { machines },
         Command::Trust { node, address } => Request::Trust { node, address },
@@ -237,7 +253,7 @@ async fn main() -> Result<()> {
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
     };
-    let is_job = matches!(request, Request::Submit { .. } | Request::Resume { .. });
+    let is_job = matches!(request, Request::Submit(_) | Request::Resume { .. });
     tokio::select! {
         result = control::ask(&home, request, |line| writeln!(io::stdout(), "{line}")) => result,
         _ = tokio::signal::ctrl_c(), if is_job => {

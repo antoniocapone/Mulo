@@ -202,6 +202,7 @@ mod tests {
     use super::*;
     use crate::best::tests::goal;
     use crate::job::Manifest;
+    use crate::jobs::Options;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::quantity::Size;
     use crate::requester::Delivery;
@@ -226,10 +227,9 @@ mod tests {
         }));
         let diary = Diary::open(Path::new(":memory:")).unwrap();
         let (path, place) = (folder.path().join("job.toml"), folder.path().join("results"));
-        let anywhere = BTreeSet::new();
-        let number =
-            diary.add(&path, &manifest, &place, &anywhere, None, &BTreeSet::new()).unwrap();
-        let job = Job::new(number, path, manifest, place, anywhere);
+        let options = Options::default();
+        let number = diary.add(&path, &manifest, &place, &BTreeSet::new(), &options).unwrap();
+        let job = Job::new(number, path, manifest, place, options);
         let results = ResultsFolder::open(&job, store.into(), diary.into()).unwrap();
         let opinion = Opinion { worker: someone(1), delivery };
         Setting { _folder: folder, results, opinion }

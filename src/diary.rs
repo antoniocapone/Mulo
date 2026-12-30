@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use crate::best::BestRound;
 use crate::files;
 use crate::job::{Manifest, UnitFile};
-use crate::jobs::Job;
+use crate::jobs::{Job, Options};
 use crate::net::NodeId;
 use crate::progress::{End, UnitState};
 
@@ -28,6 +28,7 @@ const TABLES: &str = "
         only_on  TEXT,           -- the only machines that may work on it, if any
         units    TEXT,           -- how many our owner wants in a round, if they have said it
         waits_for TEXT,          -- the jobs whose results it needs, if any
+        precedence TEXT,         -- those with a larger one come first
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
@@ -48,8 +49,8 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 7] =
-    ["only_on", "units", "waits_for", "divided", "best", "lines", "resumed_at"];
+const LATER_COLUMNS: [&str; 8] =
+    ["only_on", "units", "waits_for", "divided", "best", "lines", "resumed_at", "precedence"];
 
 pub struct Diary {
     database: Mutex<Connection>,
@@ -82,10 +83,15 @@ impl Diary {
             )?;
         let manifest: Manifest = serde_json::from_str(&manifest)?;
         let only_on = self.read("SELECT only_on FROM jobs WHERE number = ?", number)?;
-        let only_on = only_on.unwrap_or_default();
+        let units = self.read("SELECT units FROM jobs WHERE number = ?", number)?;
+        let precedence = self.read("SELECT precedence FROM jobs WHERE number = ?", number)?;
+        let options = Options {
+            only_on: only_on.unwrap_or_default(),
+            units,
+            precedence: precedence.unwrap_or(0),
+        };
         let waits_for = self.read("SELECT waits_for FROM jobs WHERE number = ?", number)?;
-        let mut job = Job::new(number, path.into(), manifest, results.into(), only_on);
-        job.units = self.read("SELECT units FROM jobs WHERE number = ?", number)?;
+        let mut job = Job::new(number, path.into(), manifest, results.into(), options);
         job.waits_for = waits_for.unwrap_or_default();
         let resumed_at = self.read("SELECT resumed_at FROM jobs WHERE number = ?", number)?;
         job.resumed_at = resumed_at.unwrap_or(0);
@@ -113,42 +119,39 @@ impl Diary {
         path: &Path,
         manifest: &Manifest,
         results: &Path,
-        only_on: &BTreeSet<NodeId>,
-        units: Option<u32>,
         waits_for: &BTreeSet<u32>,
+        options: &Options,
     ) -> Result<u32> {
         let (path, results) = (as_text(path)?, as_text(results)?);
         let manifest = serde_json::to_string(manifest)?;
-        let (only_on, waits_for) =
-            (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
-        let units = units.map(|units| units.to_string());
+        let waits_for = serde_json::to_string(waits_for)?;
+        let only_on = serde_json::to_string(&options.only_on)?;
         let number = self.database().query_row(
-            "INSERT INTO jobs (path, manifest, results, only_on, units, waits_for)
-             VALUES (?, ?, ?, ?, ?, ?) RETURNING number",
-            params![path, manifest, results, only_on, units, waits_for],
+            "INSERT INTO jobs (path, manifest, results, waits_for, only_on, units, precedence)
+             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING number",
+            params![path, manifest, results, waits_for, only_on, options.units, options.precedence],
             |row| row.get(0),
         )?;
         Ok(number)
     }
 
-    /// A job that had ended goes on, with this manifest, on these machines and in so
-    /// many units from now on.
+    /// A job that had ended goes on, with this manifest and these options from now on.
     pub fn start_again(
         &self,
         job: u32,
         manifest: &Manifest,
-        only_on: &BTreeSet<NodeId>,
-        units: Option<u32>,
         waits_for: &BTreeSet<u32>,
+        options: &Options,
     ) -> Result<()> {
-        let (only_on, waits_for) =
-            (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
-        let units = units.map(|units| units.to_string());
+        let manifest = serde_json::to_string(manifest)?;
+        let waits_for = serde_json::to_string(waits_for)?;
+        let only_on = serde_json::to_string(&options.only_on)?;
         self.database().execute(
-            "UPDATE jobs SET manifest = ?1, only_on = ?2, units = ?3, waits_for = ?4,
-             resumed_at = (SELECT count(DISTINCT round) FROM done WHERE job = ?5),
-             ended = NULL, lines = NULL WHERE number = ?5",
-            params![serde_json::to_string(manifest)?, only_on, units, waits_for, job],
+            "UPDATE jobs SET manifest = ?1, waits_for = ?2, only_on = ?3, units = ?4,
+             precedence = ?5,
+             resumed_at = (SELECT count(DISTINCT round) FROM done WHERE job = ?6),
+             ended = NULL, lines = NULL WHERE number = ?6",
+            params![manifest, waits_for, only_on, options.units, options.precedence, job],
         )?;
         Ok(())
     }
@@ -157,6 +160,13 @@ impl Diary {
     pub fn choose_machines(&self, job: u32, only_on: &BTreeSet<NodeId>) -> Result<()> {
         let query = "UPDATE jobs SET only_on = ? WHERE number = ?";
         self.database().execute(query, params![serde_json::to_string(only_on)?, job])?;
+        Ok(())
+    }
+
+    /// A job comes before all those with less precedence from now on.
+    pub fn give_precedence(&self, job: u32, precedence: u32) -> Result<()> {
+        let query = "UPDATE jobs SET precedence = ? WHERE number = ?";
+        self.database().execute(query, params![precedence, job])?;
         Ok(())
     }
 
@@ -332,7 +342,8 @@ mod tests {
     /// Adds a job that may run anywhere.
     fn add(diary: &Diary, work: &str) -> u32 {
         let (path, results) = (Path::new("/a/job.toml"), Path::new("/a/results"));
-        diary.add(path, &manifest(work), results, &BTreeSet::new(), None, &BTreeSet::new()).unwrap()
+        let options = Options::default();
+        diary.add(path, &manifest(work), results, &BTreeSet::new(), &options).unwrap()
     }
 
     #[test]
@@ -380,7 +391,8 @@ mod tests {
 
         let more_rounds = TRAINING.replace("rounds = 3", "rounds = 5");
         let others = BTreeSet::from([7, 9]);
-        diary.start_again(job, &manifest(&more_rounds), &BTreeSet::new(), None, &others).unwrap();
+        let options = Options::default();
+        diary.start_again(job, &manifest(&more_rounds), &others, &options).unwrap();
         let again = diary.job(job).unwrap();
         assert_eq!(again.describe(), "1 of 5 rounds done");
         assert!(again.progress.report().lines.is_empty(), "they are about the time before");
@@ -400,7 +412,7 @@ mod tests {
         diary.remember_best(job, &best).unwrap();
         assert_eq!(best_now(), Some(best));
         let go_on = |manifest: Manifest| {
-            diary.start_again(job, &manifest, &BTreeSet::new(), None, &BTreeSet::new()).unwrap();
+            diary.start_again(job, &manifest, &BTreeSet::new(), &Options::default()).unwrap();
         };
         go_on(looking_for("highest accuracy"));
         assert_eq!(best_now(), None);
@@ -414,15 +426,25 @@ mod tests {
         let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
         let (one, two) = (BTreeSet::from([someone(1)]), BTreeSet::from([someone(2), someone(3)]));
         let no_other = BTreeSet::new();
-        let job = diary.add(path, &manifest, path, &one, Some(1), &no_other).unwrap();
-        let chosen = || diary.job(job).map(|job| (job.only_on(), job.units)).unwrap();
-        assert_eq!(chosen(), (one, Some(1)));
-        for (machines, units) in [(two.clone(), Some(3)), (BTreeSet::new(), None)] {
-            diary.start_again(job, &manifest, &machines, units, &no_other).unwrap();
-            assert_eq!(chosen(), (machines, units));
+        let options = |(only_on, units, precedence): &(_, _, _)| {
+            let only_on = BTreeSet::clone(only_on);
+            Options { only_on, units: *units, precedence: *precedence }
+        };
+        let at_first = (one, Some(1), 4);
+        let job = diary.add(path, &manifest, path, &no_other, &options(&at_first)).unwrap();
+        let chosen = || {
+            let job = diary.job(job).unwrap();
+            let precedence = *job.precedence.borrow();
+            (job.only_on(), job.units, precedence)
+        };
+        assert_eq!(chosen(), at_first);
+        for later in [(two.clone(), Some(3), 0), (BTreeSet::new(), None, 2)] {
+            diary.start_again(job, &manifest, &no_other, &options(&later)).unwrap();
+            assert_eq!(chosen(), later);
         }
         diary.choose_machines(job, &two).unwrap();
-        assert_eq!(chosen(), (two, None));
+        diary.give_precedence(job, 7).unwrap();
+        assert_eq!(chosen(), (two, None, 7));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 
 use anyhow::Result;
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::control;
 use mulo::progress::End;
 
@@ -144,12 +144,7 @@ async fn submit_from_a_terminal(
     let folder = &machine.node.folder;
     wait_until("the node to listen", || folder.join("control.sock").exists()).await;
     let manifest = machine.write_manifest(ONE_BY_ONE);
-    let request = Request::Submit {
-        manifests: vec![manifest],
-        results: None,
-        on: Vec::new(),
-        units: None,
-        follow: true,
-    };
-    control::ask(folder, request, show).await
+    let submission =
+        Submission { manifests: vec![manifest], follow: true, ..Submission::default() };
+    control::ask(folder, Request::Submit(submission), show).await
 }

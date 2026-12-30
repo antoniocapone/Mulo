@@ -7,14 +7,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use chrono::Local;
 use futures_util::future::join_all;
 use serde::Serialize;
 use tokio::task::spawn_blocking;
 
 use crate::availability::{Availability, on_the_clock};
-use crate::dispatcher::{Place, Rest};
+use crate::dispatcher::{Before, Place, Rest};
 use crate::experience::Experience;
 use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Needs, UnitFile};
@@ -22,6 +22,7 @@ use crate::jobs::Job;
 use crate::net::{NodeId, fingerprint};
 use crate::node::Node;
 use crate::offers::{self, Offer};
+use crate::precedence;
 use crate::quantity::TimeSpan;
 use crate::requester::Answer;
 use crate::status;
@@ -51,8 +52,10 @@ pub struct Candidate {
 
 /// What we ask the machines about: a job that our owner may send, or one that is here.
 struct Question {
-    /// Of two jobs that go to the same machine, the one with the lower number is first.
+    /// Of two jobs that go to the same machine, the one with the larger precedence is first.
+    /// If it is the same, the one with the lower number.
     number: u32,
+    precedence: u32,
     path: PathBuf,
     sources: Sources,
     /// Those that the job has collected, if it has begun.
@@ -72,12 +75,21 @@ struct Measures {
     experience: Experience,
 }
 
-/// For a manifest that our owner may send, split into so many units if they say so.
-pub async fn for_manifest(node: &Arc<Node>, path: &Path, units: Option<u32>) -> Result<Candidates> {
-    ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
+/// For a manifest that our owner may send, split into so many units if they say so, and
+/// before their other jobs if it comes `first`.
+pub async fn for_manifest(
+    node: &Arc<Node>,
+    path: &Path,
+    units: Option<u32>,
+    first: bool,
+) -> Result<Candidates> {
     let sources = inputs::find(&node.jobs.list(), Manifest::read_with(path, units)?, None)?;
+    if first {
+        precedence::check(&sources.manifest)?;
+    }
     let question = Question {
         number: u32::MAX,
+        precedence: if first { precedence::next(&node.jobs) } else { 0 },
         path: path.to_owned(),
         rounds_left: sources.manifest.rounds(),
         sources,
@@ -102,6 +114,7 @@ pub async fn for_job(node: &Arc<Node>, job: &Job) -> Result<Candidates> {
     let rounds_over = job.progress.report().rounds_over();
     let question = Question {
         number: job.number,
+        precedence: *job.precedence.borrow(),
         path: job.path.clone(),
         files: node.jobs.diary.files_of(job.number)?,
         rounds_left: sources.manifest.rounds().saturating_sub(rounds_over),
@@ -127,7 +140,9 @@ impl Question {
         others.extend(those_out_of_reach(node, &present)?);
 
         let rest = question.what_is_left(node, &measures, offers);
-        let (places, choice) = node.dispatcher.places_for(question.number, rest.clone(), node.id);
+        let (number, precedence) = (question.number, question.precedence);
+        let (places, choice) =
+            node.dispatcher.places_for(number, precedence, rest.clone(), node.id);
         let candidate = |place: &Place| Candidate {
             can_run_it: true,
             has_time_now: question.has_time_now(place, &rest),
@@ -213,8 +228,10 @@ impl Question {
         let beside = place.beside.or_else(|| self.split_job_on(node, machine));
         let state = match (place.after, beside) {
             _ if self.runs_on.contains(&machine) => "it is there now".into(),
-            (Some(other), _) if self.is_whole() => format!("after job {other}"),
-            (Some(other), _) | (None, Some(other)) => format!("shared with job {other}"),
+            (Some(before), _) if self.is_whole() => format!("after {before}"),
+            (Some(Before::Job(other) | Before::RoundOf(other)), _) | (None, Some(other)) => {
+                format!("shared with job {other}")
+            }
             _ if offer.share < 1.0 => "shared with others".into(),
             _ => "free".into(),
         };

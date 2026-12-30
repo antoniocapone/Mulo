@@ -8,9 +8,13 @@
 //! So each whole job asks the machines what they could do, writes down here what it
 //! has heard, and reads where it goes. Jobs that are split need none of this, because
 //! their units go to all machines at once.
+//!
+//! The jobs go in the order in which they were sent, unless our owner puts some of them
+//! first. But nobody interrupts a round that is running.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +55,8 @@ struct Table {
 
 #[derive(Debug, Clone, PartialEq)]
 struct WholeJob {
+    /// Those with a larger one come first.
+    precedence: u32,
     rest: Rest,
     /// The machine that has started its last round.
     home: Option<NodeId>,
@@ -96,8 +102,8 @@ pub struct Choice {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub machine: NodeId,
-    /// The job that has to end there first, if there is no room for both.
-    pub after: Option<u32>,
+    /// What has to end there first, if there is no room for both.
+    pub after: Option<Before>,
     /// A job that runs there at the same time, if this makes both slower.
     pub beside: Option<u32>,
     /// In seconds from the moment of the plan.
@@ -107,6 +113,14 @@ pub struct Place {
     /// Whether anyone knows how much work it is, and also those before it. Otherwise
     /// this only helps to compare the machines.
     pub is_known: bool,
+}
+
+/// What a job has to wait for on a machine.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Before {
+    Job(u32),
+    /// This one comes later, but it is running a round.
+    RoundOf(u32),
 }
 
 /// Where all jobs go.
@@ -125,16 +139,18 @@ pub struct Seat {
     node: Arc<Node>,
     job: Arc<Job>,
     changes: watch::Receiver<Table>,
+    /// Reports when our owner puts the job before the others.
+    precedence: watch::Receiver<u32>,
     /// Where our owner knows that the job goes, and after which other.
-    known: Option<(NodeId, Option<u32>)>,
+    known: Option<(NodeId, Option<Before>)>,
 }
 
-/// Lets the jobs that were sent before this one come first, if they are about to be
-/// ready. One that needs more time does not keep the others waiting.
+/// Lets the jobs that come before this one go first, if they are about to be ready. One
+/// that needs more time does not keep the others waiting.
 pub async fn wait_for_earlier_jobs(node: &Node, job: &Job) {
     let is_done = |number: &u32| node.jobs.find(*number).is_ok_and(|other| other.is_done());
     let is_coming = |other: &Arc<Job>, table: &Table| {
-        other.number < job.number
+        other.comes_before(job)
             && other.manifest.is_whole()
             && !other.has_ended()
             && other.waits_for.iter().all(is_done)
@@ -163,18 +179,28 @@ impl Dispatcher {
     /// Where a job would be done if it looked for a machine now, for an owner who has not
     /// decided yet. The place where it ends first comes first. Also returns the machine
     /// that it would choose by itself.
-    pub fn places_for(&self, number: u32, rest: Rest, us: NodeId) -> (Vec<Place>, Option<NodeId>) {
+    pub fn places_for(
+        &self,
+        number: u32,
+        precedence: u32,
+        rest: Rest,
+        us: NodeId,
+    ) -> (Vec<Place>, Option<NodeId>) {
         let mut jobs = self.0.borrow().jobs.clone();
         // It may be here already.
         let home = jobs.remove(&number).and_then(|job| job.home);
         // Those that were sent after it come before it only if they have begun.
-        jobs.retain(|other, job| *other < number || job.home().is_some());
+        jobs.retain(|other, job| {
+            job.precedence > precedence || *other < number || job.home().is_some()
+        });
         jobs.values_mut().for_each(|job| job.rest.is_asking = false);
-        let job = WholeJob { rest, home, running_since: None };
+        let job = WholeJob { precedence, rest, home, running_since: None };
         jobs.insert(number, job.clone());
 
         let mut plan = Plan::of(&jobs, us);
         let choice = plan.places.remove(&number).map(|place| place.machine);
+        plan.places.retain(|other, _| jobs[other].precedence >= precedence);
+        plan.add_rounds_of_those_after(precedence);
         let machines = job.rest.choices.keys();
         let mut places: Vec<_> = machines.map(|machine| plan.place_on(*machine, &job)).collect();
         places.sort_by(|a, b| plan.compare(a, b));
@@ -205,6 +231,16 @@ impl Place {
     }
 }
 
+/// As in `after job 3`.
+impl fmt::Display for Before {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Before::Job(number) => write!(text, "job {number}"),
+            Before::RoundOf(number) => write!(text, "the round of job {number} that is running"),
+        }
+    }
+}
+
 impl Rest {
     /// How much work a round is on this machine, if anyone knows.
     pub fn work_on(&self, machine: NodeId) -> Option<f64> {
@@ -214,14 +250,15 @@ impl Rest {
 
 impl Seat {
     pub fn new(node: Arc<Node>, job: Arc<Job>) -> Seat {
-        Seat { changes: node.dispatcher.0.subscribe(), node, job, known: None }
+        let (changes, precedence) = (node.dispatcher.0.subscribe(), job.precedence.subscribe());
+        Seat { node, job, changes, precedence, known: None }
     }
 
     /// The job wants a machine for its next round, or for the one that has just gone
     /// wrong.
     pub fn look_for_a_place(&self, rest: Rest) {
-        let home = self.as_we_said().and_then(|job| job.home);
-        self.say(WholeJob { rest, home, running_since: None });
+        let (home, precedence) = (self.as_we_said().and_then(|job| job.home), self.precedence());
+        self.say(WholeJob { precedence, rest, home, running_since: None });
     }
 
     /// A round of the job is running on this machine. Returns whether the one before was
@@ -229,8 +266,13 @@ impl Seat {
     pub fn has_started_on(&self, machine: NodeId, since: Instant) -> bool {
         let Some(job) = self.as_we_said() else { return false };
         let is_new_home = job.home != Some(machine);
-        self.say(WholeJob { home: Some(machine), running_since: Some(since), ..job });
+        let (home, running_since, precedence) = (Some(machine), Some(since), self.precedence());
+        self.say(WholeJob { precedence, home, running_since, ..job });
         is_new_home
+    }
+
+    fn precedence(&self) -> u32 {
+        *self.precedence.borrow()
     }
 
     fn as_we_said(&self) -> Option<WholeJob> {
@@ -265,12 +307,16 @@ impl Seat {
         }
         self.known = place;
         let progress = &self.job.progress;
-        progress.show_waiting_for(place.and_then(|(_, after)| after));
+        let after = place.and_then(|(_, after)| after);
+        progress.show_waiting_for(after.map(|before| before.to_string()));
         let Some((machine, after)) = place else { return };
         let name = self.node.name_of(machine);
-        if let Some(other) = after {
+        if let Some(before) = after {
             progress.show_expected_end(None);
-            progress.tell(format!("waiting for job {other}, which comes first on {name}"));
+            progress.tell(match before {
+                Before::Job(_) => format!("waiting for {before}, which comes first on {name}"),
+                Before::RoundOf(_) => format!("waiting for {before} on {name}"),
+            });
         } else if let Some(home) = home.filter(|home| *home != machine) {
             progress.tell(format!(
                 "moving from {} to {name}, where the rest takes less than half the time",
@@ -279,10 +325,13 @@ impl Seat {
         }
     }
 
-    /// Waits until its place may have changed.
+    /// Waits until its place may have changed, or our owner has put the job before others.
     pub async fn wait_for_changes(&mut self) {
-        // This cannot fail as long as there is the node.
-        let _ = self.changes.changed().await;
+        // None of these can fail as long as there are the node and the job.
+        tokio::select! {
+            _ = self.changes.changed() => {}
+            _ = self.precedence.changed() => {}
+        }
     }
 }
 
@@ -304,28 +353,56 @@ impl Plan<'_> {
     fn of(jobs: &BTreeMap<u32, WholeJob>, us: NodeId) -> Plan<'_> {
         let (now, usual_work) = (Instant::now(), usual_work(jobs));
         let mut plan = Plan { jobs, us, now, usual_work, places: BTreeMap::new() };
+        let precedences: BTreeSet<u32> = jobs.values().map(|job| job.precedence).collect();
+        for precedence in precedences.into_iter().rev() {
+            plan.places.retain(|number, _| jobs[number].precedence > precedence);
+            plan.add_rounds_of_those_after(precedence);
+            if !plan.add_all_with(precedence) {
+                break;
+            }
+        }
+        plan
+    }
+
+    /// Finds a place for the jobs with this precedence. Returns false if one of them is
+    /// still asking, which keeps those after it waiting.
+    fn add_all_with(&mut self, precedence: u32) -> bool {
+        let all = self.jobs.iter().filter(|(_, job)| job.precedence == precedence);
         // Whatever has begun keeps its machine, before anyone else gets one.
-        for (number, job) in jobs {
-            let place = job.home().map(|home| plan.place_on(home, job));
-            plan.places.extend(place.map(|place| (*number, place)));
+        for (number, job) in all.clone() {
+            let place = job.home().map(|home| self.place_on(home, job));
+            self.places.extend(place.map(|place| (*number, place)));
         }
         // Between two rounds it may move, if this is really worth it.
-        for (number, job) in jobs.iter().filter(|(_, job)| job.running_since.is_none()) {
-            if let Some(here) = plan.places.remove(number) {
+        for (number, job) in all.clone().filter(|(_, job)| job.running_since.is_none()) {
+            if let Some(here) = self.places.remove(number) {
                 let is_better = |best: &Place| best.end() < here.end() * WORTH_MOVING;
-                let place = plan.best_place(job).filter(is_better).unwrap_or(here);
-                plan.places.insert(*number, place);
+                let place = self.best_place(job).filter(is_better).unwrap_or(here);
+                self.places.insert(*number, place);
             }
         }
         // Then come the others, in the order in which they were sent.
-        for (number, job) in jobs.iter().filter(|(_, job)| job.home().is_none()) {
+        for (number, job) in all.filter(|(_, job)| job.home().is_none()) {
             if job.rest.is_asking {
-                break;
+                return false;
             }
-            let place = plan.best_place(job);
-            plan.places.extend(place.map(|place| (*number, place)));
+            let place = self.best_place(job);
+            self.places.extend(place.map(|place| (*number, place)));
         }
-        plan
+        true
+    }
+
+    /// Nobody interrupts a round that is running, not even for a job that comes first. So
+    /// of the jobs with less precedence, these rounds count and nothing else.
+    fn add_rounds_of_those_after(&mut self, precedence: u32) {
+        let after = self.jobs.iter().filter(|(_, job)| job.precedence < precedence);
+        for (number, job) in after.filter(|(_, job)| job.running_since.is_some()) {
+            let Some(machine) = job.home() else { continue };
+            let is_known = job.rest.work_on(machine).is_some();
+            let (seconds, _) = self.seconds_on(machine, job);
+            let place = Place { machine, after: None, beside: None, start: 0.0, seconds, is_known };
+            self.places.insert(*number, place);
+        }
     }
 
     /// Where a job would end first, if anyone can do it.
@@ -353,28 +430,52 @@ impl Plan<'_> {
 
     /// The place that a job gets on a machine, after those that have one there.
     fn place_on(&self, machine: NodeId, job: &WholeJob) -> Place {
+        let (round, other_rounds) = self.seconds_on(machine, job);
+        let is_running = job.running_since.is_some();
+        let (start, first, pause) = if !is_running {
+            let (start, first) = self.first_start(machine, job, 0.0);
+            (start, first, 0.0)
+        } else if other_rounds > 0.0 {
+            // Nobody interrupts its round. But before the next one, those that come first
+            // may get the machine.
+            let (goes_on, first) = self.first_start(machine, job, round);
+            (0.0, first, goes_on - round)
+        } else {
+            (0.0, None, 0.0)
+        };
+        let is_known =
+            job.rest.work_on(machine).is_some() && first.is_none_or(|it| self.places[&it].is_known);
+        let after = first.filter(|_| !is_running).map(|number| {
+            let comes_later = self.jobs[&number].precedence < job.precedence;
+            if comes_later { Before::RoundOf(number) } else { Before::Job(number) }
+        });
+
+        let goes_on = start + round + pause;
+        let mut neighbours = self.neighbours(machine, job, start, start + round);
+        neighbours.extend(self.neighbours(machine, job, goes_on, goes_on + other_rounds));
+        let beside = neighbours.first().map(|(number, _)| *number);
+        let time_together: f64 = neighbours.iter().map(|(_, seconds)| seconds).sum();
+        let seconds = round + pause + other_rounds + SLOWDOWN * time_together;
+        Place { machine, after, beside, start, seconds, is_known }
+    }
+
+    /// When there is room for a job on a machine, from this moment on, and which other one
+    /// has to end there first.
+    fn first_start(&self, machine: NodeId, job: &WholeJob, from: f64) -> (f64, Option<u32>) {
         let there = || self.places.iter().filter(|(_, place)| place.machine == machine);
         let ends = there().map(|(number, place)| (place.end(), Some(*number)));
-        let mut starts: Vec<_> = ends.chain([(0.0, None)]).collect();
+        let mut starts: Vec<_> =
+            ends.filter(|(end, _)| *end >= from).chain([(from, None)]).collect();
         starts.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let is_possible = |start: f64| {
             // Those that still have to start count too. Otherwise small jobs would go
             // first, and one that needs much room could wait forever.
             let others = there().filter(|(_, place)| place.end() > start).map(|(other, _)| *other);
-            job.running_since.is_some() || self.is_there_room(machine, job, others)
+            self.is_there_room(machine, job, others)
         };
         // Once all of them have ended there is room.
-        let (start, after) = starts.into_iter().find(|(start, _)| is_possible(*start)).unwrap();
-        let is_known =
-            job.rest.work_on(machine).is_some() && after.is_none_or(|it| self.places[&it].is_known);
-
-        let alone = self.seconds_on(machine, job);
-        let neighbours = self.neighbours(machine, job, start, start + alone);
-        let beside = neighbours.first().map(|(number, _)| *number);
-        let time_together: f64 = neighbours.iter().map(|(_, seconds)| seconds).sum();
-        let seconds = alone + SLOWDOWN * time_together;
-        Place { machine, after, beside, start, seconds, is_known }
+        starts.into_iter().find(|(start, _)| is_possible(*start)).unwrap()
     }
 
     /// The jobs that would slow this one down on a machine, if it ran there from `start`
@@ -411,13 +512,13 @@ impl Plan<'_> {
             && !(uses_gpu(job, machine) && others.iter().any(|other| uses_gpu(other, machine)))
     }
 
-    /// How many seconds a machine needs for the rest of a job, once it has started, and
-    /// if nothing else runs there.
-    fn seconds_on(&self, machine: NodeId, job: &WholeJob) -> f64 {
+    /// How many seconds a machine needs for the next round of a job, or for the rest of the
+    /// one that is running, and then for all the others, if nothing else runs there.
+    fn seconds_on(&self, machine: NodeId, job: &WholeJob) -> (f64, f64) {
         let (rest, choice) = (&job.rest, &job.rest.choices[&machine]);
         let Some(offer) = choice.offer.as_ref().filter(|offer| offer.share > 0.0) else {
             // Nobody knows, or it has no time for us. So it comes after all others.
-            return f64::INFINITY;
+            return (f64::INFINITY, 0.0);
         };
         let usual_work = self.usual_work / f64::from(rest.rounds);
         let work = rest.work_on(machine).unwrap_or(usual_work);
@@ -425,7 +526,7 @@ impl Plan<'_> {
         let passed = job.running_since.map_or(0.0, |since| (self.now - since).as_secs_f64());
         // A round that takes longer than expected may end at any moment.
         let this_round = (choice.seconds_to_begin + round - passed).max(0.0);
-        this_round + f64::from(rest.rounds_left.saturating_sub(1)) * round
+        (this_round, f64::from(rest.rounds_left.saturating_sub(1)) * round)
     }
 }
 
@@ -488,7 +589,12 @@ mod tests {
             work,
             choices: choices.collect(),
         };
-        WholeJob { rest, home: None, running_since: None }
+        WholeJob { precedence: 0, rest, home: None, running_since: None }
+    }
+
+    /// The same job, but its owner has put it before all those with less precedence.
+    fn first(precedence: u32, job: WholeJob) -> WholeJob {
+        WholeJob { precedence, ..job }
     }
 
     fn on(machine: u8, job: WholeJob) -> WholeJob {
@@ -504,12 +610,19 @@ mod tests {
         (1..).zip(jobs).collect()
     }
 
-    /// For each job, its machine and the job that has to end first.
+    /// For each job, its machine and the job that has to end there first, or at least the
+    /// round of it that is running.
     fn plan(jobs: Vec<WholeJob>) -> Vec<(u8, Option<u32>)> {
         let jobs = numbered(jobs);
         let plan = Plan::of(&jobs, someone(LAPTOP));
         let number = |machine| (0..9).find(|number| someone(*number) == machine).unwrap();
-        plan.places.values().map(|place| (number(place.machine), place.after)).collect()
+        let after = |place: &Place| place.after.map(number_in);
+        plan.places.values().map(|place| (number(place.machine), after(place))).collect()
+    }
+
+    fn number_in(before: Before) -> u32 {
+        let (Before::Job(number) | Before::RoundOf(number)) = before;
+        number
     }
 
     /// When each of the jobs ends, in seconds.
@@ -767,11 +880,11 @@ mod tests {
         for (number, other) in others {
             dispatcher.update(*number, Some((*other).clone()), us);
         }
-        let (places, choice) = dispatcher.places_for(number, job.rest.clone(), us);
+        let (places, choice) = dispatcher.places_for(number, job.precedence, job.rest.clone(), us);
         let number_of = |machine| (0..9).find(|number| someone(*number) == machine).unwrap();
-        let places = places.iter();
-        let places = places.map(|place| (number_of(place.machine), place.after, place.end()));
-        (places.collect(), choice.map(number_of))
+        let seen =
+            |place: &Place| (number_of(place.machine), place.after.map(number_in), place.end());
+        (places.iter().map(seen).collect(), choice.map(number_of))
     }
 
     #[test]
@@ -823,5 +936,78 @@ mod tests {
         // But what has begun does not wait for anyone.
         let begun = on(PC, ready);
         assert_eq!(plan(vec![asking, begun]), [(PC, None)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_comes_first_waits_only_for_the_round_that_is_running() {
+        // Each round takes 10 seconds.
+        let training = training(Some(10.0), &[(PC, 1.0)]);
+        let jobs = vec![running_on(PC, training.clone()), training.clone(), first(1, training)];
+        assert_eq!(plan(jobs.clone()), [(PC, None), (PC, Some(1)), (PC, Some(1))]);
+        let numbered = numbered(jobs.clone());
+        let places = Plan::of(&numbered, someone(LAPTOP)).places;
+        assert_eq!(places[&2].after, Some(Before::Job(1)));
+        assert_eq!(places[&3].after, Some(Before::RoundOf(1)));
+        // The one that is running stops for 100 seconds after this round.
+        assert_eq!(ends_of(jobs), [200.0, 300.0, 110.0]);
+    }
+
+    #[test]
+    fn whoever_gives_way_goes_on_there_unless_it_ends_much_earlier_elsewhere() {
+        // On the pc it takes 10 seconds, after the 10 of the one that comes first.
+        for (seconds, goes_to) in [(11.0, (PC, Some(2))), (9.0, (LAPTOP, None))] {
+            let speeds = [(LAPTOP, 100.0 / seconds), (PC, 10.0)];
+            let gives_way = on(PC, training(Some(10.0), &speeds));
+            let comes_first = first(1, training(Some(10.0), &[(PC, 10.0)]));
+            let places = plan(vec![gives_way.clone(), comes_first.clone()]);
+            assert_eq!(places, [goes_to, (PC, None)], "{seconds}");
+            // It never leaves in the middle of a round.
+            let running = WholeJob { running_since: Some(Instant::now()), ..gives_way };
+            assert_eq!(plan(vec![running, comes_first]), [(PC, None), (PC, Some(1))]);
+        }
+    }
+
+    #[test]
+    fn whoever_comes_first_stops_nobody_if_there_is_room_for_both() {
+        let small = half(training(Some(10.0), &[(PC, 1.0)]));
+        let running = running_on(PC, small.clone());
+        assert_eq!(plan(vec![running.clone(), first(1, small.clone())]), [(PC, None); 2]);
+        // With three of them, only the last one has to stop.
+        let jobs = vec![running.clone(), running, first(1, small)];
+        assert_eq!(plan(jobs), [(PC, None), (PC, None), (PC, Some(1))]);
+    }
+
+    #[test]
+    fn the_last_one_that_was_put_first_comes_before_all_others() {
+        let training = training(None, &[(PC, 1.0)]);
+        let jobs = [0, 1, 1, 2].map(|precedence| first(precedence, training.clone()));
+        let after = [Some(3), Some(4), Some(2), None].map(|after| (PC, after));
+        assert_eq!(plan(jobs.to_vec()), after);
+    }
+
+    #[test]
+    fn whoever_comes_first_chooses_before_anyone_else_goes_on() {
+        let training = training(None, &[(LAPTOP, 1.0), (PC, 2.0)]);
+        let mut asking = first(1, training.clone());
+        asking.rest.is_asking = true;
+        let begun = on(PC, training.clone());
+        assert_eq!(plan(vec![begun, training.clone(), asking.clone()]), []);
+        // Nobody interrupts a round.
+        assert_eq!(plan(vec![running_on(PC, training), asking]), [(PC, None)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_owner_sees_what_changes_if_a_training_comes_first() {
+        // The pc needs 10 seconds for it, and the laptop 100.
+        let job = training(Some(10.0), &[(LAPTOP, 1.0), (PC, 10.0)]);
+        // But now the pc is busy for 200, and for 20 with this round. Another job is about
+        // to start on the laptop, where it needs 50.
+        let long = running_on(PC, training(Some(200.0), &[(PC, 10.0)]));
+        let other = training(Some(5.0), &[(LAPTOP, 1.0)]);
+        let others = [(1, &long), (2, &other)];
+        let last = vec![(LAPTOP, Some(2), 150.0), (PC, Some(1), 210.0)];
+        assert_eq!(places_of(3, &job, &others), (last, Some(LAPTOP)));
+        let after_a_round = vec![(PC, Some(1), 30.0), (LAPTOP, None, 100.0)];
+        assert_eq!(places_of(3, &first(1, job), &others), (after_a_round, Some(PC)));
     }
 }

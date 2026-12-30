@@ -159,17 +159,20 @@ struct Subject {
     path: PathBuf,
     /// How many units our owner wants, if not those of the manifest.
     units: Option<u32>,
+    /// Whether it would come before their other jobs.
+    #[serde(default)]
+    first: bool,
 }
 
 /// What each machine could do for a job.
 async fn show_candidates(
     State(node): State<Arc<Node>>,
-    Query(Subject { job, path, units }): Query<Subject>,
+    Query(Subject { job, path, units, first }): Query<Subject>,
 ) -> Result<Json<Candidates>, Refusal> {
     let find = async {
         match job {
             Some(number) => candidates::for_job(&node, &*node.jobs.find(number)?).await,
-            None => candidates::for_manifest(&node, &path, units).await,
+            None => candidates::for_manifest(&node, &path, units, first).await,
         }
     };
     find.await.map(Json).map_err(refuse)

@@ -1,6 +1,6 @@
 // The section with the jobs that our owner has sent.
 
-import { button, find, make, show } from "./draw.js";
+import { button, find, make, show, tell } from "./draw.js";
 import { metricsOf, showMetrics } from "./metrics.js";
 import { command } from "./node.js";
 import { askForMachines, askOwner } from "./question.js";
@@ -73,6 +73,7 @@ function buttons(job, status) {
       button("Cancel", () => cancel(job), "text bad"),
       ...details,
       button("Move", () => move(job, status), "text"),
+      job.could_come_first && button("Put first", () => putFirst(job), "text"),
     ];
   }
   if (job.is_done) return [openResults(), ...details, job.rounds && addRounds(job, status)];
@@ -115,6 +116,11 @@ async function move(job, status) {
   });
   if (!machines) return;
   await command({ Move: { job: job.number, on: machines, start_again: hasOneUnit } });
+}
+
+async function putFirst({ number }) {
+  const answer = await command({ PutFirst: { job: number } });
+  tell(answer.join(" "));
 }
 
 /** Without `machines`, it goes on where it was before. */

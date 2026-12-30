@@ -29,9 +29,9 @@ pub struct Report {
     pub rounds: Vec<Vec<UnitState>>,
     /// Missing if the job does not look for it, or has not found it yet.
     pub best: Option<BestRound>,
-    /// The number of the job that has to end before this one can go on, because it
-    /// makes what this one needs, or uses the machine where this one goes.
-    pub waiting_for: Option<u32>,
+    /// What has to end before the job can go on, such as `job 3`, which makes what this
+    /// one needs or uses the machine where this one goes.
+    pub waiting_for: Option<String>,
     /// Missing if nobody can tell, for example because nobody is working on it.
     pub expected_end: Option<Instant>,
     /// The last things that the job said.
@@ -91,8 +91,8 @@ impl Progress {
         self.0.send_modify(|report| report.best = Some(best));
     }
 
-    pub fn show_waiting_for(&self, job: Option<u32>) {
-        self.0.send_modify(|report| report.waiting_for = job);
+    pub fn show_waiting_for(&self, what: Option<String>) {
+        self.0.send_modify(|report| report.waiting_for = what);
     }
 
     pub fn show_expected_end(&self, time: Option<Instant>) {

@@ -301,6 +301,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::jobs::Options;
     use crate::jobs::tests::TRAINING;
     use crate::progress::UnitState;
     use crate::quantity::Size;
@@ -350,7 +351,7 @@ mod tests {
         fn job(&self, number: u32, rounds_done: u32) -> Job {
             let (path, results) = (self.path("job.toml"), self.path(&format!("results/{number}")));
             let manifest = Manifest::read(&path).unwrap();
-            let job = Job::new(number, path, manifest, results, BTreeSet::new());
+            let job = Job::new(number, path, manifest, results, Options::default());
             for round in 0..rounds_done {
                 job.progress.show_units(round, vec![UnitState::DoneBy(someone(1)); 2]);
             }

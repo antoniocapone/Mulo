@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::progress::End;
 
 use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, wait_until};
@@ -20,9 +20,8 @@ const JOB: Job = Job {
 /// is refused.
 async fn send(laptop: &SimulatedNode, manifest: &Path, folder: &Path) -> Result<String, String> {
     let (manifests, results) = (vec![manifest.into()], Some(folder.into()));
-    laptop
-        .command(Request::Submit { manifests, results, on: vec![], units: None, follow: false })
-        .await
+    let submission = Submission { manifests, results, ..Submission::default() };
+    laptop.command(Request::Submit(submission)).await
 }
 
 #[tokio::test]

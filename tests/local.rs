@@ -5,7 +5,6 @@
 //!
 //!     cargo test --test local -- --ignored
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -119,7 +118,7 @@ impl TestNode {
     }
 
     fn start_job(&self, manifest: &Path) -> Arc<jobs::Job> {
-        jobs::start(&self.node, manifest, None, BTreeSet::new(), None).unwrap()
+        jobs::start(&self.node, manifest, None, &jobs::Options::default()).unwrap()
     }
 
     /// Runs a job. Returns the folder with its results, or why it failed.

@@ -216,6 +216,8 @@ impl Manifest {
 
     /// Reads and checks a manifest. The paths in it are relative to its folder.
     pub fn read(path: &Path) -> Result<Manifest> {
+        // The folder where the node runs means nothing to our owner.
+        ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
         let text = read_text(path)
             .with_context(|| format!("cannot read the manifest {}", path.display()))?;
         let mut manifest = Manifest::parse(&text)

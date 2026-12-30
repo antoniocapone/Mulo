@@ -15,7 +15,7 @@ use crate::availability::on_the_clock;
 use crate::candidates::{self, Candidate, Candidates};
 use crate::desktop;
 use crate::job::Manifest;
-use crate::jobs;
+use crate::jobs::{self, Options};
 use crate::libraries::LibraryName;
 use crate::load::Detail;
 use crate::log;
@@ -25,6 +25,7 @@ use crate::naming;
 use crate::net::{self, NodeId, fingerprint, line};
 use crate::new_job;
 use crate::node::Node;
+use crate::precedence;
 use crate::progress::End;
 use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
@@ -45,28 +46,14 @@ pub enum Request {
         manifest: PathBuf,
     },
     /// Start some jobs, which go on even if whoever asked for them leaves.
-    Submit {
-        /// In this order, so that each can use what those before it make.
-        manifests: Vec<PathBuf>,
-        /// If this is missing, they go next to the manifest. Two jobs cannot have
-        /// the same place.
-        results: Option<PathBuf>,
-        /// The only machines that may work on it, each as our owner calls it or by
-        /// its fingerprint. If there are none, all may.
-        #[serde(default)]
-        on: Vec<String>,
-        /// Into how many units to split each round, instead of those that the
-        /// manifest says. With a single one, the job is whole.
-        #[serde(default)]
-        units: Option<u32>,
-        /// Whether to show how it goes, until it ends.
-        follow: bool,
-    },
+    Submit(Submission),
     /// Say what each machine could do for a job, before it is submitted.
     ShowCandidates {
         manifest: PathBuf,
         /// The same as when it is submitted.
         units: Option<u32>,
+        #[serde(default)]
+        first: bool,
     },
     ShowJobs,
     Cancel {
@@ -90,6 +77,10 @@ pub enum Request {
         /// Whether a job may begin again from nothing, if this is what it takes.
         #[serde(default)]
         start_again: bool,
+    },
+    /// Let a job come before all others from now on.
+    PutFirst {
+        job: u32,
     },
     /// Show the folder with the results of a job on the screen.
     OpenResults {
@@ -129,6 +120,29 @@ pub enum Request {
     ShowCredits,
 }
 
+/// What our owner says when they send some jobs.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Submission {
+    /// In this order, so that each can use what those before it make.
+    pub manifests: Vec<PathBuf>,
+    /// If this is missing, they go next to the manifest. Two jobs cannot have the same
+    /// place.
+    pub results: Option<PathBuf>,
+    /// The only machines that may work on them, each as our owner calls it or by its
+    /// fingerprint. If there are none, all may.
+    #[serde(default)]
+    pub on: Vec<String>,
+    /// Into how many units to split each round, instead of those that the manifest says.
+    /// With a single one, the job is whole.
+    pub units: Option<u32>,
+    /// Whether they come before all other jobs.
+    #[serde(default)]
+    pub first: bool,
+    /// Whether to show how they go, until they end.
+    #[serde(default)]
+    pub follow: bool,
+}
+
 /// Does what was asked. The answer goes to `listener`, line by line.
 pub async fn carry_out(
     node: &Arc<Node>,
@@ -139,9 +153,9 @@ pub async fn carry_out(
         Request::OpenPage => vec![node.page_address()],
         Request::NewJob { folder } => vec![new_job::make(&folder)?.display().to_string()],
         Request::OpenFiles { manifest } => open_files(&manifest).await?,
-        Request::Submit { manifests, results, on, units, follow } => {
-            let jobs = submit(node, &manifests, results.as_deref(), &on, units)?;
-            if follow {
+        Request::Submit(submission) => {
+            let jobs = submit(node, &submission)?;
+            if submission.follow {
                 for job in &jobs {
                     show_until_the_end(job, listener).await?;
                 }
@@ -149,8 +163,8 @@ pub async fn carry_out(
             }
             jobs.iter().map(|job| format!("job {} has started", job.number)).collect()
         }
-        Request::ShowCandidates { manifest, units } => {
-            show_candidates(node, &manifest, units).await?
+        Request::ShowCandidates { manifest, units, first } => {
+            show_candidates(node, &manifest, units, first).await?
         }
         Request::ShowJobs => show_jobs(node),
         Request::Cancel { job } => cancel(node, job).await?,
@@ -166,6 +180,7 @@ pub async fn carry_out(
             let only_on = naming::find_workers(node, &on)?;
             moving::move_job(node, job, only_on, start_again).await?
         }
+        Request::PutFirst { job } => precedence::put_first(&node.jobs, job)?,
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
         Request::ShowPeers => show_peers(node).await?,
@@ -201,20 +216,26 @@ pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
 }
 
 /// Starts these jobs, one after the other.
-fn submit(
-    node: &Arc<Node>,
-    manifests: &[PathBuf],
-    results: Option<&Path>,
-    on: &[String],
-    units: Option<u32>,
-) -> Result<Vec<Arc<jobs::Job>>> {
-    let only_on = naming::find_workers(node, on)?;
+fn submit(node: &Arc<Node>, submission: &Submission) -> Result<Vec<Arc<jobs::Job>>> {
+    let Submission { manifests, on, first, .. } = submission;
+    let (results, units) = (submission.results.as_deref(), submission.units);
     if manifests.len() > 1 {
         ensure!(results.is_none(), "each job needs a folder of its own: send them one at a time");
-        // Better to know of a mistake before the first of them has started.
-        manifests.iter().try_for_each(|path| Manifest::read_with(path, units).map(drop))?;
     }
-    let start = |manifest: &PathBuf| jobs::start(node, manifest, results, only_on.clone(), units);
+    // Better to know of a mistake before the first of them has started.
+    for path in manifests {
+        let manifest = Manifest::read_with(path, units)?;
+        if *first {
+            precedence::check(&manifest)?;
+        }
+    }
+    let precedence = if *first { precedence::next(&node.jobs) } else { 0 };
+    let options = Options { only_on: naming::find_workers(node, on)?, units, precedence };
+    let start = |manifest: &PathBuf| {
+        let job = jobs::start(node, manifest, results, &options)?;
+        precedence::bring_along(&node.jobs, &job)?;
+        Ok(job)
+    };
     manifests.iter().map(start).collect()
 }
 
@@ -222,8 +243,9 @@ async fn show_candidates(
     node: &Arc<Node>,
     manifest: &Path,
     units: Option<u32>,
+    first: bool,
 ) -> Result<Vec<String>> {
-    let candidates = candidates::for_manifest(node, manifest, units).await?;
+    let candidates = candidates::for_manifest(node, manifest, units, first).await?;
     let choice = describe_choice(&candidates);
     let show = |machine: &Candidate| format!("{:<20} {}", machine.name, machine.words);
     let notes = candidates.notes.iter().chain([&choice]).map(|note| format!("\n{note}"));

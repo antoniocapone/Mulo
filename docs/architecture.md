@@ -152,6 +152,10 @@ owner. Every time that something changes, it makes one `Plan` for all of them:
    for both, and never on the same GPU. As they [slow each other
    down](measurements.md#several-trainings-at-once), a free machine is often better.
 
+If our owner has put some jobs first, as [precedence.rs](../src/precedence.rs)
+explains, the plan does this for them alone, and only then for the others. Of those
+others it keeps only the rounds that are running, because nobody interrupts them.
+
 How long a job takes follows from how much work it is, from the speed of the machine
 and our part of its time, and from the files that have to travel, if anyone has ever
 measured the line. [experience.rs](../src/experience.rs) knows how much work it is:

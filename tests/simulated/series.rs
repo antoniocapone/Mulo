@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::jobs;
 use mulo::progress::End;
 
@@ -35,15 +35,7 @@ fn network_of(job: &jobs::Job) -> Vec<u8> {
 
 async fn send(laptop: &SimulatedNode, manifests: &[&PathBuf]) -> Result<String, String> {
     let manifests = manifests.iter().map(|path| path.to_path_buf()).collect();
-    laptop
-        .command(Request::Submit {
-            manifests,
-            results: None,
-            on: vec![],
-            units: None,
-            follow: false,
-        })
-        .await
+    laptop.command(Request::Submit(Submission { manifests, ..Submission::default() })).await
 }
 
 #[tokio::test]
@@ -239,8 +231,8 @@ async fn of_several_jobs_none_starts_if_there_is_a_mistake_in_one() {
 
     let (manifests, results) =
         (vec![train.clone(), train.clone()], Some(train.with_file_name("a")));
-    let request = Request::Submit { manifests, results, on: vec![], units: None, follow: false };
-    let error = laptop.command(request).await.unwrap_err();
+    let submission = Submission { manifests, results, ..Submission::default() };
+    let error = laptop.command(Request::Submit(submission)).await.unwrap_err();
     assert!(error.contains("each job needs a folder of its own"), "{error}");
 }
 
@@ -250,14 +242,9 @@ async fn whoever_sends_several_jobs_hears_how_all_of_them_go() {
     let three_seconds = Job { run: r#"["train", "2000"]"#, ..TRAINING };
     let train = laptop.write_manifest(three_seconds);
     let next = write_next_to(&train, "job.toml/state");
-    let request = Request::Submit {
-        manifests: vec![train, next],
-        results: None,
-        on: vec![],
-        units: None,
-        follow: true,
-    };
-    let shown = laptop.command(request).await.unwrap();
+    let submission =
+        Submission { manifests: vec![train, next], follow: true, ..Submission::default() };
+    let shown = laptop.command(Request::Submit(submission)).await.unwrap();
     let places = ["job 1 goes on even if", "round 2 is done", "job 2 goes on even if", "unit 0 on"]
         .map(|text| shown.rfind(text).unwrap_or_else(|| panic!("no {text:?} in {shown}")));
     assert!(places.is_sorted(), "{shown}");

@@ -20,6 +20,7 @@ these choices.
 | The author of a job says which data to divide, with a pattern such as `pictures/*` | A node does not know what a job computes, so it cannot tell what each unit is going to read |
 | The machines for a job are chosen when it is sent, not in its manifest | Names of machines only mean something on one network, while a manifest can be given to anyone |
 | A job that only one machine at a time can do goes where it ends first, and waits for those that were sent there before | A fast machine may be done with three of them before a slow one is done with one. If they took turns there, the first ones would end later, and the last one no sooner |
+| Its owner can put one before the others, but it waits for the round that is running | A training of five minutes should not wait for one that takes all night. But a round that is interrupted is lost, and it may have been nearly done |
 | Such a job moves only between two rounds, and only if elsewhere the rest takes less than half the time | We can only guess how fast a machine will be with a job that it has never done. If a small gain were enough, jobs would jump back and forth, and their files with them |
 | How long a job takes is guessed from the last time that the same manifest was sent, until its own first round is over | A node does not know what a job computes, but whoever trains a network sends it again and again, with small changes |
 | A job stays where it is if it would have to wait on the machine that its owner moves it to | The round that is running would be lost for nothing. Whoever wants this all the same can cancel the job, and resume it there |
@@ -78,5 +79,3 @@ these choices.
   machine is taken back, it goes on until then, and only then starts elsewhere.
 - **Choosing a machine by the memory of its GPU.** A manifest does not say how much
   of it a job needs.
-- **Changing the order of jobs that wait for the same machine.** They go in the
-  order in which they were sent.

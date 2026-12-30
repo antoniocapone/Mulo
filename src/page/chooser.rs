@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use axum::Json;
 use axum::extract::{Query, State};
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,6 @@ fn look_into(path: &Path) -> Result<Folder> {
 }
 
 fn plan(node: &Node, path: &Path) -> Result<Plan> {
-    ensure!(path.is_absolute(), "write the whole path of the manifest, from /");
     let Sources { manifest, waits_for, .. } =
         inputs::find(&node.jobs.list(), Manifest::read(path)?, None)?;
     Ok(Plan {

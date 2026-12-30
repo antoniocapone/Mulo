@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use mulo::job::Manifest;
 use mulo::jobs;
 
@@ -26,9 +26,8 @@ async fn send(
     units: Option<u32>,
 ) -> Result<Arc<jobs::Job>, String> {
     let manifests = vec![manifest.to_owned()];
-    let request =
-        Request::Submit { manifests, results: None, on: Vec::new(), units, follow: false };
-    laptop.command(request).await?;
+    let submission = Submission { manifests, units, ..Submission::default() };
+    laptop.command(Request::Submit(submission)).await?;
     Ok(laptop.node.jobs.list().pop().unwrap())
 }
 
@@ -111,9 +110,8 @@ async fn whoever_resumes_a_training_can_split_the_rest_in_another_way() {
 async fn units_that_do_not_depend_on_each_other_are_not_split_in_another_way() {
     let laptop = Machine::named("laptop").start().await;
     let manifests = [TRAINING, INDEPENDENT].map(|job| laptop.write_manifest(job)).to_vec();
-    let request =
-        Request::Submit { manifests, results: None, on: vec![], units: Some(1), follow: false };
-    let error = laptop.command(request).await.unwrap_err();
+    let submission = Submission { manifests, units: Some(1), ..Submission::default() };
+    let error = laptop.command(Request::Submit(submission)).await.unwrap_err();
     assert!(error.contains("only a job with rounds can be split"), "{error}");
     assert!(laptop.node.jobs.list().is_empty(), "not even the first of them has started");
 }

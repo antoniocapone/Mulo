@@ -103,6 +103,27 @@ elsewhere the rest takes less than half the time. If its machine is switched off
 or taken back, it goes on elsewhere from its last whole round. But if you have
 chosen that machine, it waits for it.
 
+## Let a job come first
+
+Trainings that want the same machine go in the order in which you sent them. So one
+that takes all night would keep another waiting that takes five minutes. Put the
+short one first, when you send it or later:
+
+    mulo submit short.toml --first
+    mulo first 14
+
+It starts as soon as the round that is running there is over. A round is never
+interrupted, because it would be lost. Then the long training goes on from that
+round, on the same machine, unless it ends much earlier elsewhere. To see what this
+changes before you send a job, use `mulo where short.toml --first`.
+
+If job 14 needs the results of another job, that one comes first too. Of several that
+you put first, the last one wins. This is only about your own jobs, not about those
+of your friends, and only about jobs that one machine at a time does: the units of
+the others run next to each other, so nobody waits.
+
+In the page, the button Put first does the same for a job that waits.
+
 ## If the machines do not find each other
 
 There is no port to open. A firewall only has to let mDNS through, as `ufw`

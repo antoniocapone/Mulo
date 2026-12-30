@@ -5,6 +5,7 @@
 //! Not even the end of the node is the end of its jobs: when it starts again,
 //! they go on.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::iter;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,8 @@ pub struct Job {
     pub units: Option<u32>,
     /// The jobs whose results it needs. Once they are done it can start.
     pub waits_for: BTreeSet<u32>,
+    /// Those with a larger one come first. Our owner can change it at any moment.
+    pub precedence: watch::Sender<u32>,
     /// How many rounds were done when our owner last resumed it. From there on it has
     /// all its patience again.
     pub resumed_at: u32,
@@ -68,6 +71,18 @@ pub struct Job {
     pub sent_at: Option<Instant>,
     /// How it has to end, if it was asked to stop.
     stop: SetOnce<End>,
+}
+
+/// What our owner can say about a job when they send it, besides what is in its manifest.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// The only machines that may work on it. If there are none, all may.
+    pub only_on: BTreeSet<NodeId>,
+    /// How many units they want in each round, if not those of the manifest.
+    pub units: Option<u32>,
+    /// Of the jobs that want the same machine, those with a larger one come first. It is 0
+    /// for those that have to wait like any other.
+    pub precedence: u32,
 }
 
 /// Where the results go, unless our owner says otherwise: to the first of these
@@ -96,18 +111,17 @@ pub fn start(
     node: &Arc<Node>,
     path: &Path,
     results: Option<&Path>,
-    only_on: BTreeSet<NodeId>,
-    units: Option<u32>,
+    options: &Options,
 ) -> Result<Arc<Job>> {
-    // The folder where the node runs means nothing to our owner.
-    let are_whole = path.is_absolute() && results.is_none_or(Path::is_absolute);
-    ensure!(are_whole, "write the whole path of the manifest and of the results, from /");
-    let sources = inputs::find(&node.jobs.list(), Manifest::read_with(path, units)?, None)?;
+    let manifest = Manifest::read_with(path, options.units)?;
+    let is_whole = results.is_none_or(Path::is_absolute);
+    ensure!(is_whole, "write the whole path of the folder for the results, from /");
+    let sources = inputs::find(&node.jobs.list(), manifest, None)?;
     let folder = match results {
         Some(chosen) => create_chosen_folder(&node.jobs, chosen)?,
         None => create_usual_folder(&node.jobs, path, &sources.manifest.job.name)?,
     };
-    let job = node.jobs.add(path, sources, &folder, only_on, units);
+    let job = node.jobs.add(path, sources, &folder, options);
     let job = job.inspect_err(|_| saving::delete_folder_if_empty(&folder))?;
     if results.is_none() {
         mention_earlier_attempts(&node.jobs, &job);
@@ -325,8 +339,7 @@ impl Jobs {
         path: &Path,
         sources: Sources,
         results: &Path,
-        only_on: BTreeSet<NodeId>,
-        units: Option<u32>,
+        options: &Options,
     ) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         while list.len() >= MOST_JOBS
@@ -336,7 +349,7 @@ impl Jobs {
             list.remove(oldest);
         }
         let Sources { manifest, waits_for, news } = sources;
-        let number = self.diary.add(path, &manifest, results, &only_on, units, &waits_for)?;
+        let number = self.diary.add(path, &manifest, results, &waits_for, options)?;
         list.push(Arc::new(self.diary.job(number)?.sent_now(news)));
         Ok(list.last().unwrap().clone())
     }
@@ -352,6 +365,14 @@ impl Jobs {
         self.diary.choose_machines(job.number, &only_on)?;
         job.progress.tell(news);
         job.only_on.send_replace(only_on);
+        Ok(())
+    }
+
+    /// From now on, a job that has not ended comes before all those with less precedence.
+    pub fn give_precedence(&self, job: &Job, precedence: u32) -> Result<()> {
+        self.diary.give_precedence(job.number, precedence)?;
+        job.progress.tell("this job comes before the others from now on".into());
+        job.precedence.send_replace(precedence);
         Ok(())
     }
 
@@ -381,7 +402,9 @@ impl Jobs {
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
         let Sources { manifest, waits_for, news } = inputs::find(&list, manifest, Some(number))?;
         let only_on = only_on.unwrap_or_else(|| job.only_on());
-        self.diary.start_again(number, &manifest, &only_on, units, &waits_for)?;
+        // Whatever it came before when it was sent may have ended long ago.
+        let options = Options { only_on, units, precedence: 0 };
+        self.diary.start_again(number, &manifest, &waits_for, &options)?;
         list[place] = Arc::new(self.diary.job(number)?.sent_now(news));
         Ok(list[place].clone())
     }
@@ -403,16 +426,17 @@ impl Job {
         path: PathBuf,
         manifest: Manifest,
         results: PathBuf,
-        only_on: BTreeSet<NodeId>,
+        options: Options,
     ) -> Job {
         Job {
             number,
             path,
             manifest,
             results,
-            only_on: watch::Sender::new(only_on),
-            units: None,
+            only_on: watch::Sender::new(options.only_on),
+            units: options.units,
             waits_for: BTreeSet::new(),
+            precedence: watch::Sender::new(options.precedence),
             resumed_at: 0,
             progress: Progress::default(),
             sent_at: None,
@@ -435,6 +459,12 @@ impl Job {
     /// Whether our owner lets this machine work on the job.
     pub fn may_run_on(&self, worker: NodeId) -> bool {
         includes(&self.only_on.borrow(), worker)
+    }
+
+    /// Whether this job comes before another one, if both want the same machine.
+    pub fn comes_before(&self, other: &Job) -> bool {
+        let order = |job: &Job| (Reverse(*job.precedence.borrow()), job.number);
+        order(self) < order(other)
     }
 
     /// Reports every new choice of our owner.
@@ -516,8 +546,8 @@ impl Job {
     /// How it is going, in a few words.
     pub fn describe(&self) -> String {
         let report = self.progress.report();
-        if let (None, Some(other)) = (&report.end, report.waiting_for) {
-            return format!("waiting for job {other}");
+        if let (None, Some(what)) = (&report.end, &report.waiting_for) {
+            return format!("waiting for {what}");
         }
         let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
         let rounds_over = report.rounds_over();
@@ -565,7 +595,7 @@ pub mod tests {
     /// Adds one more job from the same place, which is split into units in this way.
     pub fn add_to(jobs: &Jobs, work: &str) -> Arc<Job> {
         let (path, results) = (Path::new("/job.toml"), Path::new("/results"));
-        jobs.add(path, alone(manifest(work)), results, BTreeSet::new(), None).unwrap()
+        jobs.add(path, alone(manifest(work)), results, &Options::default()).unwrap()
     }
 
     /// What becomes of a job that needs nothing from others.
@@ -603,7 +633,7 @@ pub mod tests {
         let resume = |before: &str, now: &str| {
             let results = Path::new("/results");
             let sources = alone(manifest(before));
-            let job = jobs.add(&path, sources, results, BTreeSet::new(), None).unwrap();
+            let job = jobs.add(&path, sources, results, &Options::default()).unwrap();
             let state = UnitFile { path: "state".into(), hash: "0".repeat(64).parse()?, size: 1 };
             for round in 0..3 {
                 let units = [(crate::round::tests::someone(1), 1.0); 2];

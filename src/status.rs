@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{DateTime, Local};
@@ -20,6 +21,7 @@ use crate::metrics;
 use crate::net::speed::Meter;
 use crate::net::{NodeId, Problem, fingerprint};
 use crate::node::Node;
+use crate::precedence;
 use crate::progress::{End, UnitState};
 use crate::quantity::{Hours, Size, TimeSpan};
 use crate::queue::UnitOfOthers;
@@ -186,6 +188,8 @@ pub struct JobStatus {
     pub units_per_round: u32,
     /// The only machines that may work on it. If there are none, all may.
     pub only_on: Vec<ChosenMachine>,
+    /// Whether it has to wait for others now, and our owner could put it before them.
+    pub could_come_first: bool,
     /// Who got each unit of the rounds that have started.
     pub units: Vec<Vec<Option<Assignment>>>,
     /// The best round so far, in words, if the job looks for it.
@@ -218,7 +222,7 @@ pub struct Assignment {
 /// Collects everything. What a job said may be long, so only one of them is
 /// quoted in full.
 pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
-    let latest_first = node.jobs.list().into_iter().rev();
+    let jobs = node.jobs.list();
     Ok(Status {
         name: node.name(),
         fingerprint: fingerprint(node.id),
@@ -228,7 +232,8 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
         wishes: wishes(node)?,
         guests: guests(node),
         peers: peers(node)?,
-        jobs: latest_first.map(|job| job_status(node, &job, lines_of)).collect(),
+        // The latest comes first.
+        jobs: jobs.iter().rev().map(|job| job_status(node, &jobs, job, lines_of)).collect(),
     })
 }
 
@@ -372,7 +377,7 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
     names.into_iter().map(describe).collect()
 }
 
-fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
+fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) -> JobStatus {
     let state = job.describe();
     let chosen =
         |id: &NodeId| ChosenMachine { name: node.name_of(*id), fingerprint: fingerprint(*id) };
@@ -397,6 +402,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         rounds: job.manifest.has_rounds().then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),
         only_on: job.only_on().iter().map(chosen).collect(),
+        could_come_first: precedence::could_come_first(jobs, job),
         units: assignments(node, &units),
         best: best.map(|best| best.to_string()),
         last_line,

@@ -121,7 +121,7 @@ pub async fn wait_for_others(node: &Node, job: &Job) -> Result<()> {
         let other = node.jobs.find(*number)?;
         if !other.has_ended() {
             job.progress.tell(format!("waiting for job {number}, {}", other.manifest.job.name));
-            job.progress.show_waiting_for(Some(*number));
+            job.progress.show_waiting_for(Some(format!("job {number}")));
         }
         let end = other.progress.wait_for_the_end().await;
         if end == End::Interrupted {

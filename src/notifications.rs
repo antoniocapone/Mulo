@@ -56,17 +56,16 @@ fn news_about(job: &Job) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use tokio::time::{Instant, advance};
 
     use super::*;
+    use crate::jobs::Options;
     use crate::jobs::tests::{TRAINING, manifest};
 
     /// A job that ended in this way.
     fn job_with(end: End) -> Job {
         let job = manifest(TRAINING);
-        let job = Job::new(3, "/job.toml".into(), job, "/results/job".into(), BTreeSet::new());
+        let job = Job::new(3, "/job.toml".into(), job, "/results/job".into(), Options::default());
         job.progress.end(end);
         job
     }

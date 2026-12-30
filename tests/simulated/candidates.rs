@@ -37,7 +37,17 @@ const MULO_CHOOSES_PC: &str = "Mulo would choose pc now. To choose by yourself, 
 
 /// What the terminal shows about each machine, and then below.
 async fn candidates(laptop: &SimulatedNode, manifest: &Path, units: Option<u32>) -> Vec<String> {
-    let request = Request::ShowCandidates { manifest: manifest.to_owned(), units };
+    candidates_if(laptop, manifest, units, false).await
+}
+
+/// The same, for a job that comes before the others if it is the `first`.
+async fn candidates_if(
+    laptop: &SimulatedNode,
+    manifest: &Path,
+    units: Option<u32>,
+    first: bool,
+) -> Vec<String> {
+    let request = Request::ShowCandidates { manifest: manifest.to_owned(), units, first };
     let answer = laptop.command(request).await.unwrap();
     // The names are in a column of their own.
     let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -136,6 +146,20 @@ async fn a_machine_that_is_busy_with_our_jobs_says_with_which() {
     let on_the_pc = candidates(&laptop, &known, None).await.remove(0);
     let expected = format!("pc after job {}, done in about ", first.number);
     assert!(on_the_pc.starts_with(&expected), "{on_the_pc}");
+}
+
+#[tokio::test]
+async fn an_owner_sees_how_soon_a_job_would_start_if_it_came_first() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine::fast("pc").start().await;
+    introduce(&laptop, &pc).await;
+    let new = laptop.write_manifest(TRAINING);
+    let long = keep_busy(&laptop, "pc", ENDLESS).await.number;
+    let as_fast = "20 times as fast as this machine";
+    let last = format!("pc after job {long}, {as_fast}");
+    assert_eq!(candidates_if(&laptop, &new, None, false).await[0], last);
+    let first = format!("pc after the round of job {long} that is running, {as_fast}");
+    assert_eq!(candidates_if(&laptop, &new, None, true).await[0], first);
 }
 
 #[tokio::test]

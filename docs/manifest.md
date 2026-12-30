@@ -262,8 +262,8 @@ same time. Your script has to take care of three things, as
   less. Whole numbers, such as a count of steps, are those of the first unit.
 
 A round lasts as long as its slowest unit, so ask for as many units as you have
-machines of similar speed. A machine that would only keep the others waiting,
-such as a laptop next to a GPU, gets nothing to do.
+machines of similar speed. Then each of them gets one. A machine that would only
+keep the others waiting, such as a laptop next to a GPU, gets nothing to do.
 
 More machines do not mean more steps: the average only makes each step more
 reliable, because more data went into it. That pays when one machine cannot see

@@ -82,6 +82,21 @@ impl Round {
         left > 0.0 && done_meanwhile < running + left
     }
 
+    /// Which of these machines, each with its speed, would be the first to finish one
+    /// more unit. Returns its position.
+    ///
+    /// Units that run side by side slow each other down. So a machine shares its speed
+    /// among them, and the next unit goes there only if no other one is faster alone.
+    pub fn fastest_of(&self, machines: impl Iterator<Item = (NodeId, f64)>) -> Option<usize> {
+        let speed_for_one_more = |(worker, speed): (NodeId, f64)| {
+            let units = self.runs().filter(|run| run.worker == worker).count();
+            speed / (units + 1) as f64
+        };
+        let speeds = machines.map(speed_for_one_more).enumerate();
+        // The first counts if several are as fast.
+        speeds.min_by(|(_, a), (_, b)| b.total_cmp(a)).map(|(position, _)| position)
+    }
+
     /// Picks the next unit for a machine of this speed. Better one of those that
     /// it `knows` from an earlier round, because it already has their files.
     pub fn hand_out(&mut self, worker: NodeId, speed: f64, knows: &BTreeSet<u32>) -> Option<u32> {
@@ -302,6 +317,28 @@ pub mod tests {
         round.hand_out(someone(2), 90.0, &NOTHING).unwrap();
         assert!(round.has_work_for(80.0), "the others are busy for almost as long");
         assert!(!round.has_work_for(40.0), "the others are done with everything before it");
+    }
+
+    /// Deals the units of a round to machines with these speeds, each with room for all
+    /// of them. Returns how many each one gets.
+    fn deal(units: u32, speeds: &[f64]) -> Vec<usize> {
+        let mut round = round_of(units);
+        let machines = || (1..).map(someone).zip(speeds.iter().copied());
+        for _ in 0..units {
+            let (worker, speed) = machines().nth(round.fastest_of(machines()).unwrap()).unwrap();
+            round.hand_out(worker, speed, &NOTHING).unwrap();
+        }
+        let units_of = |who| round.runs().filter(|run| run.worker == who).count();
+        machines().map(|(who, _)| units_of(who)).collect()
+    }
+
+    #[test]
+    fn a_machine_gets_one_more_unit_only_if_no_other_would_do_it_sooner() {
+        assert_eq!(deal(2, &[1.0, 1.0]), [1, 1]);
+        assert_eq!(deal(2, &[1.9, 1.0]), [1, 1], "side by side they would take longer");
+        assert_eq!(deal(2, &[2.1, 1.0]), [2, 0], "the slow one would keep everybody waiting");
+        assert_eq!(deal(5, &[1.0, 1.5, 0.9]), [2, 2, 1]);
+        assert_eq!(deal(3, &[1.0]), [3], "there is no other");
     }
 
     #[test]

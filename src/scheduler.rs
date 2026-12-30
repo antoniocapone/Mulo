@@ -345,8 +345,9 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Gives a unit to each worker that is ready, the fastest first. Turns
-    /// that are not needed are dropped, which frees the worker.
+    /// Gives units to the workers that are ready, always the next one to whoever would
+    /// be the first to finish it. Turns that are not needed are dropped, which frees the
+    /// worker.
     fn hand_out_units(&mut self, current: &mut CurrentRound) {
         let is_early = Instant::now() < current.started + TIME_TO_ANSWER;
         if is_early && self.team.is_waiting_for_turns() {
@@ -354,9 +355,10 @@ impl Scheduler {
         }
         let mut turns = std::mem::take(&mut current.granted);
         turns.retain(|turn| self.team.is_welcome(turn.worker));
-        turns.sort_by(|a, b| b.machine.speed.total_cmp(&a.machine.speed));
-        for turn in turns {
-            let (worker, speed) = (turn.worker, turn.machine.speed);
+        let speed_of = |turn: &GrantedTurn| (turn.worker, turn.machine.speed);
+        while let Some(next) = current.round.fastest_of(turns.iter().map(speed_of)) {
+            let turn = turns.remove(next);
+            let (worker, speed) = speed_of(&turn);
             let known = self.known_units.entry(worker).or_default();
             // Second opinions come first: the sooner a liar is found, the less
             // there is to do again.

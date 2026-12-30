@@ -8,7 +8,7 @@ use mulo::commands::Request;
 use mulo::job::Manifest;
 use mulo::jobs;
 
-use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, wait_until};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, introduce, wait_until};
 
 /// Each round takes a twentieth of a second.
 const TRAINING: Job = Job {
@@ -50,6 +50,24 @@ async fn the_same_training_can_be_whole_or_split() {
         let recipe = job.results.with_file_name(format!("{name}.recipe/job.toml"));
         assert_eq!(Manifest::read(&recipe).unwrap().units_per_round() as usize, units);
     }
+}
+
+/// Whoever splits a training wants more machines to work on it.
+#[tokio::test]
+async fn the_units_of_a_round_go_to_different_machines() {
+    let laptop = Machine::named("laptop").start().await;
+    let pc = Machine { kind: "pc", ..Machine::named("pc") }.start().await;
+    introduce(&laptop, &pc).await;
+
+    // Each of them has room for all units.
+    let work = TRAINING.work.replace("rounds = 4", "rounds = 10");
+    let job = laptop.start_job(Job { work: &work, ..TRAINING });
+    laptop.wait_for(job.number).await.unwrap();
+    let rounds = &job.progress.report().rounds;
+    let split = rounds.iter().filter(|units| units[0] != units[1]).count();
+    // Now and then a machine may answer too late, if the computer that runs the tests
+    // is slow.
+    assert!(split > 5, "{split} rounds of 10 have run on two machines");
 }
 
 #[tokio::test]

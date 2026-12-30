@@ -68,8 +68,10 @@ among them if the manifest says so. `run_round` in
 the units of a round and collects what comes back. [team.rs](../src/team.rs)
 knows the workers: it asks them for turns, and leaves out those that cannot
 help, or that our owner has not chosen for this job. [round.rs](../src/round.rs)
-knows the units: which ones are done, running or still to do. It prefers to give
-a worker those that it had in earlier rounds, because it already has their
+knows the units: which ones are done, running or still to do. The next one goes to
+the worker that would be the first to finish it. Whoever has one already counts as
+slower, so machines that are almost as fast get one each. A worker gets again the
+units that it had in earlier rounds, if possible, because it already has their
 files. From how long the units and rounds so far have taken,
 [forecast.rs](../src/forecast.rs) works out when the job is going to end.
 

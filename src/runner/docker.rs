@@ -141,8 +141,13 @@ impl DockerRunner {
     }
 
     fn image(&self, name: &str, device: Device) -> Result<&Image> {
-        self.images.get(&(name.to_owned(), device)).with_context(|| {
-            format!("it has no approved image \"{name}\" for the {}", device.name())
+        self.images.get(&(name.to_owned(), device)).with_context(|| match device {
+            Device::Cpu => format!("it has no approved image \"{name}\""),
+            // Its owner may have got it, or what Docker needs to use it, only later.
+            Device::Cuda => format!(
+                "it has no image \"{name}\" for its GPU: its owner can build it with \"mulo \
+                 prepare\""
+            ),
         })
     }
 

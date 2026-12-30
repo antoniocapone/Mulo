@@ -24,10 +24,11 @@ Each conversation has a stream of its own, so many go on at the same time.
 ## An introduction
 
 It says what the node is called, for how long its machine is still lent, how to
-wake it, and which questions it can answer:
+wake it, what it does while others are away, and which questions it can answer:
 
     {"name": "office pc", "lent_for": "10m",
-     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"}, "revision": 2}
+     "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"},
+     "alone": "24h", "revision": 3}
 
 `lent_for` is `null` if no end is in sight, and `"0s"` if the machine is not
 lent now. It is not a time of the day, because the clocks of two machines may
@@ -41,6 +42,10 @@ network card. Here nothing is encrypted, but all that it says is that address,
 which every machine on the same network can see anyway. The code is in
 [waking.rs](../src/net/waking.rs).
 
+`alone` is for how long the machine goes on with [a training whose requester is
+away](#going-on-without-the-requester). If it is `"never"`, or missing, it gets no
+instructions for that.
+
 `revision` grows whenever there is something new to say. A node only says what
 the other one can understand, so machines with different versions of Mulo go on
 working together. Version 0.1.0 says nothing about it, which counts as 0:
@@ -48,7 +53,8 @@ working together. Version 0.1.0 says nothing about it, which counts as 0:
 | Revision | What is new |
 |---|---|
 | 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
-| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended. [A training that goes on without its requester](#going-on-without-the-requester) |
+| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended |
+| 3 | [A training that goes on without its requester](#going-on-without-the-requester) |
 
 ## A whole conversation
 
@@ -167,8 +173,8 @@ the next round is for the requester to hand out, as usual. When something went w
 there, `Rounds` also has the `problem`. The state is only among the results of
 the last round and of the best one, because nobody needs the others.
 
-The worker keeps everything until it hears `Accept`. If the connection is lost
-before, the requester asks again. If it hears `Refuse {reason}`, it forgets the
+The worker keeps everything on its disk until it hears `Accept`, even if it starts
+again. If the connection is lost before, the requester asks again. If it hears `Refuse {reason}`, it forgets the
 training, and so it does if the requester no longer wants it. A job may have been
 cancelled, or gone on elsewhere, while the two could not talk. So a requester asks
 as soon as they are connected, and every time that this changes:
@@ -371,5 +377,5 @@ Nobody can keep the other side waiting forever either:
 - a unit waits for 45 seconds at most while another one receives files;
 - a unit is stopped when it reaches its limits, even if the requester has
   stopped listening;
-- nobody goes on for longer than a day with the training of a requester that does
-  not come back.
+- nobody goes on with the training of a requester that does not come back for longer
+  than the owner of the machine wants. After a month, its results go away.

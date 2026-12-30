@@ -44,6 +44,16 @@ pub enum Hours {
     },
 }
 
+/// For how long a machine goes on with the training of someone who is away: a time such as
+/// `24h`, or `never`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Alone {
+    #[default]
+    Never,
+    For(TimeSpan),
+}
+
 impl Size {
     pub const fn gigabytes(count: u64) -> Size {
         Size(count << 30)
@@ -142,6 +152,19 @@ impl FromStr for Hours {
     }
 }
 
+impl FromStr for Alone {
+    type Err = anyhow::Error;
+
+    fn from_str(text: &str) -> Result<Alone> {
+        match text.trim() {
+            "never" => Ok(Alone::Never),
+            time => time.parse().map(Alone::For).with_context(|| {
+                format!("\"{text}\" is not clear: write never, or a time like 24h")
+            }),
+        }
+    }
+}
+
 fn parse(text: &str, units: &[(&str, u64)]) -> Result<u64> {
     for (name, value) in units {
         if let Some(number) = text.strip_suffix(name) {
@@ -161,6 +184,15 @@ impl fmt::Display for Size {
 impl fmt::Display for TimeSpan {
     fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write_exactly(self.0, &TIME_UNITS, formatter)
+    }
+}
+
+impl fmt::Display for Alone {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Alone::Never => write!(formatter, "never"),
+            Alone::For(time) => write!(formatter, "{time}"),
+        }
     }
 }
 
@@ -203,6 +235,19 @@ impl TryFrom<String> for Hours {
     type Error = anyhow::Error;
     fn try_from(text: String) -> Result<Hours> {
         text.parse()
+    }
+}
+
+impl TryFrom<String> for Alone {
+    type Error = anyhow::Error;
+    fn try_from(text: String) -> Result<Alone> {
+        text.parse()
+    }
+}
+
+impl From<Alone> for String {
+    fn from(alone: Alone) -> String {
+        alone.to_string()
     }
 }
 
@@ -254,6 +299,9 @@ mod tests {
         }
         for hours in ["always", "never", "22-8"] {
             assert_eq!(hours.parse::<Hours>().unwrap().to_string(), hours);
+        }
+        for alone in ["never", "24h"] {
+            assert_eq!(alone.parse::<Alone>().unwrap().to_string(), alone);
         }
     }
 

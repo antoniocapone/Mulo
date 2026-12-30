@@ -247,6 +247,22 @@ impl Store {
         Ok(())
     }
 
+    /// Makes sure that these files are on the disk, so that not even a power cut can undo
+    /// them.
+    pub async fn put_on_disk(self: &Arc<Store>, files: Vec<FileHash>) -> Result<()> {
+        let store = self.clone();
+        let sync = move || {
+            for hash in files {
+                let sync = || File::open(store.path(hash))?.sync_all();
+                sync().with_context(|| format!("cannot put the file {hash} on the disk"))?;
+            }
+            // Some file systems cannot do this with a folder, and do not need it.
+            let _ = File::open(&store.folder)?.sync_all();
+            Ok(())
+        };
+        spawn_blocking(sync).await?
+    }
+
     /// Makes room for these files and protects them, whether they are already
     /// here or about to arrive.
     pub fn reserve(&self, files: &[UnitFile]) -> Result<Reservation> {

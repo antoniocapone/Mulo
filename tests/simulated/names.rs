@@ -7,6 +7,7 @@ use iroh::endpoint::{Connection, presets};
 use iroh::{Endpoint, EndpointAddr, TransportAddr};
 use mulo::commands::Request;
 use mulo::net::{PROTOCOL, fingerprint};
+use mulo::quantity::Alone;
 use mulo::settings::Changes;
 use serde_json::json;
 
@@ -193,11 +194,26 @@ async fn a_machine_says_welcome_and_then_introduces_itself() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
     assert_eq!(hear(&connection).await, "welcome");
-    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null,"revision":2}"#);
+    assert_eq!(
+        hear(&connection).await,
+        r#"{"name":"laptop","lent_for":null,"alone":"1h","revision":3}"#
+    );
     rename(&laptop, "old laptop").await.unwrap();
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null,"revision":2}"#);
+    assert_eq!(
+        hear(&connection).await,
+        r#"{"name":"old laptop","lent_for":null,"alone":"1h","revision":3}"#
+    );
     take_back(&laptop, "0s").await;
-    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","revision":2}"#);
+    assert_eq!(
+        hear(&connection).await,
+        r#"{"name":"old laptop","lent_for":"0s","alone":"1h","revision":3}"#
+    );
+    let changes = Changes { alone: Some(Alone::Never), ..Changes::default() };
+    laptop.command(Request::Share(changes)).await.unwrap();
+    assert_eq!(
+        hear(&connection).await,
+        r#"{"name":"old laptop","lent_for":"0s","alone":"never","revision":3}"#
+    );
 }
 
 /// Its introduction arrives a moment after the connection.

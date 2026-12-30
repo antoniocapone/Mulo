@@ -9,13 +9,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 use tracing::warn;
 
 use crate::asking::Asking;
-use crate::availability::Availability;
+use crate::availability::{Availability, TIME_BETWEEN_LOOKS, time_since};
 use crate::job::{GpuUse, Limits, Needs};
 use crate::ledger::Ledger;
 use crate::libraries::LibraryName;
@@ -23,7 +23,7 @@ use crate::load::Units;
 use crate::machine::Device;
 use crate::merit::{self, Road};
 use crate::net::NodeId;
-use crate::quantity::{Hours, Size, count};
+use crate::quantity::{Alone, Hours, Size, count};
 use crate::runner::MachineInfo;
 use crate::settings::Settings;
 
@@ -255,6 +255,24 @@ impl Queue {
     pub async fn wait_until_taken_back_from(&self, requester: NodeId) {
         let is_ours = requester == self.us;
         self.wait_for_availability(|now| !is_ours && now == Availability::NotNow).await;
+    }
+
+    /// Waits until this machine has gone on with something for longer than our owner wants,
+    /// if its requester has been away since then. Returns how long they want.
+    pub async fn wait_until_too_long_alone(&self, since: DateTime<Utc>) -> Alone {
+        loop {
+            // Listen before looking, or we could miss a change in between.
+            let changed = self.changed.notified();
+            let alone = self.settings().alone;
+            let time_left = match alone {
+                Alone::Never => Duration::ZERO,
+                Alone::For(time) => time.as_duration().saturating_sub(time_since(since)),
+            };
+            if time_left.is_zero() {
+                return alone;
+            }
+            let _ = timeout(time_left.min(TIME_BETWEEN_LOOKS), changed).await;
+        }
     }
 
     /// Waits until the machine is lent as somebody wants. This looks again now and
@@ -505,6 +523,7 @@ mod tests {
             on_battery: false,
             wake: false,
             longest_unit: TimeSpan::minutes(60),
+            alone: Alone::Never,
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),

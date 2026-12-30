@@ -13,9 +13,11 @@ use mulo::metrics;
 use mulo::net::NodeId;
 use mulo::net::protocol::{Conversation, Message, instead_of_an_answer};
 use mulo::offers::Offer;
-use mulo::quantity::Size;
+use mulo::quantity::{Alone, Size};
 use mulo::runner::MachineInfo;
 use mulo::runner::fake::{Behaviour, STATE};
+use mulo::settings::Changes;
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
@@ -23,8 +25,8 @@ use crate::names::{OLD_VERSION, connect_again, connect_to, say};
 use crate::notices::{wait_for_question, wait_to_be_asked};
 use crate::page::Browser;
 use crate::simulation::{
-    FinishedJob, Job, Machine, SimulatedNode, done_so_far, has_said, introduce, remaining_error,
-    wait_to_hear, wait_until, wait_until_seen, your_turn,
+    FinishedJob, Job, Machine, SimulatedNode, SleepingMachine, done_so_far, has_said, introduce,
+    remaining_error, wait_to_hear, wait_until, wait_until_seen, your_turn,
 };
 use crate::taking_back::{lend_again, take_back};
 
@@ -41,7 +43,7 @@ const TRAINING: Job = Job {
 /// same wherever they are done. Both notice within a second when the other one leaves.
 async fn laptop_and_pc() -> (SimulatedNode, SimulatedNode) {
     let laptop = Machine::doomed("laptop").start().await;
-    let pc = Machine::named("pc").start().await;
+    let pc = Machine::doomed("pc").start().await;
     introduce(&laptop, &pc).await;
     (laptop, pc)
 }
@@ -56,6 +58,17 @@ fn errand_on(pc: &SimulatedNode, requester: NodeId) -> Option<Arc<Errand>> {
 async fn wait_for_rounds(pc: &SimulatedNode, requester: NodeId, rounds: u32) {
     let are_done = || errand_on(pc, requester).is_some_and(|errand| errand.rounds_done() >= rounds);
     wait_until(&format!("{rounds} rounds"), are_done).await;
+}
+
+/// The rounds whose networks are still there, when it has done them all.
+fn states_kept_by(pc: &SimulatedNode, requester: NodeId) -> Vec<u32> {
+    let errand = errand_on(pc, requester).unwrap();
+    let all = (0..8).find_map(|round| errand.since(round).ok());
+    let Some(Found::Done { rounds, problem: None }) = all else {
+        panic!("it should have done all of them");
+    };
+    let has_state = |done: &&RoundDone| done.results.iter().any(|file| file.path == STATE);
+    rounds.iter().filter(has_state).map(|done| done.round).collect()
 }
 
 fn state_in(results: &Path, folder: &str) -> Vec<u8> {
@@ -108,13 +121,7 @@ async fn only_the_last_network_and_the_best_one_wait_for_whoever_is_away() {
     let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
     wait_for_rounds(&pc, requester, 8).await;
 
-    let errand = errand_on(&pc, requester).unwrap();
-    let all = (0..8).find_map(|round| errand.since(round).ok());
-    let Some(Found::Done { rounds, problem: None }) = all else {
-        panic!("it should have done all of them");
-    };
-    let has_state = |done: &&RoundDone| done.results.iter().any(|file| file.path == STATE);
-    let kept: Vec<u32> = rounds.iter().filter(has_state).map(|done| done.round).collect();
+    let kept = states_kept_by(&pc, requester);
     assert!(kept.contains(&7) && kept.len() <= 2, "{kept:?}");
 
     let laptop = laptop.wake_up().await;
@@ -257,7 +264,8 @@ async fn a_training_goes_on_without_rounds_that_make_no_sense() {
         let laptop = laptop.fall_asleep().wake_up().await;
 
         let connection = connect_again(&us, &laptop).await;
-        say(&connection, br#"{"name": "friend", "lent_for": null, "revision": 2}"#).await;
+        say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h", "revision": 3}"#)
+            .await;
         let is_the_question = |message: &Message| matches!(message, Message::Collect { job, from: 0 } if job == "measure-1");
         let mut conversation = wait_for_question(&connection, is_the_question).await;
         conversation.say(&serde_json::from_value(answer).unwrap()).await.unwrap();
@@ -488,7 +496,8 @@ async fn nobody_goes_on_with_a_training_before_having_its_files() {
     let laptop = Machine::named("laptop").start().await;
     let browser = Browser::open(&laptop).await;
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null, "revision": 2}"#).await;
+    say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h", "revision": 3}"#)
+        .await;
     let job = laptop.start_job_on(&["friend"], TRAINING).await;
     let is_this = |message: &Message| matches!(message, Message::AskForOffer(_));
     let mut question = wait_for_question(&connection, is_this).await;
@@ -520,4 +529,247 @@ async fn a_machine_that_was_given_up_can_still_come_back() {
     wait_to_hear(&job, "so other machines may go on from round").await;
     let done = laptop.wait_for(job.number).await.unwrap();
     assert_eq!(pc.units_begun(), 8, "{:?}", done.lines);
+}
+
+/// Both have been switched off in the meantime. In a simulation they get other addresses, so
+/// they need help to find each other.
+async fn come_back_to(pc: &SimulatedNode, laptop: SleepingMachine) -> SimulatedNode {
+    let laptop = laptop.wake_up().await;
+    introduce(&laptop, pc).await;
+    laptop
+}
+
+/// Changes what a machine has written down about the only training that it keeps.
+fn change_the_notebook(folder: &Path, change: &str) {
+    let notebook = Connection::open(folder.join("errands.sqlite")).unwrap();
+    assert_eq!(notebook.execute(change, []).unwrap(), 1);
+}
+
+/// The owner of a machine decides for how long it goes on with trainings by itself.
+async fn let_it_work_alone(machine: &SimulatedNode, time: &str) {
+    let changes = Changes { alone: Some(time.parse().unwrap()), ..Changes::default() };
+    machine.command(Request::Share(changes)).await.unwrap();
+}
+
+/// Its owner closes it, or the power is cut.
+#[tokio::test]
+async fn a_machine_that_restarts_loses_only_the_running_round() {
+    for closes in [true, false] {
+        let (laptop, pc) = laptop_and_pc().await;
+        let undisturbed = laptop.start_job_on(&["laptop"], TRAINING).await;
+        laptop.wait_for(undisturbed.number).await.unwrap();
+        let job = laptop.start_job_on(&["pc"], TRAINING).await;
+        wait_until("the first round", || done_so_far(&job) >= 1).await;
+        let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+        wait_for_rounds(&pc, requester, 4).await;
+
+        let errand = errand_on(&pc, requester).unwrap();
+        if closes {
+            pc.close().await;
+        }
+        let pc = pc.crash_and_start_again().await;
+        let done = errand.rounds_done();
+        wait_for_rounds(&pc, requester, 8).await;
+        // If the power is cut right after a round, it may not be on the disk yet.
+        let lost = pc.units_begun() - (8 - done);
+        assert!(lost <= u32::from(!closes), "{lost} rounds were lost");
+
+        let laptop = come_back_to(&pc, laptop).await;
+        let done = laptop.wait_for(job.number).await.unwrap();
+        assert!(are_the_same(&done.results, &undisturbed.results));
+        assert!((1..8).all(|round| times_seen(&done, round) <= 1), "{:?}", done.lines);
+        wait_until("the pc to forget the job", || errand_on(&pc, requester).is_none()).await;
+        let pc = pc.crash_and_start_again().await;
+        assert!(errand_on(&pc, requester).is_none(), "it has to forget it for good");
+    }
+}
+
+/// Someone switches both off for the night, and only this one on again.
+#[tokio::test]
+async fn a_machine_that_left_first_goes_on_when_it_is_back() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    pc.close().await;
+    let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+    let pc = pc.crash_and_start_again().await;
+    wait_for_rounds(&pc, requester, 8).await;
+    let laptop = come_back_to(&pc, laptop).await;
+    let done = laptop.wait_for(job.number).await.unwrap();
+    assert_eq!(pc.units_begun() as usize, 8 - done.done_before(), "{:?}", done.lines);
+}
+
+/// Both may have been switched off, and the laptop has the last word on what to do.
+#[tokio::test]
+async fn a_machine_that_restarts_waits_a_moment_for_its_requester() {
+    let laptop = Machine::doomed("laptop").start().await;
+    // It waits for two times ten seconds.
+    let pc = Machine { longest_silence: Duration::from_secs(10), ..Machine::named("pc") };
+    let pc = pc.start().await;
+    introduce(&laptop, &pc).await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let requester = laptop.node.id;
+    laptop.close().await;
+    let laptop = laptop.fall_asleep();
+    wait_for_rounds(&pc, requester, 3).await;
+    pc.close().await;
+    let pc = pc.crash_and_start_again().await;
+    sleep(Duration::from_secs(1)).await;
+    assert!(errand_on(&pc, requester).is_some() && pc.units_begun() == 0);
+
+    let laptop = come_back_to(&pc, laptop).await;
+    let done = laptop.wait_for(job.number).await.unwrap();
+    assert!(done.has_shown("on pc: done without us (cpu)"), "{:?}", done.lines);
+}
+
+#[tokio::test]
+async fn nobody_works_alone_for_longer_than_the_owner_wants() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let_it_work_alone(&pc, "1s").await;
+    let work = TRAINING.work.replace("rounds = 8", "rounds = 30");
+    let job = laptop.start_job_on(&["pc"], Job { work: &work, ..TRAINING }).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+    let is_free = || !pc.node.queue.is_used_by_others();
+    let is_over = || {
+        let errand = errand_on(&pc, requester).unwrap();
+        matches!(errand.since(errand.rounds_done()), Ok(Found::Done { problem: Some(_), .. }))
+    };
+    wait_until("the pc to stop", || is_over() && is_free()).await;
+    let begun = pc.units_begun();
+    assert!(begun < 30, "it did all of them");
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(pc.units_begun(), begun);
+
+    // Starting again does not give it more time.
+    let pc = pc.crash_and_start_again().await;
+    sleep(Duration::from_millis(3000)).await;
+    assert_eq!(pc.units_begun(), 0);
+    let laptop = come_back_to(&pc, laptop).await;
+    let done = laptop.wait_for(job.number).await.unwrap();
+    let news = "pc could not do more by itself: its owner lets it go on alone for 1s at most";
+    assert_eq!(done.times_shown(news), 1, "{:?}", done.lines);
+    assert!(done.has_shown("on pc: done without us (cpu)"));
+}
+
+/// The time passes also while the training waits for its turn.
+#[tokio::test]
+async fn a_training_that_waits_alone_does_not_wait_for_ever() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let (requester, _laptop) = (laptop.node.id, laptop.fall_asleep());
+    wait_for_rounds(&pc, requester, 3).await;
+    take_back(&pc, "0s").await;
+    wait_until("the machine to be free", || !pc.node.queue.is_used_by_others()).await;
+    let_it_work_alone(&pc, "1s").await;
+    let begun = pc.units_begun();
+    sleep(Duration::from_millis(2000)).await;
+    lend_again(&pc).await;
+    sleep(Duration::from_millis(3000)).await;
+    assert_eq!(pc.units_begun(), begun);
+}
+
+#[tokio::test]
+async fn an_owner_can_refuse_to_work_for_whoever_is_away() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let_it_work_alone(&pc, "never").await;
+    let is_known = || laptop.node.network.time_alone_on(pc.node.id) == Some(Alone::Never);
+    wait_until("the laptop to know", is_known).await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    assert_eq!(laptop.node.jobs.keepers.of(job.number), None);
+    let shown = laptop.command(Request::ShowJobs).await.unwrap();
+    assert!(!shown.contains("switch this machine off"), "{shown}");
+    let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+    wait_until("the machine to be free", || !pc.node.queue.is_used_by_others()).await;
+    assert!(errand_on(&pc, requester).is_none());
+    laptop.wake_up().await.wait_for(job.number).await.unwrap();
+}
+
+/// The laptop may be away for weeks, and the pc be switched off every night.
+#[tokio::test]
+async fn results_wait_until_they_are_collected() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let undisturbed = laptop.start_job_on(&["laptop"], TRAINING).await;
+    laptop.wait_for(undisturbed.number).await.unwrap();
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+    wait_for_rounds(&pc, requester, 8).await;
+    let kept = states_kept_by(&pc, requester);
+    pc.close().await;
+    let pc = pc.crash_and_start_again().await;
+    assert_eq!(states_kept_by(&pc, requester), kept);
+
+    // The files of others need all the room that there is.
+    let hash = "0".repeat(64).parse().unwrap();
+    let largest = UnitFile { path: "in/all".into(), hash, size: Size::gigabytes(1).0 };
+    assert!(pc.node.store.reserve(&[largest]).is_err(), "nothing protects the results");
+    let laptop = come_back_to(&pc, laptop).await;
+    let done = laptop.wait_for(job.number).await.unwrap();
+    assert!(are_the_same(&done.results, &undisturbed.results));
+    assert_eq!(pc.units_begun(), 0, "{:?}", done.lines);
+    wait_until("the pc to forget the job", || errand_on(&pc, requester).is_none()).await;
+}
+
+#[tokio::test]
+async fn results_that_nobody_collects_go_away_after_a_month() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let (requester, _laptop) = (laptop.node.id, laptop.fall_asleep());
+    wait_for_rounds(&pc, requester, 8).await;
+    pc.close().await;
+    let folder = pc.node.folder.clone();
+    let pc = pc.fall_asleep();
+    let away_for = |days: u32| {
+        format!(
+            "UPDATE errands SET progress = json_set(progress, '$.alone_since', \
+             strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-{days} days'))"
+        )
+    };
+    change_the_notebook(&folder, &away_for(29));
+    let pc = pc.wake_up().await;
+    sleep(Duration::from_millis(3000)).await;
+    // This is longer than it may work alone, but there was nothing left to do.
+    assert!(!states_kept_by(&pc, requester).is_empty());
+    pc.close().await;
+    let pc = pc.fall_asleep();
+    change_the_notebook(&folder, &away_for(31));
+    let pc = pc.wake_up().await;
+    wait_until("the pc to forget the job", || errand_on(&pc, requester).is_none()).await;
+}
+
+/// What is not whole any more is of no use, and the laptop does it again.
+#[tokio::test]
+async fn a_machine_that_has_lost_a_file_forgets_the_training() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let job = laptop.start_job_on(&["pc"], TRAINING).await;
+    wait_until("the first round", || done_so_far(&job) >= 1).await;
+    let (requester, laptop) = (laptop.node.id, laptop.fall_asleep());
+    wait_for_rounds(&pc, requester, 8).await;
+    let errand = errand_on(&pc, requester).unwrap();
+    let Ok(Found::Done { rounds, .. }) = errand.since(7) else { panic!("it is not there") };
+    pc.close().await;
+    fs::remove_file(pc.node.store.path(rounds[0].printed.hash)).unwrap();
+    let pc = pc.crash_and_start_again().await;
+    wait_until("the pc to forget the job", || errand_on(&pc, requester).is_none()).await;
+    let laptop = come_back_to(&pc, laptop).await;
+    laptop.wait_for(job.number).await.unwrap();
+}
+
+/// Otherwise our owner would find out only when they are back.
+#[tokio::test]
+async fn our_owner_knows_when_a_machine_would_stop_too_early() {
+    let (laptop, pc) = laptop_and_pc().await;
+    let_it_work_alone(&pc, "1m").await;
+    let endless = TRAINING.work.replace("rounds = 8", "rounds = 1000");
+    let job = laptop.start_job_on(&["pc"], Job { work: &endless, ..TRAINING }).await;
+    let news = "pc goes on with job 1 by itself. But pc stops after 1m, and job 1 needs longer.";
+    let knows = async || laptop.command(Request::ShowJobs).await.unwrap().contains(news);
+    wait_until_seen("the warning", knows).await;
+    job.cancel();
+    job.progress.wait_for_the_end().await;
 }

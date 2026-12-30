@@ -28,6 +28,7 @@ use crate::collecting;
 use crate::ledger::TrustedNode;
 use crate::node::Node;
 use crate::offers;
+use crate::quantity::Alone;
 use crate::statistics;
 use crate::windows;
 use crate::worker;
@@ -58,14 +59,14 @@ pub const DEFAULT_PORT: u16 = 47600;
 pub const PROTOCOL: &[u8] = b"mulo/4";
 /// This one grows when there is something new to say, which earlier versions would not
 /// understand. A node says its own when it introduces itself, so that others know.
-const REVISION: u32 = WITH_SCREENS;
+const REVISION: u32 = WITH_ERRANDS;
 /// Since this revision, nodes answer questions about how they are, what they could do for
 /// a unit, and how fast the line to them is.
 const WITH_QUESTIONS: u32 = 1;
 /// Since this one, they pass on all that a unit shows on its screen.
 pub const WITH_SCREENS: u32 = 2;
-/// Since the same one, they can go on with a training while its requester is away.
-pub const WITH_ERRANDS: u32 = 2;
+/// Since this one, they can go on with a training while its requester is away.
+const WITH_ERRANDS: u32 = 3;
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one about its receipts, and one for every unit that
@@ -146,6 +147,8 @@ struct Said {
     availability: Availability,
     /// The `REVISION` of the node.
     revision: u32,
+    /// For how long it goes on with a training of ours while we are away.
+    alone: Alone,
 }
 
 impl fmt::Display for NotConnected {
@@ -251,12 +254,6 @@ impl Network {
         self.revision_of(node) >= revision
     }
 
-    /// The same for whoever cannot wait. If the node has not introduced itself yet, or has
-    /// just left, this expects the best of it.
-    pub fn may_know(&self, node: NodeId, revision: u32) -> bool {
-        self.said.lock().unwrap().get(&node).is_none_or(|said| said.revision >= revision)
-    }
-
     /// The last revision that a node knows, or 0 until it has introduced itself.
     pub fn revision_of(&self, node: NodeId) -> u32 {
         self.what_said(node).revision
@@ -264,6 +261,12 @@ impl Network {
 
     fn what_said(&self, node: NodeId) -> Said {
         self.said.lock().unwrap().get(&node).copied().unwrap_or_default()
+    }
+
+    /// For how long a node goes on with a training of ours while we are away. Missing if it
+    /// has not introduced itself yet, or has just left.
+    pub fn time_alone_on(&self, node: NodeId) -> Option<Alone> {
+        self.said.lock().unwrap().get(&node).map(|said| said.alone)
     }
 
     /// A node that is connected has introduced itself.
@@ -343,6 +346,12 @@ impl Network {
     /// How long to expect a node that has left us, before going on without it.
     pub fn time_to_come_back(&self) -> Duration {
         4 * self.longest_silence
+    }
+
+    /// How long to wait for the others when this node has just started, before going on
+    /// without them.
+    pub fn time_to_arrive(&self) -> Duration {
+        2 * self.longest_silence
     }
 
     /// Starts a conversation with a node.
@@ -484,7 +493,7 @@ async fn keep_connected(node: &Arc<Node>) -> Result<()> {
     loop {
         let trusted = node.ledger.trusted_nodes()?;
         node.network.close_untrusted(&trusted);
-        node.errands.keep_only_those_of(&trusted);
+        node.errands.keep_only_those_of(&trusted).await;
         node.jobs.keepers.keep_only(&trusted)?;
 
         for other in &trusted {

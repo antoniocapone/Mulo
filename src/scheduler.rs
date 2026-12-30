@@ -19,9 +19,10 @@ use crate::errands::Instructions;
 use crate::forecast::{self, Rounds};
 use crate::job::{Work, WorkUnit};
 use crate::jobs::Job;
-use crate::net::{self, NodeId, WITH_ERRANDS};
+use crate::net::{self, NodeId};
 use crate::node::Node;
 use crate::offers::{self, Offer};
+use crate::quantity::Alone;
 use crate::reduce::{self, Outline};
 use crate::reporter::Reporter;
 use crate::requester::{Answer, Delivery, Failure, GrantedTurn, News};
@@ -407,12 +408,13 @@ impl Scheduler {
     }
 
     /// Whoever starts a round of a whole training keeps it from now on. Returns how it goes
-    /// on without us. If it cannot, because it is this node itself or its version of Mulo
-    /// is too old, nobody keeps the training.
+    /// on without us. If it does not, because it is this node itself or its owner does not
+    /// want this, nobody keeps the training.
     fn entrust_to(&self, worker: NodeId, current: &CurrentRound) -> Result<Option<Instructions>> {
         let (keepers, job) = (&self.node.jobs.keepers, self.job.number);
-        // An old version does not even notice instructions that it does not know.
-        let can_go_on = self.node.network.may_know(worker, WITH_ERRANDS);
+        // If it has not told us yet, we expect the best of it: at worst, it does not follow
+        // the instructions.
+        let can_go_on = self.node.network.time_alone_on(worker) != Some(Alone::Never);
         let is_possible = current.is_whole && worker != self.node.id && can_go_on;
         let instructions = Instructions::of(&self.job).filter(|_| is_possible);
         match &instructions {

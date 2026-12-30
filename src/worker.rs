@@ -79,18 +79,18 @@ async fn serve_one_unit(
     };
     let Some((unit, files)) = received else { return Ok(()) };
     let run = Run::start(node, requester, &unit, (machine, turn), files);
-    let errand = node.errands.begin(node, requester, &unit, &run);
+    let errand = node.errands.begin(node, requester, &unit, &run).await;
     let result = follow(node, requester, &unit, &run, conversation).await;
     if let Some(errand) = &errand {
         match &result {
-            Ok(Verdict::Accepted) => errand.is_known_until(unit.round + 1),
+            Ok(Verdict::Accepted) => errand.is_known_until(unit.round + 1, node).await,
             Ok(Verdict::NothingToSay) => {}
             Err(error) if net::is_out_of_reach(error) => {
                 let name = node.name_of(requester);
                 info!("{name} is out of reach: {} goes on without it", unit.describe());
                 return Ok(());
             }
-            Ok(Verdict::Refused) | Err(_) => node.errands.forget(errand),
+            Ok(Verdict::Refused) | Err(_) => node.errands.forget(errand).await,
         }
     }
     result.map(|_| ()).with_context(|| format!("stopped {}", unit.describe()))

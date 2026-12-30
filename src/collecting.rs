@@ -59,7 +59,7 @@ async fn give_rounds(
 ) -> Result<()> {
     let errand = node.errands.find(requester, job).context("it no longer has this job")?;
     // Whoever asks for this round has all those before it.
-    errand.is_known_until(from);
+    errand.is_known_until(from, node).await;
     let (rounds, problem) = loop {
         match errand.since(from)? {
             Found::Done { rounds, problem } => break (rounds, problem),
@@ -84,11 +84,11 @@ async fn give_rounds(
     match conversation.hear().await? {
         Message::Accept { credits } => {
             info!("{name} accepted {} rounds of {job}: {credits:.0} credits", rounds.len());
-            errand.is_known_until(last.round + 1);
+            errand.is_known_until(last.round + 1, node).await;
         }
         Message::Refuse { reason } => {
             warn!("{name} refused what was done of {job} without it: {}", printable(&reason));
-            node.errands.forget(&errand);
+            node.errands.forget(&errand).await;
         }
         _ => bail!("it said something out of place"),
     }

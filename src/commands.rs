@@ -28,6 +28,7 @@ use crate::new_job;
 use crate::node::Node;
 use crate::precedence;
 use crate::progress::End;
+use crate::quantity::Alone;
 use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
 use crate::statistics;
@@ -531,6 +532,7 @@ fn share(node: &Node, changes: &Changes) -> Result<Vec<String>> {
         format!("  GPU        {gpu}"),
         format!("  hours      {}", describe_hours(&lent)),
         format!("  longest    {} for one work unit", lent.longest_unit),
+        format!("  alone      {}", describe_alone(&lent)),
         format!("  cache      {} of disk for the files of jobs", lent.cache),
         format!(
             "  libraries  {}",
@@ -569,6 +571,15 @@ fn describe_hours(lent: &Settings) -> String {
             format!("{}, but you have taken the machine back", lent.hours)
         }
         Some(time) => format!("{}, but only until {}", lent.hours, on_the_clock(time)),
+    }
+}
+
+fn describe_alone(lent: &Settings) -> String {
+    match lent.alone {
+        Alone::Never => "never: a training stops while the machine that sent it is away".into(),
+        Alone::For(time) => {
+            format!("{time} at most with a training, while the machine that sent it is away")
+        }
     }
 }
 

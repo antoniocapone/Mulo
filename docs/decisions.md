@@ -27,6 +27,8 @@ these choices.
 | If a machine disappears, its training waits for a minute before it goes on elsewhere | It may only have lost the network, and be still at work. But it may also be broken, and then nobody should have to notice it for the job to go on |
 | If others have gone on with a training in the meantime, what the first machine did by itself is thrown away | We could keep whoever has got further. But then two machines would do the same work for hours, and one of them always for nothing |
 | Of the states of the rounds that a machine does by itself, it keeps the last one and the best one | A network may take gigabytes, and nobody needs the others |
+| A machine works for whoever is away for a day, unless its owner chooses otherwise | Whoever does not come back does not pay either. But if every owner had to allow it first, nobody would find it when they need it |
+| A round that a machine does by itself is on its disk before the next one begins. While the requester is there, it is not | The requester writes it down itself. To do it twice would only wear out the disk |
 | Rounds that a machine has done by itself get no second opinion | To repeat them, someone else would need the state of each, and as much time again |
 | How long a job takes is guessed from the last time that the same manifest was sent, until its own first round is over | A node does not know what a job computes, but whoever trains a network sends it again and again, with small changes |
 | A job stays where it is if it would have to wait on the machine that its owner moves it to | The round that is running would be lost for nothing. Whoever wants this all the same can cancel the job, and resume it there |

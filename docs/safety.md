@@ -44,8 +44,9 @@ A machine can [go on with a training](share.md#switch-your-machine-off) whose
 requester is switched off. It gets nothing more by this than before: every round runs
 in the same closed container, waits for its turn, and stops when the owner takes the
 machine back. Only the one that has sent a training can ask for it or stop it. If the
-owner no longer trusts that machine, its trainings stop at once, and nobody works for
-longer than a day for someone who does not come back.
+owner no longer trusts that machine, its trainings stop at once. The owner also decides
+for how long to work for someone who is away, and [can refuse
+it](share.md#choose-how-much-to-lend).
 
 ## Results are data, never programs
 

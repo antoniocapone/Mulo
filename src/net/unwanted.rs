@@ -75,7 +75,7 @@ pub async fn hear_theirs(
     let Ok(Message::Forget(names)) = conversation.hear_soon().await else { return Ok(()) };
     for errand in names.iter().filter_map(|name| node.errands.find(requester, name)) {
         info!("{} no longer wants {}", node.name_of(requester), errand.name);
-        node.errands.forget(&errand);
+        node.errands.forget(&errand).await;
     }
     Ok(())
 }

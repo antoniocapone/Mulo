@@ -5,28 +5,48 @@
 
 use std::collections::BTreeMap;
 
+use tokio::time::Instant;
+
 use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
+use crate::quantity::{Alone, TimeSpan};
 
 /// What to expect, unless all jobs would stop, or there are none.
 pub fn what_to_expect(node: &Node) -> Option<String> {
     let mut go_on: BTreeMap<NodeId, Vec<u32>> = BTreeMap::new();
-    let mut stop = Vec::new();
+    let (mut stop, mut warnings) = (Vec::new(), String::new());
     for job in node.jobs.list().iter().filter(|job| !job.has_ended()) {
         match who_goes_on_with(node, job) {
-            Some(worker) => go_on.entry(worker).or_default().push(job.number),
+            Some((worker, limit)) => {
+                go_on.entry(worker).or_default().push(job.number);
+                if takes_longer_than(limit, job) {
+                    let (name, number) = (node.name_of(worker), job.number);
+                    warnings +=
+                        &format!(" But {name} stops after {limit}, and job {number} needs longer.");
+                }
+            }
             None => stop.push(job.number),
         }
     }
     let go_on: Vec<_> = go_on.iter().map(|(who, jobs)| (node.name_of(*who), jobs)).collect();
-    describe(&go_on, &stop)
+    describe(&go_on, &stop).map(|what| what + &warnings)
 }
 
-/// The machine that would go on with a job. It has to be here, and to have all the files.
-fn who_goes_on_with(node: &Node, job: &Job) -> Option<NodeId> {
+/// The machine that would go on with a job, and for how long. It has to be here, and to
+/// have all the files.
+fn who_goes_on_with(node: &Node, job: &Job) -> Option<(NodeId, TimeSpan)> {
     let keeper = node.jobs.keepers.of(job.number).filter(|keeper| keeper.is_ready)?;
-    node.network.connected().contains(&keeper.worker).then_some(keeper.worker)
+    match node.network.time_alone_on(keeper.worker)? {
+        Alone::For(limit) => Some((keeper.worker, limit)),
+        Alone::Never => None,
+    }
+}
+
+/// Whether what is left of a job takes longer than this, as far as we know.
+fn takes_longer_than(limit: TimeSpan, job: &Job) -> bool {
+    let end = job.progress.report().expected_end;
+    end.is_some_and(|end| end > Instant::now() + limit.as_duration())
 }
 
 fn describe(go_on: &[(String, &Vec<u32>)], stop: &[u32]) -> Option<String> {

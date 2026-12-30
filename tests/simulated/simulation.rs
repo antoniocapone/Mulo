@@ -15,7 +15,7 @@ use mulo::backup;
 use mulo::commands::{self, Request, Submission};
 use mulo::control;
 use mulo::dispatcher::Dispatcher;
-use mulo::errands::Errands;
+use mulo::errands::{self, Errands};
 use mulo::job::{Limits, Needs, UnitFile, Work, WorkUnit};
 use mulo::jobs::{self, Jobs, Options};
 use mulo::ledger::History;
@@ -29,7 +29,7 @@ use mulo::page::{
     access::{Access, OwnerOnly},
 };
 use mulo::progress::{End, UnitState};
-use mulo::quantity::{Hours, Size, TimeSpan};
+use mulo::quantity::{Alone, Hours, Size, TimeSpan};
 use mulo::queue::Queue;
 use mulo::requester::{self, Answer};
 use mulo::runner::MachineInfo;
@@ -177,6 +177,7 @@ impl Machine {
             on_battery: false,
             wake: false,
             longest_unit: TimeSpan::minutes(60),
+            alone: Alone::For(TimeSpan::minutes(60)),
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),
@@ -216,6 +217,7 @@ impl Machine {
         let (listens, longest_silence) = (Some(self.listens), self.longest_silence);
         let options = NetworkOptions { port: 0, discover: false, longest_silence, cards, listens };
         let jobs = Jobs::open(&folder.join("jobs.sqlite")).unwrap();
+        let errands = Errands::open(&folder.join("errands.sqlite"), &store).unwrap();
         let node = Node {
             id,
             gauges: Gauges::new(self.ask_gpu),
@@ -231,7 +233,7 @@ impl Machine {
             runner: runner.clone(),
             jobs,
             dispatcher: Dispatcher::default(),
-            errands: Errands::default(),
+            errands,
             access,
         };
         (Arc::new(node), runner)
@@ -260,6 +262,7 @@ impl SimulatedNode {
     fn go_on_with_old_jobs(&self) {
         let _runtime = self.handle.enter();
         jobs::go_on(&self.node);
+        errands::go_on(&self.node);
     }
 
     /// Sends a job from this node, without waiting for it.

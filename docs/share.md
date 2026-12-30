@@ -122,15 +122,19 @@ only gets the last one and the best one.
   so do those that run on your own machine.
 - **The rules of the other machine stay the same.** It works only while its owner lends
   it, and within the same limits. If its owner takes it back, only the round that was
-  running is done again. After a day without you, it stops.
+  running is done again. Its owner also [decides for how
+  long](#choose-how-much-to-lend) it works without you: a day, if they have not chosen.
+  When that is too short for your training, `mulo jobs` says so.
 - **You do not have to believe it.** The [job's own
   check](manifest.md#how-to-know-that-results-are-right) looks at the network that comes
   back. If it refuses it, the training goes on from the last round that you had.
   Nobody else has repeated those rounds, so without such a check there is only the
   word of that machine.
-- **Until you are back, those rounds are only there.** If the node of that machine stops
-  in the meantime, they are lost, and the training goes on from the last round that you
-  had.
+- **That machine can start again in the meantime.** Only the round that was running is
+  done again.
+- **Until you are back, those rounds are only there.** They wait for you for a month. If
+  the disk of that machine breaks, they are lost, and the training goes on from the last
+  round that you had.
 
 If you do not want to wait for a machine that is away, `mulo move 12 --anywhere` lets
 others go on from the last round that you have. Then what it has done by itself no
@@ -254,6 +258,16 @@ needs more, raise this limit on the machines that should run it, your own
 included:
 
     mulo share --longest 6h
+
+A training that someone has sent you [goes on](#switch-your-machine-off) even while
+their own machine is off, for a day at most. You can choose another time, up to two
+weeks, or that it never does:
+
+    mulo share --alone 8h
+    mulo share --alone never
+
+What it has done stays on your disk until they collect it, for a month at most. It is
+part of the space that you lend for the files of jobs.
 
 The jobs of others may bring only the libraries that you allow:
 

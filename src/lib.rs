@@ -86,6 +86,7 @@ pub mod install;
 pub mod ledger;
 pub mod net;
 pub mod node;
+pub mod notebook;
 pub mod notifications;
 pub mod page;
 pub mod prepare;

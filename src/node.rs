@@ -74,6 +74,7 @@ impl Node {
 
         let store = Arc::new(Store::open(folder.join("files"), settings.cache)?);
         let jobs = Jobs::open(&folder.join("jobs.sqlite"))?;
+        let errands = Errands::open(&folder.join("errands.sqlite"), &store)?;
         let runner = DockerRunner::start(folder, store.clone(), &settings, &machine).await?;
         Ok(Arc::new(Node {
             access: Access::new(&key),
@@ -91,7 +92,7 @@ impl Node {
             runner: Arc::new(runner),
             jobs,
             dispatcher: Dispatcher::default(),
-            errands: Errands::default(),
+            errands,
         }))
     }
 
@@ -99,11 +100,11 @@ impl Node {
     /// goodbye to the other nodes.
     pub async fn close(&self) -> Result<()> {
         self.queue.close();
-        self.errands.forget_everything();
         // This comes before our jobs stop. Otherwise the machines that work for them would
         // believe that our owner has cancelled them.
         self.network.say_goodbye();
         self.jobs.stop_everything().await;
+        self.errands.close(&self.store).await;
         self.network.close().await;
         self.runner.stop_everything().await
     }

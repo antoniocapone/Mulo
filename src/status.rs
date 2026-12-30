@@ -24,7 +24,7 @@ use crate::net::{NodeId, Problem, fingerprint};
 use crate::node::Node;
 use crate::precedence;
 use crate::progress::{End, UnitState};
-use crate::quantity::{Hours, Size, TimeSpan};
+use crate::quantity::{Alone, Hours, Size, TimeSpan};
 use crate::queue::UnitOfOthers;
 
 /// Everything that the page shows.
@@ -73,6 +73,8 @@ pub struct Lending {
     /// Whether they may.
     pub wakes: bool,
     pub longest_unit: TimeSpan,
+    /// For how long it goes on with a training while the machine that sent it is away.
+    pub alone: Alone,
     pub cache: Size,
     /// Those that the jobs of others may bring.
     pub libraries: BTreeSet<LibraryName>,
@@ -277,6 +279,7 @@ fn lending(node: &Node) -> Lending {
         has_cable: !node.network.wired_cards().is_empty(),
         wakes: lent.wake,
         longest_unit: lent.longest_unit,
+        alone: lent.alone,
         cache: lent.cache,
         libraries: lent.libraries,
         hidden: lent.hidden,

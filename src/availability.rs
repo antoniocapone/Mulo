@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, DurationRound, Local, TimeDelta, Timelike};
+use chrono::{DateTime, DurationRound, Local, TimeDelta, Timelike, Utc};
 
 use crate::quantity::{Hours, TimeSpan};
 
@@ -14,7 +14,7 @@ use crate::quantity::{Hours, TimeSpan};
 pub const LONGEST_NOTICE: TimeSpan = TimeSpan::minutes(24 * 60);
 /// The clock may jump, for example when a computer wakes up after a night, and
 /// a program that sleeps until a given time would not notice.
-const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10);
+pub const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Availability {
@@ -74,6 +74,11 @@ impl Availability {
             _ => TIME_BETWEEN_LOOKS,
         }
     }
+}
+
+/// How long ago this was. If someone has set the clock back, it seems to be now.
+pub fn time_since(time: DateTime<Utc>) -> Duration {
+    (Utc::now() - time).to_std().unwrap_or_default()
 }
 
 /// Writes a time such as `23:30`. It is the nearest minute, because whoever has

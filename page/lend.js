@@ -5,11 +5,12 @@ import { command } from "./node.js";
 import { describeMachine } from "./statistics.js";
 
 const form = find("lending");
-const { hours, from, to, cpus, memory, gpu, battery, wake, longest, cache, libraries, told } =
+const { hours, from, to, cpus, memory, gpu, battery, wake, longest, alone, cache, libraries, told } =
   form.elements;
 
 const HOURS_OF_THE_DAY = Array.from({ length: 24 }, (_, hour) => String(hour));
 const LONGEST_UNITS = ["15m", "30m", "1h", "2h", "4h", "8h", "24h"];
+const TIMES_ALONE = ["never", "1h", "8h", "24h", "72h", "168h"];
 const DISK_SPACES = ["5GB", "10GB", "20GB", "50GB", "100GB"];
 /** How early our owner can say that the machine will be theirs again. */
 const NOTICES = { "10m": "In 10 minutes", "30m": "In 30 minutes", "1h": "In an hour" };
@@ -25,6 +26,7 @@ const changes = {
   battery: () => (battery.checked ? { on_battery: true } : { only_plugged_in: true }),
   wake: () => (wake.checked ? { wake: true } : { no_wake: true }),
   longest: () => ({ longest: longest.value }),
+  alone: () => ({ alone: alone.value }),
   cache: () => ({ cache: cache.value }),
   // What was there before goes away, unless it is still written.
   libraries: () => ({ forbid: allowed, allow: libraries.value.split(/[\s,]+/).filter(Boolean) }),
@@ -89,6 +91,7 @@ function moveControls(lending) {
     detail.closest("label").hidden = isAboutGpu && !lending.gpu;
   }
   offer(longest, LONGEST_UNITS, lending.longest_unit);
+  offer(alone, TIMES_ALONE, lending.alone, (time) => (time === "never" ? "Never go on" : `Go on for ${time}`));
   offer(cache, DISK_SPACES, lending.cache);
   // The names must not change while our owner is writing them.
   if (document.activeElement !== libraries) {

@@ -14,12 +14,12 @@ use super::waking::Waking;
 use super::{NodeId, REVISION, Said, names};
 use crate::availability::Availability;
 use crate::node::Node;
-use crate::quantity::TimeSpan;
+use crate::quantity::{Alone, TimeSpan};
 
 /// More than an introduction with the longest name can take.
 const MOST_BYTES: usize = 512;
 
-/// For example `{"name": "office pc", "lent_for": "10m", "revision": 2}`.
+/// For example `{"name": "office pc", "lent_for": "10m", "alone": "24h", "revision": 3}`.
 #[derive(Serialize, Deserialize)]
 struct Introduction {
     name: String,
@@ -29,7 +29,11 @@ struct Introduction {
     /// Missing if nobody may wake this machine, or if nobody could.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     waking: Option<Waking>,
-    /// The first versions of Mulo do not say it.
+    /// For how long the machine goes on with a training while its requester is away. The
+    /// first versions of Mulo do not say this, because they never do.
+    #[serde(default)]
+    alone: Alone,
+    /// They do not say this either.
     #[serde(default)]
     revision: u32,
 }
@@ -41,9 +45,12 @@ pub async fn tell_ours(node: &Node, connection: &Connection) {
     loop {
         let name = our_name.borrow_and_update().clone();
         let (availability, waking) = (node.queue.availability(), node.waking());
-        let lent_for = availability.time_left();
-        let ours = Introduction { name, lent_for, waking: waking.clone(), revision: REVISION };
-        let has_changed = |now| now != availability || node.waking() != waking;
+        let (lent_for, alone) = (availability.time_left(), node.queue.lent().alone);
+        let ours =
+            Introduction { name, lent_for, waking: waking.clone(), alone, revision: REVISION };
+        let has_changed = |now| {
+            now != availability || node.waking() != waking || node.queue.lent().alone != alone
+        };
         if tell(&ours, connection).await.is_err() {
             return; // The connection has ended.
         }
@@ -68,7 +75,8 @@ pub async fn learn_theirs(node: &Node, connection: &Connection) {
         let Ok(text) = stream.read_to_end(MOST_BYTES).await else { continue };
         let Ok(theirs) = serde_json::from_slice::<Introduction>(&text) else { continue };
         let availability = Availability::from_time_left(theirs.lent_for);
-        node.network.has_said(other, Said { availability, revision: theirs.revision });
+        let Introduction { revision, alone, .. } = theirs;
+        node.network.has_said(other, Said { availability, revision, alone });
         rename(node, other, &names::clean(&theirs.name, other));
         if let Err(error) = node.ledger.remember_waking(other, theirs.waking.as_ref()) {
             warn!("cannot remember how to wake {}: {error:#}", node.name_of(other));

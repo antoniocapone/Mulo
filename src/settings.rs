@@ -17,7 +17,10 @@ use crate::files;
 use crate::libraries::LibraryName;
 use crate::load::Detail;
 use crate::machine::{Device, Machine};
-use crate::quantity::{Hours, Size, TimeSpan, count};
+use crate::quantity::{Alone, Hours, Size, TimeSpan, count};
+
+/// Two weeks. Whoever does not come back for so long may never do.
+const LONGEST_TIME_ALONE: TimeSpan = TimeSpan::minutes(14 * 24 * 60);
 
 /// The images that `mulo prepare` builds. Jobs call them "torch".
 pub const CPU_IMAGE: &str = "mulo/torch:cpu";
@@ -46,6 +49,9 @@ pub struct Settings {
     pub wake: bool,
     /// The longest that one work unit may take.
     pub longest_unit: TimeSpan,
+    /// For how long to go on with a training whose requester is away.
+    #[serde(default = "a_day")]
+    pub alone: Alone,
     /// How much disk space the files of jobs may take.
     pub cache: Size,
     /// The libraries that the jobs of others may bring, with all those that
@@ -106,6 +112,10 @@ pub struct Changes {
     /// The longest that one work unit may take, such as 1h
     #[arg(long, value_name = "TIME")]
     pub longest: Option<TimeSpan>,
+    /// How long to go on with a training while the machine that sent it is
+    /// away: a time such as 24h, or never
+    #[arg(long, value_name = "TIME")]
+    pub alone: Option<Alone>,
     /// How much disk space the files of jobs may take, such as 10GB
     #[arg(long, value_name = "SIZE")]
     pub cache: Option<Size>,
@@ -161,6 +171,7 @@ impl Settings {
             on_battery: false,
             wake: false,
             longest_unit: TimeSpan::minutes(60),
+            alone: a_day(),
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),
@@ -207,6 +218,11 @@ impl Settings {
         self.on_battery = (self.on_battery || changes.on_battery) && !changes.only_plugged_in;
         self.wake = (self.wake || changes.wake) && !changes.no_wake;
         self.longest_unit = changes.longest.unwrap_or(self.longest_unit);
+        if let Some(alone) = changes.alone {
+            let is_too_long = matches!(alone, Alone::For(time) if time > LONGEST_TIME_ALONE);
+            ensure!(!is_too_long, "\"--alone\" can be {LONGEST_TIME_ALONE} at most");
+            self.alone = alone;
+        }
         self.cache = changes.cache.unwrap_or(self.cache);
         self.libraries.retain(|name| !changes.forbid.contains(name));
         self.libraries.extend(changes.allow.iter().cloned());
@@ -243,6 +259,10 @@ impl Settings {
     }
 }
 
+fn a_day() -> Alone {
+    Alone::For(TimeSpan::minutes(24 * 60))
+}
+
 impl ImageVariants {
     pub fn for_device(&self, device: Device) -> &str {
         match device {
@@ -267,6 +287,7 @@ mod tests {
         settings.cpus = 3;
         settings.on_battery = true;
         settings.wake = true;
+        settings.alone = Alone::Never;
         settings.libraries = ["timm".parse().unwrap()].into();
         settings.hidden = [Detail::Units].into();
         settings.save(folder.path()).unwrap();
@@ -310,6 +331,24 @@ mod tests {
         for needed in unet.into_iter().chain(others) {
             assert!(needed.cpus <= lent.cpus && needed.memory <= lent.memory, "{needed:?}");
         }
+    }
+
+    #[test]
+    fn whoever_has_not_chosen_goes_on_alone_for_a_day() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut settings = Settings::load(folder.path()).unwrap();
+        // The first versions of Mulo did not write it.
+        let text = toml::to_string(&settings).unwrap().replace("alone = \"24h\"\n", "");
+        assert!(!text.contains("alone"), "{text}");
+        fs::write(folder.path().join("settings.toml"), text).unwrap();
+        assert_eq!(Settings::load(folder.path()).unwrap().alone.to_string(), "24h");
+
+        let share =
+            |alone: &str| Changes { alone: Some(alone.parse().unwrap()), ..Changes::default() };
+        settings.change(&share("336h"), &machine()).unwrap();
+        let error = settings.change(&share("337h"), &machine()).unwrap_err().to_string();
+        assert_eq!(error, "\"--alone\" can be 336h at most");
+        assert_eq!(settings.alone.to_string(), "336h");
     }
 
     #[test]

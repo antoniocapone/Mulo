@@ -17,7 +17,7 @@ use mulo::machine::Device;
 use mulo::merit;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, NodeId};
-use mulo::quantity::Size;
+use mulo::quantity::{Alone, Size};
 use mulo::receipt::Chain;
 use mulo::requester::{self, Answer, Delivery, Failure, News};
 use mulo::results;
@@ -25,6 +25,7 @@ use mulo::runner::fake::STATE;
 use mulo::runner::{MachineInfo, Outcome};
 use mulo::saving::ResultsFolder;
 use mulo::screen::Update;
+use mulo::settings::Changes;
 use mulo::statistics;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -240,7 +241,8 @@ async fn a_machine_that_goes_on_alone_survives_whatever_its_requester_says() {
             sleep(Duration::from_millis(50)).await;
         }
         were_done += u32::from(find(&name).is_some_and(|errand| errand.rounds_done() == ROUNDS));
-        pc.node.errands.forget_everything();
+        // Nobody trusts anybody any more, so all of them go away.
+        pc.node.errands.keep_only_those_of(&[]).await;
         let is_free = || !pc.node.queue.is_used_by_others();
         wait_until(&format!("the end of case {case}"), is_free).await;
     }
@@ -250,7 +252,7 @@ async fn a_machine_that_goes_on_alone_survives_whatever_its_requester_says() {
     let is_done = || find("good").is_some_and(|errand| errand.rounds_done() == ROUNDS);
     wait_until("the good one", is_done).await;
     serve(collect("good", 1)).await.unwrap();
-    pc.node.errands.forget_everything();
+    pc.node.errands.keep_only_those_of(&[]).await;
     let hash = "0".repeat(64).parse().unwrap();
     let largest = UnitFile { path: "in/all".into(), hash, size: Size::gigabytes(1).0 };
     assert!(pc.node.store.reserve(&[largest]).is_ok(), "something is still reserved");
@@ -270,6 +272,22 @@ async fn a_friend_cannot_leave_more_trainings_than_a_machine_can_keep() {
         tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
     }
     assert_eq!(pc.node.errands.names_of(friend).len(), 50);
+}
+
+/// Its version of Mulo may be another one, and not listen to what our owner wants.
+#[tokio::test(start_paused = true)]
+async fn a_friend_cannot_leave_a_training_where_the_owner_does_not_want_it() {
+    let pc = Machine::named("pc").start_alone().await;
+    let changes = Changes { alone: Some(Alone::Never), ..Changes::default() };
+    pc.command(Request::Share(changes)).await.unwrap();
+    let friend: NodeId = SecretKey::generate().public();
+    let (ours, theirs) = conversation();
+    let elsewhere = Machine::named("elsewhere").start_alone().await;
+    let script = ask_for_a_training(&elsewhere, "the input", "unwanted");
+    let answer = net::answer(&pc.node, friend, ours);
+    tokio::join!(answer, play(script, theirs, Duration::ZERO)).0.unwrap();
+    assert_eq!(pc.units_begun(), 1, "it does the round that it was asked for");
+    assert!(pc.node.errands.names_of(friend).is_empty());
 }
 
 /// The worker's side of a conversation about a unit with this input.

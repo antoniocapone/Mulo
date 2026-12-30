@@ -206,7 +206,10 @@ the two lose sight of each other.
 3. `look_after` waits for the end of the round. If the requester is out of reach, it
    gets the next one ready, waits for a turn in the queue like anyone else, and runs it.
    It ends the training in the same cases as the requester would, with the same code in
-   `best.rs`.
+   `best.rs`. It also ends when our owner no longer wants to work for someone who is away.
+4. After each of these rounds, [notebook.rs](../src/notebook.rs) writes down how far the
+   training has got, once its files are safe on the disk. When the node starts again,
+   `go_on` waits a moment for the requester, and then carries on from there.
 
 **On our side:**
 
@@ -592,7 +595,8 @@ them. Our owner may also choose other machines, or split the rest in another way
 |---|---|
 | A worker disappears | Its unit goes back to the ones still to do. Once the worker is back, it helps again |
 | The worker that does a whole training disappears | The job waits for it for a minute, because it may [be going on](#going-on-without-the-requester). Then it goes on elsewhere, unless our owner has chosen that machine |
-| We are switched off, asleep or without a network | The same worker goes on by itself, for a day at most. When we are back, we collect what it has done |
+| We are switched off, asleep or without a network | The same worker goes on by itself, for as long as its owner wants. When we are back, we collect what it has done |
+| That worker starts again in the meantime | It goes on from its last whole round |
 | What a worker has done by itself is wrong | None of it counts, and the job goes on from the last round that we had |
 | A worker fails twice in a row | It gets nothing for a minute, and the reason is shown. Each time that it fails again, it rests for twice as long, up to an hour |
 | A worker gives a wrong result | It gets no more units of this job. Its unconfirmed units are done again, and it loses its credit |
@@ -626,7 +630,8 @@ this folder while it runs, so there is never a second one.
 | `settings.toml` | What the owner lends |
 | `ledger.sqlite` | The nodes that the owner trusts, how to wake them, how reliable they have been, the credit of each, and the receipts that this node has signed |
 | `jobs.sqlite` | The diary: the last 50 jobs, how far each of them has got, and the last that it said |
-| `files/` | The store. What nobody has used for a week is deleted, and when it is full, the files used least recently |
+| `errands.sqlite` | The notebook: the trainings that others have left here, and what they have not collected yet |
+| `files/` | The store. What nobody needs any more is deleted after a week, and when it is full, the files used least recently |
 | `units/` | The inputs of the units that are running |
 | `images.json` | What the node has found out about each image: how fast this machine is with it, and which Python it has |
 | `libraries.json` | Which files the libraries of the last jobs consist of. The files are in the store |

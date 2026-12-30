@@ -6,8 +6,8 @@ use std::time::Duration;
 use iroh::endpoint::presets;
 use iroh::{Endpoint, SecretKey};
 use mulo::commands::{Request, answer};
-use mulo::net::{Problem, WITH_ERRANDS, fingerprint};
-use mulo::quantity::Size;
+use mulo::net::{Problem, fingerprint};
+use mulo::quantity::{Alone, Size};
 use mulo::settings::Changes;
 use mulo::status::{self, PeerState};
 
@@ -310,7 +310,7 @@ async fn whoever_has_said_nothing_yet_is_not_taken_for_an_old_version() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     let network = &laptop.node.network;
-    let seems_old = || !network.may_know(us.id(), WITH_ERRANDS);
+    let seems_old = || network.time_alone_on(us.id()) == Some(Alone::Never);
     wait_until("the laptop to know us", || network.connected().contains(&us.id())).await;
     assert!(!seems_old());
     say(&connection, OLD_VERSION).await;

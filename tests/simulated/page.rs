@@ -420,13 +420,16 @@ async fn a_change_from_the_page_takes_effect_and_a_mistake_is_explained() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
     let manifest = laptop.write_manifest(JOB);
-    page.command(json!({"Share": {"cpus": 2, "hours": "never"}})).await.unwrap();
+    let changes = json!({"cpus": 2, "hours": "never", "alone": "8h"});
+    page.command(json!({"Share": changes})).await.unwrap();
     let lending = &page.status().await["lending"];
     assert_eq!((&lending["cpus"], &lending["hours"]), (&json!(2), &json!("never")));
+    assert_eq!(lending["alone"], json!("8h"));
     assert_eq!(lending["is_open"], json!(false));
 
     let mistakes = [
         (json!({"Share": {"hours": "8-8"}}), "\"8-8\" is not clear"),
+        (json!({"Share": {"alone": "a week"}}), "\"a week\" is not clear"),
         (json!({"Share": {"cpus": 64}}), "this machine has only 4 CPUs"),
         (json!({"Share": {"allow": ["timm==1.0.32"]}}), "without a version"),
         (json!({"Cancel": {"job": 7}}), "there is no job 7"),

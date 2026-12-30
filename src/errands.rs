@@ -3,23 +3,29 @@
 //! As long as a requester is there, it decides about every round. But each of them comes
 //! with instructions, which say how the training goes on. If the requester is switched
 //! off, asleep, or without a network, this machine follows them by itself. It keeps what
-//! comes out until the requester is back, and `collecting.rs` gives it all.
+//! comes out until the requester is back, and `collecting.rs` gives it all. In the
+//! meantime `notebook.rs` remembers it, so this machine can start again.
 //!
 //! The rules of our owner stay the same. For each round the training waits for its turn
-//! like any other unit, and only while this machine is lent.
+//! like any other unit, and only while this machine is lent. Our owner also says for how
+//! long it may go on alone.
 
 use std::collections::BTreeMap;
-use std::slice;
+use std::future::pending;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::{mem, slice};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
-use tracing::{debug, info};
+use tokio::time::{sleep, timeout};
+use tracing::{debug, info, warn};
 
+use crate::availability::time_since;
 use crate::best::Search;
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::jobs::Job;
@@ -27,10 +33,11 @@ use crate::ledger::TrustedNode;
 use crate::metrics;
 use crate::net::NodeId;
 use crate::node::Node;
-use crate::quantity::Size;
+use crate::notebook::{Note, Notebook};
+use crate::quantity::{Alone, Size};
 use crate::runner::{MachineInfo, Outcome};
 use crate::running::{End, Run};
-use crate::store::{Reservation, Store};
+use crate::store::{FileHash, Reservation, Store};
 use crate::units;
 use crate::worker;
 
@@ -41,8 +48,10 @@ const MOST_ERRANDS: usize = 50;
 const MOST_FILES: usize = 30_000;
 /// A round that has gone wrong this many times would always do so.
 const MOST_FAILURES: u32 = 2;
-/// Whoever does not come back for so long may never do.
-const LONGEST_TIME_ALONE: Duration = Duration::from_secs(24 * 3600);
+/// Whoever does not collect its results for a month does not want them.
+const LONGEST_STAY: Duration = Duration::from_secs(30 * 24 * 3600);
+/// The clock may jump, for example when this computer has slept.
+const TIME_BETWEEN_LOOKS: Duration = Duration::from_secs(10 * 60);
 /// This machine may not be lent at the moment, or have no room.
 const TIME_TO_TRY_AGAIN: Duration = Duration::from_secs(2);
 /// What to call the file with what a round has printed.
@@ -76,13 +85,15 @@ pub struct RoundDone {
 }
 
 /// The trainings that others have left here.
-#[derive(Default)]
-pub struct Errands(Mutex<BTreeMap<(NodeId, String), Entry>>);
+pub struct Errands {
+    list: Mutex<BTreeMap<(NodeId, String), Entry>>,
+    notebook: Notebook,
+}
 
 struct Entry {
     errand: Arc<Errand>,
     /// Goes on with it when the requester is away. It stops when this is dropped.
-    _task: JoinSet<()>,
+    task: JoinSet<()>,
 }
 
 /// A training that can go on without its requester.
@@ -90,27 +101,53 @@ pub struct Errand {
     pub requester: NodeId,
     /// What the requester calls it.
     pub name: String,
+    /// The round that it began with here.
+    unit: WorkUnit,
+    instructions: Instructions,
     state: watch::Sender<State>,
+    /// Held while the notebook changes.
+    written: tokio::sync::Mutex<Written>,
 }
 
 /// How far a training has got here.
 struct State {
-    instructions: Instructions,
-    /// The round that is running, or else the next one.
-    unit: WorkUnit,
+    progress: Progress,
     run: Option<Arc<Run>>,
-    /// The first round that the requester may not have.
-    first_unknown: u32,
-    /// The rounds from that one on, as far as they are done.
+    /// The rounds that the requester may not have, as far as they are done.
     done: Vec<RoundDone>,
     /// Keeps their files in the store.
     _kept: Option<Reservation>,
+}
+
+/// What the notebook has to say about it, besides the rounds that are done.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    /// The round that is running, or else the next one.
+    pub round: u32,
+    /// What it starts from. Missing if it is the one that came from the requester.
+    state: Option<UnitFile>,
+    search: Option<Search>,
+    /// The first round that the requester may not have.
+    pub first_unknown: u32,
     /// How many times in a row the round has gone wrong.
     failures: u32,
     /// Why it does not go on, or what went wrong last.
     problem: Option<String>,
     /// Without the requester, there is nothing more to do.
     is_over: bool,
+    /// Since when the requester is away, if it is.
+    alone_since: Option<DateTime<Utc>>,
+}
+
+/// What the notebook knows of a training.
+#[derive(Default)]
+enum Written {
+    #[default]
+    Nothing,
+    /// These rounds, with so many results each. A state may leave them later.
+    Rounds(BTreeMap<u32, usize>),
+    /// It must not come back.
+    Erased,
 }
 
 /// What there is for a requester that is back.
@@ -122,6 +159,24 @@ pub enum Found {
     Done { rounds: Vec<RoundDone>, problem: Option<String> },
 }
 
+/// Goes on with all trainings that were here when the node stopped. To be called once.
+pub fn go_on(node: &Arc<Node>) {
+    for entry in node.errands.list.lock().unwrap().values_mut() {
+        let (node, errand) = (node.clone(), entry.errand.clone());
+        entry.task.spawn(async move {
+            if let Err(error) = errand.check_files(&node.store).await {
+                warn!("cannot go on with the training {}: {error:#}", errand.name);
+                node.errands.forget(&errand).await;
+                return;
+            }
+            // Often both have been switched off, and the requester decides again.
+            let is_back = node.network.wait_until_connected(errand.requester);
+            let _ = timeout(node.network.time_to_arrive(), is_back).await;
+            look_after(node, errand).await;
+        });
+    }
+}
+
 impl Instructions {
     /// Missing if the job has no rounds.
     pub fn of(job: &Job) -> Option<Instructions> {
@@ -131,88 +186,169 @@ impl Instructions {
 }
 
 impl Errands {
-    /// A round of someone else has started here. If it came with instructions, the training
-    /// goes on from now on even without its requester.
-    pub fn begin(
+    /// Finds in the notebook what was here when the node stopped.
+    pub fn open(notebook: &Path, store: &Store) -> Result<Errands> {
+        let notebook = Notebook::open(notebook)?;
+        let mut list = BTreeMap::new();
+        for note in notebook.read()? {
+            let place = (note.requester, note.unit.job.clone());
+            if let Some(errand) = Errand::written_as(note, store) {
+                list.insert(place, Entry { errand: Arc::new(errand), task: JoinSet::new() });
+            }
+        }
+        Ok(Errands { list: Mutex::new(list), notebook })
+    }
+
+    /// A round of someone else has started here. If it came with instructions, and our
+    /// owner agrees, the training goes on from now on even without its requester.
+    pub async fn begin(
         &self,
         node: &Arc<Node>,
         requester: NodeId,
         unit: &WorkUnit,
         run: &Arc<Run>,
     ) -> Option<Arc<Errand>> {
-        let makes_sense = |errand: &Instructions| unit.round < errand.rounds;
-        let instructions = unit.errand.clone().filter(makes_sense)?;
-        let mut list = self.0.lock().unwrap();
-        let place = (requester, unit.job.clone());
-        let theirs = list.keys().filter(|(other, _)| *other == requester).count();
-        if theirs >= MOST_ERRANDS && !list.contains_key(&place) {
+        // If it was here already, the requester has decided how it goes on from now on.
+        if let Some(earlier) = self.find(requester, &unit.job) {
+            self.forget(&earlier).await;
+        }
+        let instructions = unit.errand.clone().filter(|errand| unit.round < errand.rounds)?;
+        let is_wanted = node.queue.lent().alone != Alone::Never;
+        if !is_wanted || self.names_of(requester).len() >= MOST_ERRANDS {
             return None;
         }
-        let state = watch::Sender::new(State::new(instructions, unit, run.clone()));
-        let errand = Arc::new(Errand { requester, name: unit.job.clone(), state });
+        let state = State::new(&instructions, unit.round, run.clone());
+        let errand = Arc::new(Errand::new(requester, unit.clone(), instructions, state));
         let mut task = JoinSet::new();
         task.spawn(look_after(node.clone(), errand.clone()));
-        // If there was one from an earlier round, the requester has decided otherwise.
-        list.insert(place, Entry { errand: errand.clone(), _task: task });
+        let place = (requester, unit.job.clone());
+        self.list.lock().unwrap().insert(place, Entry { errand: errand.clone(), task });
         Some(errand)
     }
 
     pub fn find(&self, requester: NodeId, job: &str) -> Option<Arc<Errand>> {
-        let list = self.0.lock().unwrap();
+        let list = self.list.lock().unwrap();
         list.get(&(requester, job.to_owned())).map(|entry| entry.errand.clone())
     }
 
     /// What a requester calls the trainings that it has left here.
     pub fn names_of(&self, requester: NodeId) -> Vec<String> {
-        let list = self.0.lock().unwrap();
+        let list = self.list.lock().unwrap();
         let theirs = list.keys().filter(|(other, _)| *other == requester);
         theirs.map(|(_, job)| job.clone()).collect()
     }
 
+    fn all(&self) -> Vec<Arc<Errand>> {
+        self.list.lock().unwrap().values().map(|entry| entry.errand.clone()).collect()
+    }
+
     /// Nobody wants this any more. If it is running, it stops.
-    pub fn forget(&self, errand: &Arc<Errand>) {
-        self.0.lock().unwrap().retain(|_, entry| !Arc::ptr_eq(&entry.errand, errand));
+    pub async fn forget(&self, errand: &Arc<Errand>) {
+        // This comes first, because whoever calls this may stop with the training.
+        errand.erase(&self.notebook).await;
+        self.list.lock().unwrap().retain(|_, entry| !Arc::ptr_eq(&entry.errand, errand));
     }
 
     /// Whoever our owner no longer trusts has nothing to do here any more.
-    pub fn keep_only_those_of(&self, trusted: &[TrustedNode]) {
-        let is_trusted = |requester| trusted.iter().any(|other| other.id == requester);
-        self.0.lock().unwrap().retain(|(requester, _), _| is_trusted(*requester));
+    pub async fn keep_only_those_of(&self, trusted: &[TrustedNode]) {
+        for errand in self.all() {
+            if !trusted.iter().any(|other| other.id == errand.requester) {
+                self.forget(&errand).await;
+            }
+        }
     }
 
-    pub fn forget_everything(&self) {
-        self.0.lock().unwrap().clear();
+    /// The node is closing. All that is here goes on when it starts again.
+    pub async fn close(&self, store: &Arc<Store>) {
+        for errand in self.all() {
+            errand.write_down(&self.notebook, store).await;
+        }
+        self.list.lock().unwrap().clear();
     }
 }
 
 /// Goes on with a training whenever its requester is out of reach.
 async fn look_after(node: Arc<Node>, errand: Arc<Errand>) {
-    loop {
-        let run = errand.state.borrow().run.clone();
-        if let Some(run) = run {
-            let end = run.wait_for_the_end().await;
-            errand.take_note(&run, end, &node.store);
+    let work = async {
+        tokio::select! {
+            // If all is done, it does not matter how long this has taken.
+            biased;
+            () = errand.do_rounds(&node) => {}
+            alone = errand.wait_until_too_long_alone(&node) => errand.stop(match alone {
+                Alone::Never => "its owner does not let it go on alone".into(),
+                Alone::For(time) => format!("its owner lets it go on alone for {time} at most"),
+            }),
         }
-        if errand.state.borrow().is_over {
-            return;
+        if errand.is_alone() {
+            errand.write_down(&node.errands.notebook, &node.store).await;
         }
-        node.network.wait_until_lost(errand.requester).await;
-        if node.network.time_without(errand.requester) > LONGEST_TIME_ALONE {
-            errand.stop("nobody came back for a whole day".into());
-            return;
-        }
-        if let Err(reason) = errand.do_next_round(&node).await {
-            debug!("cannot go on with the training of {}: {reason:#}", errand.requester);
-            sleep(TIME_TO_TRY_AGAIN).await;
+        // The results stay here.
+        pending().await
+    };
+    tokio::select! {
+        () = work => {}
+        () = errand.watch_the_requester(&node) => {}
+        () = errand.wait_until_too_old() => {
+            info!("nobody has collected the training {} for a month", errand.name);
+            node.errands.forget(&errand).await;
         }
     }
 }
 
 impl Errand {
+    fn new(requester: NodeId, unit: WorkUnit, instructions: Instructions, state: State) -> Errand {
+        let (name, state) = (unit.job.clone(), watch::Sender::new(state));
+        Errand { requester, name, unit, instructions, state, written: Default::default() }
+    }
+
+    /// The training as the notebook describes it. Missing if it makes no sense.
+    fn written_as(note: Note, store: &Store) -> Option<Errand> {
+        let Note { requester, unit, mut progress, done } = note;
+        let instructions = unit.errand.clone()?;
+        // If the requester was still there when the node stopped, it has left us now.
+        progress.alone_since.get_or_insert_with(Utc::now);
+        let written = done.iter().map(|done| (done.round, done.results.len())).collect();
+        let kept = store.reserve(&files_of(&done));
+        let _kept = kept.inspect_err(|error| warn!("cannot keep {}: {error:#}", unit.job)).ok();
+        let state = State { progress, run: None, done, _kept };
+        let written = Written::Rounds(written).into();
+        Some(Errand { written, ..Errand::new(requester, unit, instructions, state) })
+    }
+
+    /// Fails if what is done has not outlived a crash.
+    async fn check_files(&self, store: &Arc<Store>) -> Result<()> {
+        let files = files_of(&self.state.borrow().done);
+        let missing = store.find_missing(&files).await?;
+        ensure!(missing.is_empty(), "the disk has lost {} of its files", missing.len());
+        Ok(())
+    }
+
+    /// Does one round after the other, as long as the requester is away.
+    async fn do_rounds(&self, node: &Arc<Node>) {
+        loop {
+            let run = self.state.borrow().run.clone();
+            if let Some(run) = run {
+                let end = run.wait_for_the_end().await;
+                self.take_note(&run, end, &node.store);
+                if self.is_alone() {
+                    self.write_down(&node.errands.notebook, &node.store).await;
+                }
+            }
+            if self.state.borrow().progress.is_over {
+                return;
+            }
+            node.network.wait_until_lost(self.requester).await;
+            if let Err(reason) = self.do_next_round(node).await {
+                debug!("cannot go on with the training {}: {reason:#}", self.name);
+                sleep(TIME_TO_TRY_AGAIN).await;
+            }
+        }
+    }
+
     /// Starts the next round, unless the requester is back before this machine has time.
     /// Fails if it is not possible now.
     async fn do_next_round(&self, node: &Arc<Node>) -> Result<()> {
-        let unit = self.state.borrow().unit.clone();
+        let unit = self.next_unit();
         let files = node.store.reserve(&unit.files)?;
         if !node.store.find_missing(&unit.files).await?.is_empty() {
             self.stop("its files had to make room for others".into());
@@ -229,6 +365,16 @@ impl Errand {
         Ok(())
     }
 
+    /// The round that comes next.
+    fn next_unit(&self) -> WorkUnit {
+        let state = self.state.borrow();
+        let unit = WorkUnit { round: state.progress.round, errand: None, ..self.unit.clone() };
+        let Some(start) = &state.progress.state else { return unit };
+        let files = units::with_state(&unit.files, &self.instructions.state, start);
+        let needs = Needs { files: units::room_for(&files), ..unit.needs };
+        WorkUnit { needs, files: files.into(), ..unit }
+    }
+
     /// Takes note of how a round has ended.
     fn take_note(&self, run: &Run, end: End, store: &Store) {
         self.state.send_modify(|state| {
@@ -238,48 +384,143 @@ impl Errand {
                 End::TakenBack => return,
                 End::Over(Outcome::Failed { reason }) | End::Broken(reason) => Err(anyhow!(reason)),
                 End::Over(Outcome::Finished { results, seconds, memory }) => {
-                    state.add(run, results, seconds, memory, store)
+                    state.add(&self.instructions, run, results, seconds, memory, store)
                 }
             };
+            let progress = &mut state.progress;
             if let Err(error) = result {
-                state.problem = Some(format!("round {} went wrong: {error:#}", state.unit.round));
-                state.failures += 1;
-                state.is_over = state.failures >= MOST_FAILURES;
+                progress.problem = Some(format!("round {} went wrong: {error:#}", progress.round));
+                progress.failures += 1;
+                progress.is_over = progress.failures >= MOST_FAILURES;
             }
         });
     }
 
+    /// Does nothing more for this reason. If a round is running, it stops.
     fn stop(&self, problem: String) {
         self.state.send_modify(|state| {
-            state.problem = Some(problem);
-            state.is_over = true;
+            state.run = None;
+            state.progress.problem = Some(problem);
+            state.progress.is_over = true;
         });
     }
 
+    /// Whether the requester is away.
+    fn is_alone(&self) -> bool {
+        self.state.borrow().progress.alone_since.is_some()
+    }
+
+    /// Takes note of when the requester leaves and comes back.
+    async fn watch_the_requester(&self, node: &Arc<Node>) {
+        loop {
+            node.network.wait_until_lost(self.requester).await;
+            self.state.send_modify(|state| {
+                state.progress.alone_since.get_or_insert_with(Utc::now);
+            });
+            self.write_down(&node.errands.notebook, &node.store).await;
+            node.network.wait_until_connected(self.requester).await;
+            self.state.send_modify(|state| state.progress.alone_since = None);
+            self.write_down(&node.errands.notebook, &node.store).await;
+        }
+    }
+
+    /// Waits until this has gone on alone for longer than our owner wants. Returns how long
+    /// they want.
+    async fn wait_until_too_long_alone(&self, node: &Node) -> Alone {
+        let mut state = self.state.subscribe();
+        loop {
+            let since = state.borrow_and_update().progress.alone_since;
+            tokio::select! {
+                alone = async { node.queue.wait_until_too_long_alone(since.unwrap()).await },
+                    if since.is_some() => return alone,
+                _ = state.changed() => {}
+            }
+        }
+    }
+
+    /// Waits until the requester has been away for so long that it will not come back.
+    async fn wait_until_too_old(&self) {
+        loop {
+            let since = self.state.borrow().progress.alone_since;
+            if since.is_some_and(|since| time_since(since) >= LONGEST_STAY) {
+                return;
+            }
+            sleep(TIME_BETWEEN_LOOKS).await;
+        }
+    }
+
+    /// Writes in the notebook how far this has got, once all the files are on the disk.
+    async fn write_down(&self, notebook: &Notebook, store: &Arc<Store>) {
+        let mut written = self.written.lock().await;
+        let known = match &*written {
+            Written::Nothing => None,
+            Written::Rounds(known) => Some(known),
+            Written::Erased => return,
+        };
+        let (progress, done) = {
+            let state = self.state.borrow();
+            (state.progress.clone(), state.done.clone())
+        };
+        let is_known = |done: &&RoundDone| {
+            known.and_then(|known| known.get(&done.round)) == Some(&done.results.len())
+        };
+        let changed: Vec<_> = done.iter().filter(|done| !is_known(done)).cloned().collect();
+        let mut files: Vec<FileHash> = files_of(&changed).iter().map(|file| file.hash).collect();
+        if known.is_none() {
+            files.extend(self.next_unit().files.iter().map(|file| file.hash));
+        }
+        let write = async {
+            store.put_on_disk(files).await?;
+            notebook.write(self.requester, &self.unit, &progress, &changed)
+        };
+        match write.await {
+            Ok(()) => {
+                let rounds = done.iter().map(|done| (done.round, done.results.len()));
+                *written = Written::Rounds(rounds.collect());
+            }
+            // It goes on all the same, as long as this machine does not stop.
+            Err(error) => warn!("cannot write down the training {}: {error:#}", self.name),
+        }
+    }
+
+    async fn erase(&self, notebook: &Notebook) {
+        let mut written = self.written.lock().await;
+        if let Written::Rounds(_) = mem::replace(&mut *written, Written::Erased)
+            && let Err(error) = notebook.erase(self.requester, &self.name)
+        {
+            warn!("cannot erase the training {}: {error:#}", self.name);
+        }
+    }
+
     /// The requester has all the rounds before this one.
-    pub fn is_known_until(&self, round: u32) {
+    pub async fn is_known_until(&self, round: u32, node: &Node) {
         self.state.send_modify(|state| {
-            state.first_unknown = state.first_unknown.max(round);
+            let first_unknown = &mut state.progress.first_unknown;
+            *first_unknown = round.max(*first_unknown);
             state.leave_out_what_is_known();
         });
+        let is_written = matches!(&*self.written.lock().await, Written::Rounds(_));
+        if is_written {
+            self.write_down(&node.errands.notebook, &node.store).await;
+        }
     }
 
     /// How many rounds are done, with those before it came here.
     pub fn rounds_done(&self) -> u32 {
-        self.state.borrow().unit.round
+        self.state.borrow().progress.round
     }
 
     /// What there is from this round on. Fails if some of it is no longer here, or if the
     /// training has not got that far.
     pub fn since(&self, round: u32) -> Result<Found> {
         let state = self.state.borrow();
-        let known = state.first_unknown..=state.unit.round;
+        let known = state.progress.first_unknown..=state.progress.round;
         ensure!(known.contains(&round), "it cannot go on from round {round}");
         let rounds = state.done.iter().filter(|done| done.round >= round);
         let rounds: Vec<RoundDone> = rounds.cloned().collect();
         Ok(match &state.run {
-            Some(run) if rounds.is_empty() => Found::Running(state.unit.round, run.clone()),
-            _ => Found::Done { rounds, problem: state.problem.clone() },
+            Some(run) if rounds.is_empty() => Found::Running(state.progress.round, run.clone()),
+            _ => Found::Done { rounds, problem: state.progress.problem.clone() },
         })
     }
 
@@ -293,35 +534,36 @@ impl Errand {
 }
 
 impl State {
-    fn new(instructions: Instructions, unit: &WorkUnit, run: Arc<Run>) -> State {
-        State {
-            instructions,
-            unit: WorkUnit { errand: None, ..unit.clone() },
-            run: Some(run),
-            first_unknown: unit.round,
-            done: Vec::new(),
-            _kept: None,
+    fn new(instructions: &Instructions, round: u32, run: Arc<Run>) -> State {
+        let progress = Progress {
+            round,
+            state: None,
+            search: instructions.search.clone(),
+            first_unknown: round,
             failures: 0,
             problem: None,
             is_over: false,
-        }
+            alone_since: None,
+        };
+        State { progress, run: Some(run), done: Vec::new(), _kept: None }
     }
 
     /// One more round is done. Keeps what it has left, and gets the next one ready.
     fn add(
         &mut self,
+        instructions: &Instructions,
         run: &Run,
         results: Vec<UnitFile>,
         seconds: f64,
         memory: Option<Size>,
         store: &Store,
     ) -> Result<()> {
-        let (round, name) = (self.unit.round, &self.instructions.state);
+        let (round, name) = (self.progress.round, &instructions.state);
         let find = |name: &str| results.iter().find(|file| file.path == name);
         let state = find(name).with_context(|| format!("it did not write its state, {name}"))?;
-        let next = units::with_state(&self.unit.files, name, state);
+        let state = Some(state.clone());
         let metrics = find(metrics::FILE).map(|file| store.path(file.hash));
-        let mut search = self.instructions.search.clone();
+        let mut search = self.progress.search.clone();
         let goes_on =
             search.as_mut().is_none_or(|search| search.goes_on_after(round, metrics.as_deref()));
 
@@ -342,22 +584,22 @@ impl State {
 
         let kept = store.reserve(&files_of(&done))?;
         (self.done, self._kept) = (done, Some(kept));
-        self.instructions.search = search;
-        self.is_over = !goes_on || round + 1 >= self.instructions.rounds;
-        (self.failures, self.problem) = (0, None);
-        if files_of(&self.done).len() > MOST_FILES {
-            self.problem = Some("its results are too many files to keep more of them".into());
-            self.is_over = true;
-        }
-        let needs = Needs { files: units::room_for(&next), ..self.unit.needs.clone() };
-        let files = next.into();
-        self.unit = WorkUnit { round: round + 1, needs, files, ..self.unit.clone() };
+        let too_many = files_of(&self.done).len() > MOST_FILES;
+        self.progress = Progress {
+            round: round + 1,
+            state,
+            search,
+            failures: 0,
+            problem: too_many.then(|| "its results are too many files to keep more of them".into()),
+            is_over: !goes_on || round + 1 >= instructions.rounds || too_many,
+            ..self.progress.clone()
+        };
         self.leave_out_what_is_known();
         Ok(())
     }
 
     fn leave_out_what_is_known(&mut self) {
-        self.done.retain(|done| done.round >= self.first_unknown);
+        self.done.retain(|done| done.round >= self.progress.first_unknown);
         if self.done.is_empty() {
             self._kept = None;
         }

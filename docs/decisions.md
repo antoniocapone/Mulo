@@ -47,6 +47,7 @@ these choices.
 | `mulo new` copies a small training that works, which is inside the program | Whoever begins can try it before changing anything, and the tests run it too |
 | A script writes how good its result is in a file, `metrics.json` | Every script prints in its own way, so a node would have to guess what the numbers mean |
 | A training can also keep the state of its best round, if its manifest says which number matters. But it always goes on from the last one | A node does not know what a job computes, so only its author can say what makes a network good. The numbers may come from the machine of someone else, so they do not decide where a training goes |
+| They decide when a training ends only if its manifest says how patient to be. An early end is a good end, but a number that is not finite is a mistake | Whoever has found the best network does not want to wait for the last round. But from a loss of `NaN` there is no way back, so whoever sent the job has to change something |
 | How long a job still takes is worked out from the units and rounds that are done, and nothing else | A node does not know what a job computes, and every script says in its own way how far it has got |
 | The memory of a unit is measured without the files that Linux keeps at hand | They fill all the room that there is, so every job with enough data would seem to need more than it has |
 | A notification says that a job has failed, but not why | The reason may contain words of another machine, and some desktops read notifications as HTML |

@@ -119,7 +119,8 @@ This needs states with the same tensors, so `look_for_misfits` in `scheduler.rs`
 has already let others do the units whose state did not fit. The average is
 saved too, and the [diary](../src/diary.rs) writes down that the round is over.
 If the manifest says what makes a round good, [best.rs](../src/best.rs) compares
-it with the best one so far, and keeps a copy of its state if it is better.
+it with the best one so far, and keeps a copy of its state if it is better. It
+also ends the training if too many rounds in a row were not.
 
 **10. The owner hears how it ended.** `carry_through` in `jobs.rs` passes on
 every job that ends to whoever wants to know.

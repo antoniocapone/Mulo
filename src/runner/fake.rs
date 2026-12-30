@@ -7,6 +7,7 @@
 //! These are the programs:
 //! - `train STEPS`
 //! - `measure STEPS`, which does the same, and says how good the result is
+//! - `diverge ROUND`, which goes wrong at that round, as real trainings may do
 //! - `infer STEPS`
 //! - `guess STEPS`, which never gives the same result twice
 //! - `stumble UNIT`, which fails at that unit
@@ -39,6 +40,7 @@ pub const STATE: &str = "state.safetensors";
 /// The only library that nobody can get.
 pub const UNKNOWN_LIBRARY: &str = "no-such-library";
 const WEIGHTS: usize = 32;
+const STEPS_BEFORE_DIVERGING: u32 = 100;
 const ANSWERS: u32 = 10;
 
 /// What a worker does with the units it receives.
@@ -93,6 +95,7 @@ impl Runner for FakeRunner {
 
         let result = match program.as_str() {
             "train" | "measure" => Ok((STATE, self.train(unit, steps)?)),
+            "diverge" => Ok((STATE, self.train(unit, STEPS_BEFORE_DIVERGING)?)),
             "stumble" if unit.unit == steps => Err("it has stumbled".into()),
             "infer" | "stumble" => Ok(("answers.json", self.infer(unit)?)),
             "guess" => Ok(("answers.json", rand::random::<u64>().to_string().into_bytes())),
@@ -105,8 +108,15 @@ impl Runner for FakeRunner {
             Err(reason) => return Ok(Outcome::Failed { reason }),
         };
         let mut results = vec![self.keep(name, &content)?];
-        if program == "measure" {
-            results.push(self.keep("metrics.json", &measure(&content)?)?);
+        match program.as_str() {
+            // This is how Python writes such a number, although JSON does not have it.
+            "diverge" if unit.round >= steps => {
+                results.push(self.keep("metrics.json", br#"{"loss": NaN}"#)?);
+            }
+            "diverge" | "measure" => {
+                results.push(self.keep("metrics.json", &measure(&content)?)?);
+            }
+            _ => {}
         }
         let memory = Some(Size(u64::from(steps) << 20));
         Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64(), memory })

@@ -19,6 +19,7 @@ use crate::job::{UnitFile, Work};
 use crate::jobs::Job;
 use crate::libraries;
 use crate::node::Node;
+use crate::progress::UnitState;
 use crate::quantity::count;
 use crate::recipe;
 use crate::reduce;
@@ -158,8 +159,8 @@ async fn run_units(
     Ok(())
 }
 
-/// Runs the rounds that are left. Each of them starts from the state that the
-/// previous one has left, which is the result with this name.
+/// Runs the rounds that are left, or those that are of use. Each of them starts from the
+/// state that the previous one has left, which is the result with this name.
 async fn run_rounds(
     job: &Job,
     files: Vec<UnitFile>,
@@ -186,10 +187,18 @@ async fn run_rounds(
 
     let name = new_name(job);
     for round in done..all {
+        if let Some(reason) = best::reason_to_end(job, round)? {
+            job.progress.tell(reason);
+            break;
+        }
         scheduler.results.discard_round(round)?;
         let files = [inputs.as_slice(), &state].concat();
         let units = Units::new(&job.manifest, &name, round, files)?;
         let opinions = scheduler.run_round(units, &BTreeMap::new()).await?;
+        best::check(job, round).inspect_err(|_| {
+            let to_do_again = vec![UnitState::ToDo; opinions.len()];
+            job.progress.show_units(round, to_do_again);
+        })?;
         let average = average_states(&opinions, state_name, store)?;
         scheduler.results.save_round(round, &opinions, &average)?;
         _state_kept = store.reserve(slice::from_ref(&average))?;

@@ -87,6 +87,10 @@ pub enum Work {
         /// Which state to keep besides the last, if any, such as `lowest loss`.
         #[serde(default)]
         best: Option<Goal>,
+        /// After how many rounds in a row that are no better the training ends, if
+        /// it does not have to do all of them.
+        #[serde(default)]
+        patience: Option<u32>,
     },
 }
 
@@ -237,6 +241,12 @@ impl Manifest {
         }
         check_number_of_units(manifest.units_per_round())?;
         ensure!(manifest.rounds() > 0, "\"rounds\" must be at least 1");
+        ensure!(manifest.patience() != Some(0), "\"patience\" must be at least 1 round");
+        ensure!(
+            manifest.patience().is_none() || manifest.best().is_some(),
+            "\"patience\" does not say what a training has to get better at: write \"best\" too, \
+             for example best = \"lowest loss\""
+        );
         ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
         ensure!(
             (0.0..=1.0).contains(&manifest.verify.replicate),
@@ -292,6 +302,14 @@ impl Manifest {
         match &self.work {
             Work::Map { .. } => None,
             Work::Rounds { best, .. } => best.as_ref(),
+        }
+    }
+
+    /// After how many rounds that are no better the training ends, if it can end early.
+    pub fn patience(&self) -> Option<u32> {
+        match self.work {
+            Work::Map { .. } => None,
+            Work::Rounds { patience, .. } => patience,
         }
     }
 
@@ -557,6 +575,21 @@ mod tests {
         let independent = independent.replace("state = \"checkpoint.safetensors\"", "");
         assert!(Manifest::parse(&independent).is_ok(), "{independent}");
         assert!(Manifest::parse(&format!("{independent}\nbest = \"lowest loss\"")).is_err());
+    }
+
+    #[test]
+    fn whoever_wants_patience_says_what_has_to_get_better() {
+        let with = |lines: &str| Manifest::parse(&format!("{TRAINING}\n{lines}"));
+        let patient = with("best = \"lowest loss\"\npatience = 3").unwrap();
+        assert_eq!(patient.patience(), Some(3));
+        assert_eq!(with("best = \"lowest loss\"").unwrap().patience(), None);
+        for (wrong, reason) in [
+            ("patience = 3", "write \"best\" too"),
+            ("best = \"lowest loss\"\npatience = 0", "must be at least 1 round"),
+        ] {
+            let error = format!("{:#}", with(wrong).unwrap_err());
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]

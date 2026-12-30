@@ -59,6 +59,9 @@ pub struct Job {
     pub units: Option<u32>,
     /// The jobs whose results it needs. Once they are done it can start.
     pub waits_for: BTreeSet<u32>,
+    /// How many rounds were done when our owner last resumed it. From there on it has
+    /// all its patience again.
+    pub resumed_at: u32,
     pub progress: Progress,
     /// When our owner sent it, or resumed it. Missing if the node has started
     /// since then.
@@ -402,9 +405,19 @@ impl Job {
         results: PathBuf,
         only_on: BTreeSet<NodeId>,
     ) -> Job {
-        let (waits_for, progress, stop) = Default::default();
-        let (only_on, units, sent_at) = (watch::Sender::new(only_on), None, None);
-        Job { number, path, manifest, results, only_on, units, waits_for, progress, sent_at, stop }
+        Job {
+            number,
+            path,
+            manifest,
+            results,
+            only_on: watch::Sender::new(only_on),
+            units: None,
+            waits_for: BTreeSet::new(),
+            resumed_at: 0,
+            progress: Progress::default(),
+            sent_at: None,
+            stop: SetOnce::new(),
+        }
     }
 
     /// The same job, which our owner has just sent or resumed, and what there is to
@@ -475,6 +488,12 @@ impl Job {
         self.progress.report().end == Some(End::Done)
     }
 
+    /// Whether it is done although some of its rounds are not, because it was not
+    /// getting better any more.
+    pub fn ended_early(&self) -> bool {
+        self.is_done() && self.progress.report().rounds_over() < self.manifest.rounds()
+    }
+
     /// How long it is still going to work, such as `about 5 minutes`, if anyone can
     /// tell.
     pub fn time_left(&self) -> Option<String> {
@@ -501,14 +520,18 @@ impl Job {
             return format!("waiting for job {other}");
         }
         let is_done = |unit: &UnitState| matches!(unit, UnitState::DoneBy(_));
+        let rounds_over = report.rounds_over();
         match (&report.end, &self.manifest.work) {
+            (Some(End::Done), Work::Rounds { rounds, .. }) if rounds_over < *rounds => {
+                format!("done after {rounds_over} of {}", count(*rounds, "round"))
+            }
             (Some(end), _) => end.to_string(),
             (None, Work::Map { units, .. }) => {
                 let done = report.rounds.iter().flatten().filter(|unit| is_done(unit)).count();
                 format!("{done} of {} done", count(*units, "unit"))
             }
             (None, Work::Rounds { rounds, .. }) => {
-                format!("{} of {} done", report.rounds_over(), count(*rounds, "round"))
+                format!("{rounds_over} of {} done", count(*rounds, "round"))
             }
         }
     }

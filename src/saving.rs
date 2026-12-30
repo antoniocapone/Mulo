@@ -183,7 +183,7 @@ pub fn folder_of(results: &Path, round: Option<u32>, unit: u32) -> PathBuf {
     folder.join(format!("unit-{unit}"))
 }
 
-fn folder_of_round(results: &Path, round: u32) -> PathBuf {
+pub fn folder_of_round(results: &Path, round: u32) -> PathBuf {
     results.join(format!("round-{round}"))
 }
 

@@ -111,15 +111,16 @@ fn table_of(jobs: &[Arc<Job>], is_wanted: impl Fn(&Report, Option<u32>) -> bool)
     Table { names, rows }
 }
 
-/// The average of one of the metrics over the units of a round. Fails if some of
-/// them have no such number, or if there is no average.
+/// The average of one of the metrics over the units of a round. It is not finite if
+/// that of some unit is not. Fails if some of them have no such number.
 pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
     let units = job.progress.report().rounds.get(round as usize).map_or(0, Vec::len) as u32;
+    ensure!(units > 0, "round {round} has no units");
     let mut sum = 0.0;
     for unit in 0..units {
         let file = saving::folder_of(&job.results, Some(round), unit).join(FILE);
         let metrics = read_file(&file).unwrap_or_default();
-        let Some(Value::Number(number)) = metrics.get(name) else {
+        let Some(number) = metrics.get(name).and_then(Value::as_number) else {
             let some = metrics.iter().take(MOST_NAMES);
             let all = some.map(|(name, value)| format!("{name} {value}"));
             let all = match all.collect::<Vec<_>>().join(", ") {
@@ -130,9 +131,7 @@ pub fn average(job: &Job, round: u32, name: &str) -> Result<f64> {
         };
         sum += number;
     }
-    let average = sum / f64::from(units);
-    ensure!(average.is_finite(), "the average of \"{name}\" is not a number");
-    Ok(average)
+    Ok(sum / f64::from(units))
 }
 
 /// The round and the number of each of these units. The round is missing if the
@@ -213,6 +212,16 @@ fn align(lines: &[Vec<String>]) -> Vec<String> {
         cells.collect::<Vec<_>>().join("  ")
     };
     lines.iter().map(write).collect()
+}
+
+impl Value {
+    /// What is not finite, such as NaN, is a text here, because of how JSON writes it.
+    fn as_number(&self) -> Option<f64> {
+        match self {
+            Value::Number(number) => Some(*number),
+            Value::Text(text) => text.parse().ok().filter(|number: &f64| !number.is_finite()),
+        }
+    }
 }
 
 /// Four digits are enough to compare. The page does the same, in page/draw.js.
@@ -372,25 +381,26 @@ mod tests {
             "unit 0 has left no number called \"los\": its metrics are loss 0.5, note fine";
         assert_eq!(reason_for("los"), expected);
         assert!(reason_for("note").contains("no number called \"note\""));
-        leave(&other, r#"{"loss": NaN}"#);
-        assert!(reason_for("loss").contains("unit 1 has left no number called \"loss\""));
+        assert_eq!(average(job, 1, "loss").unwrap_err().to_string(), "round 1 has no units");
         leave(&other, &too_many_metrics());
         assert_eq!(reason_for("loss").matches(", ").count(), MOST_NAMES - 1);
         fs::remove_dir_all(&other).unwrap();
         assert!(reason_for("loss").ends_with("it has no metrics"));
     }
 
-    /// The diary could not write them down, and no other round would be better.
     #[test]
-    fn numbers_too_large_to_be_added_have_no_average() {
+    fn one_unit_that_goes_wrong_spoils_the_average() {
         let Setting { job, .. } = &setting(TRAINING);
         job.progress.show_units(0, vec![UnitState::DoneBy(someone(1)); 2]);
-        for unit in ["unit-0", "unit-1"] {
-            leave(&job.results.join("round-0").join(unit), r#"{"score": 1.7e308}"#);
+        let [one, other] = ["unit-0", "unit-1"].map(|unit| job.results.join("round-0").join(unit));
+        leave(&one, r#"{"loss": 0.5}"#);
+        for wrong in ["NaN", "Infinity", "-Infinity", r#""nan""#] {
+            leave(&other, &format!(r#"{{"loss": {wrong}}}"#));
+            assert!(!average(job, 0, "loss").unwrap().is_finite(), "{wrong}");
         }
-        let error = average(job, 0, "score").unwrap_err().to_string();
-        assert_eq!(error, "the average of \"score\" is not a number");
-        assert!(average(job, 1, "score").is_err(), "this round has no units");
+        // A text that looks like a number still is a text.
+        leave(&other, r#"{"loss": "0.25"}"#);
+        assert!(average(job, 0, "loss").is_err());
     }
 
     #[test]

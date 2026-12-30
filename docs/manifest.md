@@ -302,6 +302,28 @@ state of the best round so far is then kept too, in `results/NAME/best`.
 - **If you add `best` to a training that has already done some rounds**, only the
   last of those can still be the best. The states of the others are gone.
 
+## When it ends early
+
+A training that no longer gets better only keeps a machine busy. So next to
+`best`, you can say how many rounds in a row may be no better than the best one:
+
+    best = "lowest loss"
+    patience = 10
+
+After ten such rounds the training is done, even if it has more `rounds` to do.
+It says so, and `mulo jobs` shows, for example, "done after 14 of 40 rounds".
+
+- **To go on all the same**, run `mulo resume 12`, or choose "More rounds" in the
+  page. The count then starts again, so it does at least ten more.
+- **If the number is no longer a number**, such as a loss of `NaN`, the training
+  fails at once, because no later round could recover from that. This round does
+  not count, and the network of the one before is still there. Change something
+  before you resume the job, or the same will happen again.
+- **A round without the number** counts as one that is no better. So a script can
+  also measure its network every few rounds, if `patience` is larger than that.
+
+Without `patience`, a training always does all its rounds.
+
 ## Where it runs
 
 The manifest does not say which machines do the work, because their names only

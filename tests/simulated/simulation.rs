@@ -276,7 +276,8 @@ impl SimulatedNode {
         self.wait_for(job).await
     }
 
-    fn start_again(&self, job: u32) -> anyhow::Result<Arc<jobs::Job>> {
+    /// The same, without waiting for them.
+    pub fn start_again(&self, job: u32) -> anyhow::Result<Arc<jobs::Job>> {
         let _runtime = self.handle.enter();
         jobs::resume(&self.node, job, None, None)
     }

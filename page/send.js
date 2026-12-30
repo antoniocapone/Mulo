@@ -72,6 +72,7 @@ function showPlan({ work, limits, libraries, waits_for, folder }) {
     ["Rounds", work.rounds],
     ["Each unit gets a part of", wantedUnits() > 1 && work.divide.join(" and ")],
     ["Also keeps", work.best && `the round with the ${work.best}`],
+    ["Ends early", work.patience && `after ${count(work.patience, "round")} without a better one`],
     ["Each unit needs", describeLimits(limits)],
     ["Brings", libraries.join(", ")],
     ["Waits for", waits_for.map((job) => `job ${job}`).join(" and ")],

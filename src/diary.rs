@@ -32,6 +32,7 @@ const TABLES: &str = "
         files    TEXT,           -- scripts and inputs, once the store has them
         state    TEXT,           -- what the last round has left
         best     TEXT,           -- the best round so far, if the job looks for it
+        resumed_at TEXT,         -- how many rounds were done when it was last resumed
         ended    TEXT,           -- how, or nothing if the job has to go on
         lines    TEXT            -- the last that it said before it ended
     ) STRICT;
@@ -47,7 +48,8 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 6] = ["only_on", "units", "waits_for", "divided", "best", "lines"];
+const LATER_COLUMNS: [&str; 7] =
+    ["only_on", "units", "waits_for", "divided", "best", "lines", "resumed_at"];
 
 pub struct Diary {
     database: Mutex<Connection>,
@@ -85,6 +87,8 @@ impl Diary {
         let mut job = Job::new(number, path.into(), manifest, results.into(), only_on);
         job.units = self.read("SELECT units FROM jobs WHERE number = ?", number)?;
         job.waits_for = waits_for.unwrap_or_default();
+        let resumed_at = self.read("SELECT resumed_at FROM jobs WHERE number = ?", number)?;
+        job.resumed_at = resumed_at.unwrap_or(0);
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
         }
@@ -141,8 +145,9 @@ impl Diary {
             (serde_json::to_string(only_on)?, serde_json::to_string(waits_for)?);
         let units = units.map(|units| units.to_string());
         self.database().execute(
-            "UPDATE jobs SET manifest = ?, only_on = ?, units = ?, waits_for = ?, ended = NULL,
-             lines = NULL WHERE number = ?",
+            "UPDATE jobs SET manifest = ?1, only_on = ?2, units = ?3, waits_for = ?4,
+             resumed_at = (SELECT count(DISTINCT round) FROM done WHERE job = ?5),
+             ended = NULL, lines = NULL WHERE number = ?5",
             params![serde_json::to_string(manifest)?, only_on, units, waits_for, job],
         )?;
         Ok(())

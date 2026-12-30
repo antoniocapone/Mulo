@@ -178,6 +178,8 @@ pub struct JobStatus {
     pub time_left: Option<String>,
     pub is_running: bool,
     pub is_done: bool,
+    /// Whether it did not do all its rounds, because it was not getting better any more.
+    pub ended_early: bool,
     pub has_failed: bool,
     /// How many rounds it has, or none if its units are independent.
     pub rounds: Option<u32>,
@@ -390,6 +392,7 @@ fn job_status(node: &Node, job: &Job, lines_of: Option<u32>) -> JobStatus {
         time_left: job.time_left(),
         is_running: end.is_none(),
         is_done: end == Some(End::Done),
+        ended_early: job.ended_early(),
         has_failed: matches!(end, Some(End::Failed(_))),
         rounds: job.manifest.has_rounds().then(|| job.manifest.rounds()),
         units_per_round: job.manifest.units_per_round(),

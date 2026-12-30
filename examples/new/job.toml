@@ -25,6 +25,8 @@ rounds = 10
 units = 1
 state = "checkpoint.safetensors"
 best = "lowest loss"
+# To end earlier, once three rounds in a row are no better than the best:
+# patience = 3
 
 # What a unit may use.
 [limits]

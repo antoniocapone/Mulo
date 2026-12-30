@@ -131,9 +131,12 @@ const resumeElsewhere = (job, status) =>
     "What is done stays as it is. The machines that you choose here do the rest.");
 
 function addRounds(job, status) {
+  const first = job.ended_early
+    ? "It ended early, because it was not getting better any more. If you want it to try for longer, "
+      + "it"
+    : `First write a larger number of rounds in ${job.manifest} and save it. Then the job`;
   const onclick = () => resumeAfterAsking(job, status, `More rounds for ${job.name}?`,
-    `First write a larger number of rounds in ${job.manifest} and save it. Then the job goes on `
-      + "from its last round, on the machines that you choose here.");
+    `${first} goes on from its last round, on the machines that you choose here.`);
   return button("More rounds", onclick, "text");
 }
 

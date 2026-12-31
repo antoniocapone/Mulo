@@ -2,6 +2,7 @@
 
 import { button, find, make, show, tell } from "./draw.js";
 import { metricsOf, showMetrics } from "./metrics.js";
+import { rankingOf, showRanking } from "./ranking.js";
 import { command } from "./node.js";
 import { askForMachines, askOwner } from "./question.js";
 import { watchJob } from "./terminal.js";
@@ -40,12 +41,13 @@ function card(job, status) {
     grid(job),
     job.best && make("p", {}, `Best: ${job.best}`),
     ...(opened === job.number ? lastLines(job) : [make("p", {}, job.last_line)]),
+    rankingOf(job),
     metricsOf(job, status.jobs),
     make("div", { class: "others" }, ...otherButtons));
 }
 
 /** Which job it is and how it is going, such as `Job 3 · 2 of 9 rounds done, now on pc`. */
-function describe({ number, only_on, state, runs_on, time_left }) {
+function describe({ number, settings, only_on, state, runs_on, time_left }) {
   const chosen = only_on.map(({ name }) => name);
   const now = [
     state,
@@ -54,6 +56,7 @@ function describe({ number, only_on, state, runs_on, time_left }) {
   ];
   const parts = [
     `Job ${number}`,
+    settings,
     chosen.length && `only on ${chosen.join(" and ")}`,
     now.filter(Boolean).join(", "),
   ];
@@ -72,7 +75,7 @@ function lastLines({ lines, log }) {
 function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
-  const details = [watchJob(job), showLines(job), showMetrics(job)];
+  const details = [watchJob(job), showLines(job), showMetrics(job), showRanking(job, status)];
   if (job.is_running) {
     return [
       button("Cancel", () => cancel(job), "text bad"),

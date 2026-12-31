@@ -11,6 +11,7 @@ import { askForMetrics } from "./metrics.js";
 import { showName } from "./name.js";
 import { ask, useCode } from "./node.js";
 import { refreshQuestion } from "./question.js";
+import { askForRanking } from "./ranking.js";
 import { showSending } from "./send.js";
 import { askForStatistics } from "./statistics.js";
 import { keepWatching, showTerminal } from "./terminal.js";
@@ -36,6 +37,7 @@ async function refresh() {
   try {
     const status = await ask("/status", wantedLines());
     await askForMetrics(status);
+    await askForRanking();
     // If this goes wrong, the next question about the status says why.
     askForStatistics(status).catch(() => {});
     showName(status);

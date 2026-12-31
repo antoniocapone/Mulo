@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{Result, ensure};
 
 use crate::job::{Manifest, Needs, UnitFile, Work, WorkUnit, total_size};
+use crate::job_settings;
 use crate::quantity::{Size, count};
 
 /// Where the units of a round find the state left by the previous one.
@@ -54,7 +55,7 @@ impl Units {
             round,
             seed: job.job.seed,
             needs,
-            run: job.job.run.clone(),
+            run: job_settings::fill_in(&job.job.run, &job.settings),
             files: for_all.into(),
             errand: None,
         };

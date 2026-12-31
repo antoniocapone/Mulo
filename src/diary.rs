@@ -29,6 +29,7 @@ const TABLES: &str = "
         results  TEXT NOT NULL,  -- the folder where they go
         only_on  TEXT,           -- the only machines that may work on it, if any
         units    TEXT,           -- how many our owner wants in a round, if they have said it
+        settings TEXT,           -- those that our owner has chosen for it
         waits_for TEXT,          -- the jobs whose results it needs, if any
         precedence TEXT,         -- those with a larger one come first
         divided  TEXT,           -- how its units share the data, if they do
@@ -52,7 +53,7 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 9] = [
+const LATER_COLUMNS: [&str; 10] = [
     "only_on",
     "units",
     "waits_for",
@@ -62,6 +63,7 @@ const LATER_COLUMNS: [&str; 9] = [
     "resumed_at",
     "precedence",
     "keeper",
+    "settings",
 ];
 
 pub struct Diary {
@@ -105,9 +107,11 @@ impl Diary {
         let only_on = self.read("SELECT only_on FROM jobs WHERE number = ?", number)?;
         let units = self.read("SELECT units FROM jobs WHERE number = ?", number)?;
         let precedence = self.read("SELECT precedence FROM jobs WHERE number = ?", number)?;
+        let settings = self.read("SELECT settings FROM jobs WHERE number = ?", number)?;
         let options = Options {
             only_on: only_on.unwrap_or_default(),
             units,
+            settings: settings.unwrap_or_default(),
             precedence: precedence.unwrap_or(0),
         };
         let waits_for = self.read("SELECT waits_for FROM jobs WHERE number = ?", number)?;
@@ -147,9 +151,19 @@ impl Diary {
         let waits_for = serde_json::to_string(waits_for)?;
         let only_on = serde_json::to_string(&options.only_on)?;
         let number = self.database().query_row(
-            "INSERT INTO jobs (path, manifest, results, waits_for, only_on, units, precedence)
-             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING number",
-            params![path, manifest, results, waits_for, only_on, options.units, options.precedence],
+            "INSERT INTO jobs
+             (path, manifest, results, waits_for, only_on, units, settings, precedence)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING number",
+            params![
+                path,
+                manifest,
+                results,
+                waits_for,
+                only_on,
+                options.units,
+                serde_json::to_string(&options.settings)?,
+                options.precedence
+            ],
             |row| row.get(0),
         )?;
         Ok(number)
@@ -168,10 +182,18 @@ impl Diary {
         let only_on = serde_json::to_string(&options.only_on)?;
         self.database().execute(
             "UPDATE jobs SET manifest = ?1, waits_for = ?2, only_on = ?3, units = ?4,
-             precedence = ?5,
-             resumed_at = (SELECT count(DISTINCT round) FROM done WHERE job = ?6),
-             ended = NULL, lines = NULL WHERE number = ?6",
-            params![manifest, waits_for, only_on, options.units, options.precedence, job],
+             precedence = ?5, settings = ?6,
+             resumed_at = (SELECT count(DISTINCT round) FROM done WHERE job = ?7),
+             ended = NULL, lines = NULL WHERE number = ?7",
+            params![
+                manifest,
+                waits_for,
+                only_on,
+                options.units,
+                options.precedence,
+                serde_json::to_string(&options.settings)?,
+                job
+            ],
         )?;
         Ok(())
     }
@@ -378,6 +400,7 @@ fn as_text(path: &Path) -> Result<&str> {
 mod tests {
     use super::*;
     use crate::best::tests::goal;
+    use crate::job_settings::JobSettings;
     use crate::jobs::tests::{INDEPENDENT, TRAINING, manifest};
     use crate::round::tests::someone;
     use crate::store::FileHash;
@@ -476,25 +499,28 @@ mod tests {
         let (path, manifest) = (Path::new("/a/path"), manifest(TRAINING));
         let (one, two) = (BTreeSet::from([someone(1)]), BTreeSet::from([someone(2), someone(3)]));
         let no_other = BTreeSet::new();
-        let options = |(only_on, units, precedence): &(_, _, _)| {
-            let only_on = BTreeSet::clone(only_on);
-            Options { only_on, units: *units, precedence: *precedence }
+        let rate = |rate: &str| JobSettings::from([("rate".into(), rate.into())]);
+        let options = |(only_on, units, precedence, settings): &(_, _, _, JobSettings)| {
+            let (only_on, settings) = (BTreeSet::clone(only_on), settings.clone());
+            Options { only_on, units: *units, settings, precedence: *precedence }
         };
-        let at_first = (one, Some(1), 4);
+        let at_first = (one, Some(1), 4, rate("0.1"));
         let job = diary.add(path, &manifest, path, &no_other, &options(&at_first)).unwrap();
         let chosen = || {
             let job = diary.job(job).unwrap();
             let precedence = *job.precedence.borrow();
-            (job.only_on(), job.units, precedence)
+            (job.only_on(), job.units, precedence, job.settings)
         };
         assert_eq!(chosen(), at_first);
-        for later in [(two.clone(), Some(3), 0), (BTreeSet::new(), None, 2)] {
+        for later in
+            [(two.clone(), Some(3), 0, rate("0.2")), (BTreeSet::new(), None, 2, JobSettings::new())]
+        {
             diary.start_again(job, &manifest, &no_other, &options(&later)).unwrap();
             assert_eq!(chosen(), later);
         }
         diary.choose_machines(job, &two).unwrap();
         diary.give_precedence(job, 7).unwrap();
-        assert_eq!(chosen(), (two, None, 7));
+        assert_eq!(chosen(), (two, None, 7, JobSettings::new()));
     }
 
     #[test]

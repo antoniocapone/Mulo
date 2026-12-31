@@ -18,6 +18,7 @@ mod dividing;
 mod entrusting;
 mod errands;
 mod forecasts;
+mod job_settings;
 mod jobs;
 mod libraries;
 mod lines;

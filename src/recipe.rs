@@ -202,6 +202,7 @@ impl Recipe {
             && self.scripts == before.scripts
             && self.data() == before.data()
             && self.libraries() == before.libraries()
+            && self.settings() == before.settings()
     }
 
     /// What the manifest says of the work itself.
@@ -219,6 +220,11 @@ impl Recipe {
     fn libraries(&self) -> Texts {
         let versions = self.manifest.job.versions.iter();
         versions.filter_map(|library| library.split_once("==")).map(owned).collect()
+    }
+
+    fn settings(&self) -> Texts {
+        let settings = self.manifest.settings.iter();
+        settings.map(|(name, value)| (name.clone(), value.to_string())).collect()
     }
 
     fn data(&self) -> Texts {
@@ -253,7 +259,11 @@ fn differences(before: &Texts, after: &Texts) -> Vec<(String, Option<String>, Op
 /// What is different in the second recipe, such as `rounds: 10 instead of 5`.
 fn changes(before: &Recipe, after: &Recipe) -> Vec<String> {
     let mut changes = Vec::new();
-    let values = [(before.fields(), after.fields()), (before.libraries(), after.libraries())];
+    let values = [
+        (before.settings(), after.settings()),
+        (before.fields(), after.fields()),
+        (before.libraries(), after.libraries()),
+    ];
     for (name, before, after) in values.iter().flat_map(|(one, other)| differences(one, other)) {
         let [before, after] = [before, after].map(|value| value.unwrap_or("nothing".into()));
         changes.push(format!("{name}: {after} instead of {before}"));
@@ -433,6 +443,19 @@ mod tests {
         let text = project.read("results/1.recipe-2/job.toml");
         assert!(text.starts_with("# What job 1 went on with from round 2, on 20"), "{text}");
         assert!(text.contains("\n# Until then it had used 1.recipe.\n"), "{text}");
+    }
+
+    #[test]
+    fn a_job_that_goes_on_with_other_settings_has_one_more_recipe() {
+        let project = Project::new();
+        project.keep_recipe(&project.job(1, 0)).unwrap();
+        for rate in ["0.1", "0.2"] {
+            let mut job = project.job(1, 1);
+            job.manifest.job.run = vec!["python".into(), "{rate}".into()];
+            job.manifest.settings.insert("rate".into(), rate.into());
+            assert!(project.keep_recipe(&job).is_some());
+            assert_eq!(project.keep_recipe(&job), None);
+        }
     }
 
     #[test]

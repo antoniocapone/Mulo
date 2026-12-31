@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout};
 use crate::diary::Diary;
 use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Work};
+use crate::job_settings::JobSettings;
 use crate::keepers::Keepers;
 use crate::log::Log;
 use crate::net::NodeId;
@@ -65,6 +66,8 @@ pub struct Job {
     /// How many units our owner wants in each round, if they have said it. The manifest
     /// here already has this number, but the file may have another.
     pub units: Option<u32>,
+    /// The settings that our owner has chosen for it, instead of those in the file.
+    pub settings: JobSettings,
     /// The jobs whose results it needs. Once they are done it can start.
     pub waits_for: BTreeSet<u32>,
     /// Those with a larger one come first. Our owner can change it at any moment.
@@ -89,6 +92,8 @@ pub struct Options {
     pub only_on: BTreeSet<NodeId>,
     /// How many units they want in each round, if not those of the manifest.
     pub units: Option<u32>,
+    /// The settings that are not to be those of the manifest.
+    pub settings: JobSettings,
     /// Of the jobs that want the same machine, those with a larger one come first. It is 0
     /// for those that have to wait like any other.
     pub precedence: u32,
@@ -122,7 +127,7 @@ pub fn start(
     results: Option<&Path>,
     options: &Options,
 ) -> Result<Arc<Job>> {
-    let manifest = Manifest::read_with(path, options.units)?;
+    let manifest = Manifest::read_with(path, options.units, &options.settings)?;
     let is_whole = results.is_none_or(Path::is_absolute);
     ensure!(is_whole, "write the whole path of the folder for the results, from /");
     let sources = inputs::find(&node.jobs.list(), manifest, None)?;
@@ -423,12 +428,13 @@ impl Jobs {
             );
         }
         let units = units.or(job.units);
-        let manifest = Manifest::read_with(&job.path, units)?;
+        let settings = job.settings.clone();
+        let manifest = Manifest::read_with(&job.path, units, &settings)?;
         job.check_that_it_fits(&manifest, self.diary.units_done(number)?.len() as u32)?;
         let Sources { manifest, waits_for, news } = inputs::find(&list, manifest, Some(number))?;
         let only_on = only_on.unwrap_or_else(|| job.only_on());
         // Whatever it came before when it was sent may have ended long ago.
-        let options = Options { only_on, units, precedence: 0 };
+        let options = Options { only_on, units, settings, precedence: 0 };
         // Its scripts go on below what they have printed before.
         let terminal = job.terminal.clone();
         self.diary.start_again(number, &manifest, &waits_for, &options)?;
@@ -462,6 +468,7 @@ impl Job {
             results,
             only_on: watch::Sender::new(options.only_on),
             units: options.units,
+            settings: options.settings,
             waits_for: BTreeSet::new(),
             precedence: watch::Sender::new(options.precedence),
             resumed_at: 0,

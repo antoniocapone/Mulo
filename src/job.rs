@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::best::Goal;
 use crate::errands::Instructions;
+use crate::job_settings::{self, JobSettings};
 use crate::libraries::{self, Libraries};
 use crate::quantity::{Size, TimeSpan};
 use crate::store::{FileHash, Store};
@@ -31,6 +32,9 @@ const LARGEST_MANIFEST: Size = Size(1 << 20);
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub job: Program,
+    /// What its owner may want to change from one attempt to the next.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: JobSettings,
     /// Files and folders that the units find in `/in`, each under its name.
     #[serde(default)]
     pub inputs: BTreeMap<String, PathBuf>,
@@ -204,9 +208,10 @@ impl Manifest {
     }
 
     /// Reads a manifest for an owner who may want its rounds split into another
-    /// number of units.
-    pub fn read_with(path: &Path, units: Option<u32>) -> Result<Manifest> {
+    /// number of units, or some of its settings to be others.
+    pub fn read_with(path: &Path, units: Option<u32>, settings: &JobSettings) -> Result<Manifest> {
         let mut manifest = Manifest::read(path)?;
+        job_settings::change(&mut manifest.settings, settings)?;
         units.map(|units| manifest.split_into(units)).transpose()?;
         Ok(manifest)
     }
@@ -246,6 +251,7 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(text)?;
         ensure!(is_plain_name(&manifest.job.name), "the job's name must be a plain word");
         ensure!(!manifest.job.run.is_empty(), "\"run\" must say which program to start");
+        job_settings::check(&manifest.job.run, &manifest.settings)?;
         for library in &manifest.job.libraries {
             libraries::name_in(library)?;
         }

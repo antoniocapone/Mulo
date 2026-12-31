@@ -15,6 +15,7 @@ use crate::availability::on_the_clock;
 use crate::candidates::{self, Candidate, Candidates};
 use crate::desktop;
 use crate::job::Manifest;
+use crate::job_settings::{self, JobSettings};
 use crate::jobs::{self, Options};
 use crate::leaving;
 use crate::libraries::LibraryName;
@@ -30,6 +31,7 @@ use crate::own_command;
 use crate::precedence;
 use crate::progress::End;
 use crate::quantity::Alone;
+use crate::ranking;
 use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
 use crate::statistics;
@@ -101,6 +103,10 @@ pub enum Request {
     ShowMetrics {
         jobs: Vec<u32>,
     },
+    /// Compare all jobs that were sent with this manifest.
+    ShowRanking {
+        manifest: PathBuf,
+    },
     ShowPeers,
     /// Test how fast the lines to these machines are, or to all that can be
     /// reached if there are none.
@@ -148,6 +154,13 @@ pub struct Submission {
     /// Into how many units to split each round, instead of those that the manifest says.
     /// With a single one, the job is whole.
     pub units: Option<u32>,
+    /// Settings of the manifest that are to be others, each like `learning_rate=0.01`.
+    #[serde(default)]
+    pub set: Vec<String>,
+    /// Settings with several values, each like `learning_rate=0.01,0.03`. Every combination
+    /// of them gets a job of its own.
+    #[serde(default)]
+    pub tried: Vec<String>,
     /// Whether they come before all other jobs.
     #[serde(default)]
     pub first: bool,
@@ -168,13 +181,14 @@ pub async fn carry_out(
         Request::OpenFiles { manifest } => open_files(&manifest).await?,
         Request::Submit(submission) => {
             let jobs = submit(node, &submission)?;
-            if submission.follow {
+            // Whoever tries many settings wants to compare them, not to read what they say.
+            if submission.follow && submission.tried.is_empty() {
                 for job in &jobs {
                     show_until_the_end(job, listener).await?;
                 }
                 return Ok(());
             }
-            jobs.iter().map(|job| format!("job {} has started", job.number)).collect()
+            describe_started(&jobs, &submission)
         }
         Request::ShowCandidates { manifest, units, first } => {
             show_candidates(node, &manifest, units, first).await?
@@ -197,6 +211,7 @@ pub async fn carry_out(
         Request::OpenResults { job } => open_results(node, job).await?,
         Request::Watch { .. } | Request::Notify(_) => bail!("only a terminal can do this"),
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
+        Request::ShowRanking { manifest } => ranking::describe(&ranking::of(node, &manifest)?),
         Request::ShowPeers => show_peers(node).await?,
         Request::TestLines { machines } => test_lines(node, &machines).await?,
         Request::Trust { node: other, address } => trust(node, &other, address)?,
@@ -233,24 +248,54 @@ pub async fn answer(node: &Arc<Node>, request: Request) -> Result<Vec<String>> {
 fn submit(node: &Arc<Node>, submission: &Submission) -> Result<Vec<Arc<jobs::Job>>> {
     let Submission { manifests, on, first, .. } = submission;
     let (results, units) = (submission.results.as_deref(), submission.units);
-    if manifests.len() > 1 {
+    let attempts = job_settings::combine(&submission.set, &submission.tried)?;
+    let have_settings = !(submission.set.is_empty() && submission.tried.is_empty());
+    ensure!(
+        manifests.len() <= 1 || !have_settings,
+        "the settings are those of one manifest: send the others by themselves"
+    );
+    if manifests.len() * attempts.len() > 1 {
         ensure!(results.is_none(), "each job needs a folder of its own: send them one at a time");
     }
     // Better to know of a mistake before the first of them has started.
-    for path in manifests {
-        let manifest = Manifest::read_with(path, units)?;
+    for (path, settings) in all_pairs(manifests, &attempts) {
+        let manifest = Manifest::read_with(path, units, settings)?;
         if *first {
             precedence::check(&manifest)?;
         }
     }
     let precedence = if *first { precedence::next(&node.jobs) } else { 0 };
-    let options = Options { only_on: naming::find_workers(node, on)?, units, precedence };
-    let start = |manifest: &PathBuf| {
+    let only_on = naming::find_workers(node, on)?;
+    let start = |(manifest, settings): (&PathBuf, &JobSettings)| {
+        let (only_on, settings) = (only_on.clone(), settings.clone());
+        let options = Options { only_on, units, settings, precedence };
         let job = jobs::start(node, manifest, results, &options)?;
         precedence::bring_along(&node.jobs, &job)?;
         Ok(job)
     };
-    manifests.iter().map(start).collect()
+    all_pairs(manifests, &attempts).map(start).collect()
+}
+
+/// Each manifest with each of these settings.
+fn all_pairs<'a>(
+    manifests: &'a [PathBuf],
+    attempts: &'a [JobSettings],
+) -> impl Iterator<Item = (&'a PathBuf, &'a JobSettings)> {
+    let with_all = move |manifest| attempts.iter().map(move |settings| (manifest, settings));
+    manifests.iter().flat_map(with_all)
+}
+
+fn describe_started(jobs: &[Arc<jobs::Job>], submission: &Submission) -> Vec<String> {
+    let describe = |job: &Arc<jobs::Job>| match job_settings::describe(&job.manifest.settings) {
+        nothing if nothing.is_empty() => format!("job {} has started", job.number),
+        settings => format!("job {} has started, with {settings}", job.number),
+    };
+    let mut lines: Vec<String> = jobs.iter().map(describe).collect();
+    if let ([manifest], false) = (&*submission.manifests, submission.tried.is_empty()) {
+        let manifest = manifest.display();
+        lines.push(format!("\nTo see which is the best, run \"mulo metrics {manifest}\"."));
+    }
+    lines
 }
 
 async fn show_candidates(
@@ -318,11 +363,13 @@ fn show_jobs(node: &Node) -> Vec<String> {
         let chosen = names(job.only_on()).map(|names| below(format!("only on {names}")));
         let best = job.progress.report().best.clone();
         let best = best.map(|best| below(format!("best: {best}")));
+        let settings = job_settings::describe(&job.manifest.settings);
+        let settings = (!settings.is_empty()).then(|| below(format!("with {settings}")));
         // A job that has left no results may still have said something.
         let mut places = [job.results.clone(), log::place(&job.results)].into_iter();
         let place = places.find(|place| place.exists());
         let place = place.map(|place| below(place.display().to_string()));
-        [Some(title), chosen, best, place].into_iter().flatten()
+        [Some(title), settings, chosen, best, place].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
     lines.extend(leaving::what_to_expect(node).map(|what| format!("\n{what}")));

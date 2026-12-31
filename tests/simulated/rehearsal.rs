@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use iroh::SecretKey;
-use mulo::commands::Request;
+use mulo::commands::{Request, Submission};
 use tokio::time::sleep;
 
 use crate::errands::{TRAINING, laptop_and_pc};
@@ -113,4 +113,20 @@ async fn the_same_scripts_are_only_tried_once() {
     assert_eq!(laptop.units_begun(), 1);
     assert!([&first, &second].iter().any(|job| has_said(job, WENT_WELL)));
     [first, second].iter().for_each(|job| job.cancel());
+}
+
+/// Its settings make no difference to most mistakes.
+#[tokio::test(start_paused = true)]
+async fn of_several_attempts_only_one_is_tried() {
+    let laptop = laptop_without_its_pc().await;
+    let work = format!("{}\n[settings]\nsteps = 2000000", LONG.work);
+    let manifest =
+        laptop.write_manifest(Job { run: r#"["measure", "{steps}"]"#, work: &work, ..LONG });
+    let (manifests, on) = (vec![manifest], vec!["pc".into()]);
+    let tried = vec!["steps=2000000,3000000,4000000".into()];
+    let submission = Submission { manifests, on, tried, ..Submission::default() };
+    laptop.command(Request::Submit(submission)).await.unwrap();
+    sleep(Duration::from_secs(200)).await;
+    assert_eq!((laptop.node.jobs.list().len(), laptop.units_begun()), (3, 1));
+    laptop.node.jobs.list().iter().for_each(|job| job.cancel());
 }

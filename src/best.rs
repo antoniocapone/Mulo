@@ -207,7 +207,12 @@ impl Search {
 }
 
 impl Goal {
-    fn prefers(&self, one: f64, other: f64) -> bool {
+    /// The one of the metrics that it is about.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn prefers(&self, one: f64, other: f64) -> bool {
         match self.order {
             Order::Lowest => one < other,
             Order::Highest => one > other,

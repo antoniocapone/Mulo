@@ -3,6 +3,7 @@
 
 // What a job is.
 pub mod job;
+pub mod job_settings;
 pub mod libraries;
 pub mod new_job;
 pub mod quantity;
@@ -28,6 +29,7 @@ pub mod machine;
 pub mod merit;
 pub mod power;
 pub mod queue;
+pub mod ranking;
 pub mod runner;
 pub mod running;
 pub mod settings;

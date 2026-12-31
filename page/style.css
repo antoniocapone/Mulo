@@ -204,6 +204,9 @@ td { padding: 4px 10px; border-top: 1px solid var(--line); }
 th button { min-height: 36px; padding: 0 10px; border-radius: 8px; background: none; color: var(--soft); }
 [aria-sort="ascending"] button::after { content: " ↑"; }
 [aria-sort="descending"] button::after { content: " ↓"; }
+/* All attempts at a job. The one of this card stands out. */
+.ranking th { padding: 8px 10px; color: var(--soft); font-weight: 500; }
+.ranking .this { background: var(--high); font-weight: 500; }
 /* Upside down, so that it stays at the end when lines are added. */
 pre { display: flex; flex-direction: column-reverse; max-height: 320px; margin: 0; overflow: auto; padding: 12px; border-radius: 10px; background: var(--ground); white-space: pre-wrap; overflow-wrap: anywhere; font-family: "Roboto Mono", "JetBrains Mono", ui-monospace, monospace; }
 

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::{Refusal, refuse};
 use crate::inputs::{self, Sources};
 use crate::job::{Limits, Manifest, Work};
+use crate::job_settings::JobSettings;
 use crate::jobs;
 use crate::node::Node;
 
@@ -39,6 +40,8 @@ pub struct Plan {
     folder: PathBuf,
     work: Work,
     limits: Limits,
+    /// Those that our owner may change before sending it.
+    settings: JobSettings,
     /// Those that it brings along.
     libraries: Vec<String>,
     /// The jobs that are still making what it needs.
@@ -90,6 +93,7 @@ fn plan(node: &Node, path: &Path) -> Result<Plan> {
         name: manifest.job.name,
         work: manifest.work,
         limits: manifest.limits,
+        settings: manifest.settings,
         libraries: manifest.job.libraries,
         waits_for,
     })

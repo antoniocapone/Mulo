@@ -36,7 +36,7 @@ find("new").onclick = async () => {
   await choose(manifest);
 };
 
-for (const id of ["division", "first"]) {
+for (const id of ["division", "first", "settings"]) {
   find(id).oninput = () => dispatchEvent(new Event("refresh"));
 }
 
@@ -44,8 +44,12 @@ form.onsubmit = async (event) => {
   event.preventDefault();
   const { path, name } = chosen;
   const [units, first] = [otherUnits(), comesFirst()];
-  const results = form.elements.results.value.trim();
-  await command({ Submit: { manifests: [path], results, on: machines, units, first } });
+  // Each attempt gets a folder of its own.
+  const results = attempts() > 1 ? undefined : form.elements.results.value.trim();
+  const { set, tried } = otherSettings();
+  await command({
+    Submit: { manifests: [path], results, on: machines, units, set, tried, first },
+  });
   rememberFirst({ path, name, units, machines });
   chosen = undefined;
   location.hash = "jobs";
@@ -59,6 +63,7 @@ export function showSending(status) {
   find("chosen-name").textContent = chosen.name;
   showPlan(chosen);
   showDivision(chosen.work);
+  showAttempts();
   // The units of a job that is split run next to those of the others, so nobody is first.
   const isInLine = ({ is_running, units_per_round }) => is_running && units_per_round === 1;
   find("first").hidden = wantedUnits() > 1 || !status.jobs.some(isInLine);
@@ -119,6 +124,39 @@ function otherUnits() {
   return units === chosen.work.units ? undefined : units;
 }
 
+/** What is written for each setting of the manifest. */
+function writtenSettings() {
+  return Object.entries(chosen.settings).map(([name, value], index) => {
+    const text = find("setting-list").querySelectorAll("input")[index].value.trim();
+    // The manifest may have a text with a comma, which is a single value.
+    const isOther = text !== String(value);
+    return { name, text, isOther, count: isOther ? text.split(",").length : 1 };
+  });
+}
+
+/** Those that are not what the manifest says: with one value, or with several to try. */
+function otherSettings() {
+  const others = writtenSettings().filter(({ isOther }) => isOther);
+  const write = ({ name, text }) => `${name}=${text}`;
+  return {
+    set: others.filter(({ count }) => count === 1).map(write),
+    tried: others.filter(({ count }) => count > 1).map(write),
+  };
+}
+
+/** How many jobs there will be, one for each combination of the values. */
+function attempts() {
+  return writtenSettings().reduce((all, setting) => all * setting.count, 1);
+}
+
+function showAttempts() {
+  const number = attempts();
+  find("settings").hidden = !Object.keys(chosen.settings).length;
+  find("attempts").textContent = number > 1 ? `Now this sends ${number} jobs.` : "";
+  // Nobody can choose a folder for all of them.
+  form.elements.results.closest("label").hidden = number > 1;
+}
+
 /** Whether our owner wants it to come before their other jobs. */
 function comesFirst() {
   return !find("first").hidden && form.elements.first.checked;
@@ -161,7 +199,11 @@ async function choose(path) {
 }
 
 /** Begins from what our owner wanted the last time, or from what the manifest says. */
-function fillIn({ work, results }, before) {
+function fillIn({ work, results, settings }, before) {
+  // These stay as they are while our owner writes in them.
+  find("setting-list").replaceChildren(...Object.entries(settings).map(([name, value]) =>
+    make("label", { class: "field" }, name,
+      make("input", { value, required: "", spellcheck: "false", autocomplete: "off" }))));
   const units = before?.units ?? work.units;
   machines = before?.machines ?? [];
   form.elements.division.value = units === 1 ? "whole" : "split";

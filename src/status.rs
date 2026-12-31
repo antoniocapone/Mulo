@@ -10,6 +10,7 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 
 use crate::availability::{Availability, on_the_clock};
+use crate::job_settings;
 use crate::jobs::Job;
 use crate::leaving;
 use crate::ledger::TrustedNode;
@@ -178,6 +179,8 @@ impl PeerState {
 pub struct JobStatus {
     pub number: u32,
     pub name: String,
+    /// Such as `learning_rate 0.01`, or nothing if it has none.
+    pub settings: String,
     /// How it is going, in a few words.
     pub state: String,
     /// The names of the machines that are working on it now.
@@ -419,6 +422,7 @@ fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) 
     JobStatus {
         number: job.number,
         name: job.manifest.job.name.clone(),
+        settings: job_settings::describe(&job.manifest.settings),
         state,
         runs_on: node.names_of(&node.dispatcher.machines_of(job)),
         time_left: job.time_left(),

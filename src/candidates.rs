@@ -18,6 +18,7 @@ use crate::dispatcher::{Before, Place, Rest};
 use crate::experience::Experience;
 use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Needs, UnitFile};
+use crate::job_settings::JobSettings;
 use crate::jobs::Job;
 use crate::net::{NodeId, fingerprint};
 use crate::node::Node;
@@ -83,7 +84,11 @@ pub async fn for_manifest(
     units: Option<u32>,
     first: bool,
 ) -> Result<Candidates> {
-    let sources = inputs::find(&node.jobs.list(), Manifest::read_with(path, units)?, None)?;
+    let sources = inputs::find(
+        &node.jobs.list(),
+        Manifest::read_with(path, units, &JobSettings::new())?,
+        None,
+    )?;
     if first {
         precedence::check(&sources.manifest)?;
     }
@@ -104,7 +109,7 @@ pub async fn for_manifest(
 pub async fn for_job(node: &Arc<Node>, job: &Job) -> Result<Candidates> {
     let sources = if job.has_ended() {
         // All of this is read again when the job goes on.
-        let manifest = Manifest::read_with(&job.path, job.units)?;
+        let manifest = Manifest::read_with(&job.path, job.units, &job.settings)?;
         inputs::find(&node.jobs.list(), manifest, Some(job.number))?
     } else {
         let is_missing = |other: &&u32| node.jobs.find(**other).is_ok_and(|other| !other.is_done());

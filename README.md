@@ -70,6 +70,10 @@ number, which `mulo jobs` shows:
        2           0.01  0.07595   0.8862
        3           0.03  0.07143   0.8513
 
+If each attempt is a long training, [name the settings in its
+manifest](docs/manifest.md#its-settings). Then `--try learning_rate=0.001,0.003,0.01`
+sends one training for each value.
+
 With the numbers of several jobs, it compares them, for example before and after
 a change, and says what you have changed.
 

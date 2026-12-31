@@ -26,6 +26,7 @@ use crate::commands;
 use crate::metrics::Table;
 use crate::net::line::{self, TestedLine};
 use crate::node::Node;
+use crate::ranking::{self, Ranking};
 use crate::recipe::Comparison;
 use crate::statistics;
 use crate::status::{self, Status};
@@ -35,7 +36,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 23] = [
+const FILES: [(&str, &str, &str); 24] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -55,6 +56,7 @@ const FILES: [(&str, &str, &str); 23] = [
     ("/where.js", "text/javascript", include_str!("../../page/where.js")),
     ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),
     ("/metrics.js", "text/javascript", include_str!("../../page/metrics.js")),
+    ("/ranking.js", "text/javascript", include_str!("../../page/ranking.js")),
     ("/chart.js", "text/javascript", include_str!("../../page/chart.js")),
     ("/terminal.js", "text/javascript", include_str!("../../page/terminal.js")),
     ("/colours.js", "text/javascript", include_str!("../../page/colours.js")),
@@ -80,6 +82,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
         .route("/machines", get(describe_all_machines))
         .route("/lines", get(test_lines))
         .route("/metrics", get(show_metrics))
+        .route("/ranking", get(show_ranking))
         .route("/screen", get(show_screen))
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
@@ -194,6 +197,15 @@ async fn show_metrics(
 ) -> Result<Json<Table>, Refusal> {
     let jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
     commands::metrics_of(&node, &jobs).await.map(Json).map_err(refuse)
+}
+
+/// All attempts at the same job as this one, the best first.
+async fn show_ranking(
+    State(node): State<Arc<Node>>,
+    Query(chosen): Query<Chosen>,
+) -> Result<Json<Ranking>, Refusal> {
+    let job = node.jobs.find(chosen.job).map_err(refuse)?;
+    ranking::of(&node, &job.path).map(Json).map_err(refuse)
 }
 
 /// What our owner watches, and what of it is on the page already.

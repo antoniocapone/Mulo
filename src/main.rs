@@ -4,7 +4,7 @@ use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use mulo::backup::{self, Restored};
 use mulo::commands::{Request, Submission};
@@ -72,6 +72,13 @@ enum Command {
         /// says. With 1, one machine at a time does the whole job
         #[arg(long, value_name = "NUMBER")]
         units: Option<u32>,
+        /// Change one of the [settings] of the manifest, for these jobs only
+        #[arg(long, value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        /// Send a job for each of these values of a setting, to find out which is the best.
+        /// With more settings, there is a job for every combination
+        #[arg(long = "try", value_name = "NAME=VALUE,VALUE")]
+        tried: Vec<String>,
         /// Let it come before your other jobs, as with "mulo first"
         #[arg(long)]
         first: bool,
@@ -102,9 +109,10 @@ enum Command {
     /// Compare the results of a job by the numbers that its script gives, such as
     /// a loss, or those of several jobs
     Metrics {
-        /// Its number, as shown by "mulo jobs"
+        /// Its number, as shown by "mulo jobs". With a manifest instead, such as
+        /// train.toml, it shows all the jobs that you have sent with it, the best first
         #[arg(required = true, value_name = "JOB")]
-        jobs: Vec<u32>,
+        jobs: Vec<String>,
     },
     /// Stop a job. The results that are ready stay
     Cancel {
@@ -252,19 +260,23 @@ async fn main() -> Result<()> {
         Command::Restore { file } => return restore(&home, &file).await,
         Command::Watch { job, screen } => return watch(&home, job, screen).await,
         // The node runs in a folder of its own, so it needs whole paths.
-        Command::Submit { manifests, results, on, units, first } => Request::Submit(Submission {
-            manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
-            results: results.map(std::path::absolute).transpose()?,
-            on,
-            units,
-            first,
-            follow: true,
-        }),
+        Command::Submit { manifests, results, on, units, set, tried, first } => {
+            Request::Submit(Submission {
+                manifests: manifests.iter().map(std::path::absolute).collect::<Result<_, _>>()?,
+                results: results.map(std::path::absolute).transpose()?,
+                on,
+                units,
+                set,
+                tried,
+                first,
+                follow: true,
+            })
+        }
         Command::Where { manifest, units, first } => {
             Request::ShowCandidates { manifest: std::path::absolute(manifest)?, units, first }
         }
         Command::Jobs => Request::ShowJobs,
-        Command::Metrics { jobs } => Request::ShowMetrics { jobs },
+        Command::Metrics { jobs } => ask_for_metrics(&jobs)?,
         Command::Cancel { job } => Request::Cancel { job },
         Command::Resume { job, on, anywhere, units } => {
             let on = (anywhere || !on.is_empty()).then_some(on);
@@ -301,6 +313,16 @@ async fn main() -> Result<()> {
 }
 
 /// Shows what a script of a job prints, until the job ends or our owner has seen enough.
+/// Those of some jobs, or a comparison of all that were sent with the same manifest.
+fn ask_for_metrics(jobs: &[String]) -> Result<Request> {
+    let numbers = jobs.iter().map(|job| job.parse()).collect::<Result<Vec<u32>, _>>();
+    match (numbers, jobs) {
+        (Ok(jobs), _) => Ok(Request::ShowMetrics { jobs }),
+        (_, [manifest]) => Ok(Request::ShowRanking { manifest: std::path::absolute(manifest)? }),
+        _ => bail!("write the numbers of some jobs, or a single manifest"),
+    }
+}
+
 async fn watch(home: &Path, job: u32, screen: Option<usize>) -> Result<()> {
     let mut drawing = Drawing::new(io::stdout(), io::stdout().is_terminal());
     let result = tokio::select! {

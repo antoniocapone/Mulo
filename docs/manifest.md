@@ -171,6 +171,50 @@ What to do in some cases:
   the only way for those that have code of their own for the GPU, such as
   `torch`, and for those that PyPI does not offer ready to use.
 
+## Its settings
+
+You probably want to try a training with more than one learning rate. Give a name to
+what you may want to change, and write that name between curly brackets where the
+command needs it:
+
+    [job]
+    run = ["python", "/job/train.py", "--learning-rate", "{learning_rate}"]
+
+    [settings]
+    learning_rate = 0.003
+
+Now one command sends a training for each value, and each goes to the machine where
+it ends first:
+
+    mulo submit train.toml --try learning_rate=0.001,0.003,0.01
+
+With the manifest instead of a number, `mulo metrics` shows all the jobs that you
+have sent with it, from the best to the worst:
+
+    $ mulo metrics train.toml
+    learning_rate    loss  best round  job
+            0.003  0.0412          31   13  done, on pc
+            0.001  0.0518          39   12  done, on pc
+             0.01  0.2201           4   14  done after 14 of 40 rounds, on laptop
+
+- **Which one is the best** depends on the number that you name with
+  [`best`](#its-best-round). Without it, they are in the order in which you sent them.
+- **With more than one `--try`** there is a job for every combination, and at most 20 at
+  a time.
+- **`--set learning_rate=0.01`** changes a value for one job, without changing the file.
+- **A job keeps its values.** `mulo resume` goes on with the same ones, and they are
+  in [its recipe](#its-recipe).
+- **A setting that the command does not use is a mistake**, because changing it would
+  change nothing. Other words between brackets stay as they are.
+- **If another job uses the results of `train.toml`**, it gets those of the attempt that
+  you sent last, which need not be the best.
+
+In the page, write the values with a comma between them before you send the job. Then
+"Compare attempts" shows the same table.
+
+To try values that take less than a few minutes each, use a job whose units are
+independent, such as [sweep.toml](../examples/unet/sweep.toml).
+
 ## Its metrics
 
 A script can say how good its result is, in a file called `metrics.json`:

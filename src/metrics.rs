@@ -209,7 +209,7 @@ pub fn describe(Table { names, rows }: &Table) -> Vec<String> {
 }
 
 /// Puts the cells of each column one under the other.
-fn align(lines: &[Vec<String>]) -> Vec<String> {
+pub fn align(lines: &[Vec<String>]) -> Vec<String> {
     let length = |cell: &String| cell.chars().count();
     let width = |column: usize| lines.iter().map(|line| length(&line[column])).max();
     let widths: Vec<usize> = (0..lines[0].len()).filter_map(width).collect();

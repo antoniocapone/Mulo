@@ -119,6 +119,8 @@ any more, `settle` in `scheduler.rs` saves it in the job's folder, with the help
 of [saving.rs](../src/saving.rs). So a job that is cancelled, or that fails,
 keeps what was ready. If the units say how good their results are,
 [metrics.rs](../src/metrics.rs) puts it all in one table for our owner.
+[ranking.rs](../src/ranking.rs) compares all jobs of a manifest, whose settings
+[job_settings.rs](../src/job_settings.rs) puts in the command of their units.
 
 **9. The round ends.** Back in `training.rs`, [reduce.rs](../src/reduce.rs)
 averages the states of all units into the one that the next round starts from.
@@ -528,7 +530,8 @@ our owner is looking. In the cards from which they choose where a job goes, in
 [statistics.js](../page/statistics.js) how busy it is. If our owner wants to see
 the metrics of a job, alone or next to those of another,
 [metrics.js](../page/metrics.js) asks for them too, and for what differs between
-the two recipes. [chart.js](../page/chart.js) draws the metrics that change.
+the two recipes. [chart.js](../page/chart.js) draws the metrics that change, and
+[ranking.js](../page/ranking.js) shows all attempts at a job.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)

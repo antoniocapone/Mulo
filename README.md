@@ -12,8 +12,8 @@ goes to the machine where it ends first, or to the one that you choose.
 ![Two machines training a network together](docs/page-jobs.png)
 
 **State of the project:** a first version that works between machines on the
-same network that trust each other. It has been tried on Linux and on processors
-only: nobody has run it on a GPU yet, nor on Windows.
+same network that trust each other. It has been tried on Linux, on processors and on
+one NVIDIA GPU, but nobody has run it on Windows yet.
 
 ## Install it
 

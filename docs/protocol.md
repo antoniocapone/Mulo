@@ -54,7 +54,7 @@ working together. Version 0.1.0 says nothing about it, which counts as 0:
 |---|---|
 | 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
 | 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended |
-| 3 | [A training that goes on without its requester](#going-on-without-the-requester) |
+| 3 | [A training that goes on without its requester](#going-on-without-the-requester), and how much memory of the GPU a unit needs |
 
 ## A whole conversation
 

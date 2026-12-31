@@ -183,6 +183,8 @@ In the page, this is the section Terminal. The button Terminal on your jobs, and
 on the machines that work for you, leads there too. It keeps the last line in
 sight, unless you go up to read something again.
 
+![What a training prints on another machine](page-terminal.png)
+
 You can only look: nothing that you type gets to the other machine. And only you
 see it, because the node of that machine does not show it to its owner. The last
 1000 lines of each screen are there until your node stops. All that a job has

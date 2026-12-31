@@ -2,7 +2,8 @@
 
 What we measured on the way, and what nobody has tried yet. Everything ran on the
 same laptop (Intel i5-13420H), with the U-Net in
-[examples/unet](../examples/unet) if we do not say otherwise.
+[examples/unet](../examples/unet) if we do not say otherwise. What we call a real pc is
+another computer, with an NVIDIA RTX 5060 Ti of 16 GB, at the other end of a cable.
 
 ## Units and rounds
 
@@ -94,10 +95,30 @@ for rounds that run together:
 So Mulo expects that each neighbour makes a round last longer by half of its time.
 It looks for a free machine first, unless a busy one would still be faster.
 
+**A mistake shows up at once, although others come first.** A training of 200 rounds
+occupied the pc, and behind it the laptop sent another one, with a mistake in its
+command. The laptop tried it meanwhile, and said what was wrong after 7 seconds.
+Before, this would have come out at the end of the 200 rounds.
+
 **A training that moves loses only a part of a round.** Two nodes on the laptop
 trained this U-Net, and in the middle of its third round we moved it from one to
 the other. The round began again there 0.1 seconds after the command, and the last
 network was the same as without the move, bit by bit.
+
+## While the requester is away
+
+**The pc goes on alone, and nothing is different in the end.** The laptop sent
+trainings to the real pc, and its node was stopped in the middle of one. When it
+was back, it collected them all:
+
+| What happened | What the laptop found |
+|---|---|
+| The laptop left in round 2 or 3 of 9 | All 9 rounds, and the same network as without the interruption, bit by bit |
+| The node of the pc was killed as well, in the middle of a round | The same: only the running round was done again |
+| Three trainings were waiting, the laptop left, and the node of the pc was killed | All three, done in the order in which they were sent |
+
+Before, the pc threw the running round away after 15 seconds and then waited, so an
+absence of 30 seconds cost about as much.
 
 ## Checking results
 
@@ -314,20 +335,34 @@ had to give the address of the second to the first.
 All the rest, because no real Windows was at hand. [windows.md](windows.md) says
 what to look at first.
 
+## On a GPU
+
+**A GPU is worth the trip.** For this small U-Net, the real pc with its GPU is 65 times
+as fast as the laptop. The cable between them carries 111 MB per second.
+
+**A GPU and a processor agree when they infer.** The same network looked at 256 pictures
+on the pc and on the laptop. Of their million pixels, 2 were different, well within the
+`tolerance` of `infer.toml`.
+
+**They do not agree when they train.** This is the table from above, for the processor and
+the GPU of the real pc:
+
+| Steps | How far apart | Overlap on the processor | On the GPU |
+|---|---|---|---|
+| 1 | 0.19 | 0.044 | 0.045 |
+| 10 | 0.17 | 0.000 | 0.000 |
+| 100 | 0.65 | 0.848 | 0.856 |
+
+After a hundred steps this is no more than between two processors, and the networks are
+equally good. But here the difference is there from the first step.
+
+**A full GPU is left alone.** While another program held 9 GB of the 16, a job that asked for
+10 did not start. It began by itself when the program had ended, and said that it had taken
+6.2 GB. Its script had asked PyTorch for 6: the rest is what PyTorch and the driver need for
+themselves.
+
 ## Still to try on a GPU
 
-Everything above was measured on processors. On a machine with an NVIDIA GPU,
-these are the first things to look at:
-
-1. `mulo prepare` names the GPU, and builds the image made for it.
-2. `mulo start` says that the image is ready on `cuda`. If not, it says why.
-3. A training sent from another machine says `started (cuda)`, and the network
-   it returns passes the check in `check.py`.
-4. An inference that both a GPU and a processor work on accuses neither. If it
-   does, they differ by more than the `tolerance` in `infer.toml`, which is too
-   strict.
-5. `scripts/compare-machines.sh` shows how far training drifts apart between the
-   two. We expect about as much as between two different processors.
-6. `examples/yolo` trains too. There, ultralytics keeps the weights in another
-   order in memory, which we could only imitate, and reads the pictures with
-   several processes.
+- `examples/yolo`. There, ultralytics keeps the weights in another order in memory, which we
+  could only imitate, and reads the pictures with several processes.
+- Hours of work, and several trainings on the same GPU.

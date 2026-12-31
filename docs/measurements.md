@@ -268,10 +268,11 @@ the same files as when nothing does:
 | The second, 6 hours | 1046 | 736 | In one job a machine seemed to fail, although it was fine. The job did not suffer |
 | The third, 10 hours | 1684 | 1275 | A node took an old result for a new one, although its disk had damaged it. After a crash, a container that nobody would ever start was left behind |
 | The fourth, 10 hours | 1744 | 1351 | Nothing |
+| The fifth, 8 hours, with machines that leave | 789 | 698 | Nothing |
 
 All these mistakes are corrected. The third trial found the first of its two
 after 29 jobs and began again, so the table counts from there. Some jobs were
-made to fail, and they did. The results of the other 4197 were all correct. One
+made to fail, and they did. The results of the other 4928 were all correct. One
 node ran for five hours without a restart, and never held more than 102 MB of
 memory.
 
@@ -280,7 +281,13 @@ to crash while Docker is creating a container, and to be back before Docker has
 finished. In the fourth trial we aimed at this moment 202 times, and nothing was
 left behind.
 
-That trial also had an accident that nobody had planned: the computer went to
+In the fifth trial, a machine sent one or two whole trainings to the other one and then
+left: it was stopped, killed, frozen or cut off, for up to 100 seconds. This happened to
+373 trainings. In 20 of the 274 absences the machine that worked alone was killed too.
+Every network was the same as without all this, bit by bit, and nothing was left behind
+on the other machine.
+
+The fourth trial also had an accident that nobody had planned: the computer went to
 sleep for twelve hours in the middle of a job. When it woke up, the job went on,
 and its results were right.
 

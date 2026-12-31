@@ -38,6 +38,8 @@ pub struct Queue {
     us: NodeId,
     ledger: Arc<Ledger>,
     settings: Mutex<Settings>,
+    /// How much memory the GPU has in all, if anybody can tell.
+    gpu_memory: Option<Size>,
     /// When the machine began to run on its battery, if it does now.
     unplugged_at: Mutex<Option<DateTime<Local>>>,
     /// The libraries that others wanted to bring when they were not allowed.
@@ -91,11 +93,16 @@ pub struct UnitOfOthers {
 }
 
 impl Queue {
-    pub fn new(us: NodeId, ledger: Arc<Ledger>, settings: Settings) -> Arc<Queue> {
+    pub fn new(
+        us: NodeId,
+        ledger: Arc<Ledger>,
+        settings: Settings,
+        gpu_memory: Option<Size>,
+    ) -> Arc<Queue> {
         let (settings, unplugged_at) = (Mutex::new(settings), Mutex::default());
         let wishes = Asking::new(MOST_WISHES, TIME_TO_FORGET_WISHES);
         let (state, changed) = (Mutex::default(), Notify::new());
-        Arc::new(Queue { us, ledger, settings, unplugged_at, wishes, state, changed })
+        Arc::new(Queue { us, ledger, settings, gpu_memory, unplugged_at, wishes, state, changed })
     }
 
     /// Says which device would run a unit with these needs, or why this machine
@@ -145,6 +152,11 @@ impl Queue {
             hint("--cache")
         );
         ensure!(settings.gpu || limits.gpu != GpuUse::Required, "it lends no GPU");
+        // A GPU that is too small is as good as none.
+        let too_small = limits.gpu_memory.zip(self.gpu_memory).filter(|(needed, all)| needed > all);
+        if let (Some((needed, all)), GpuUse::Required) = (too_small, limits.gpu) {
+            bail!("its GPU has {all} of memory, but the job needs {needed}");
+        }
         if requester != self.us && self.availability_with(&settings) == Availability::NotNow {
             match (settings.hours, settings.stop_at) {
                 _ if self.end_on_battery(&settings).is_some_and(|end| end <= Local::now()) => {
@@ -156,7 +168,7 @@ impl Queue {
                 _ => bail!("its owner is not lending it at the moment"),
             }
         }
-        let use_gpu = settings.gpu && limits.gpu != GpuUse::Never;
+        let use_gpu = settings.gpu && limits.gpu != GpuUse::Never && too_small.is_none();
         Ok(if use_gpu { Device::Cuda } else { Device::Cpu })
     }
 
@@ -201,6 +213,7 @@ impl Queue {
             gpu,
             cpus: limits.cpus.min(settings.cpus),
             memory: limits.memory.min(settings.memory),
+            gpu_memory: None,
             timeout: limits.timeout.min(settings.longest_unit),
             results: limits.results.min(settings.cache),
         }
@@ -542,7 +555,7 @@ mod tests {
     /// A machine with 4 CPUs that belongs to number 0.
     fn queue() -> Arc<Queue> {
         let ledger = Ledger::open(Path::new(":memory:"), key_of(0)).unwrap();
-        Queue::new(someone(0), Arc::new(ledger), settings())
+        Queue::new(someone(0), Arc::new(ledger), settings(), Some(Size::gigabytes(8)))
     }
 
     fn limits(cpus: u32) -> Limits {

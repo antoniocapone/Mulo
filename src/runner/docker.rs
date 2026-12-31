@@ -38,7 +38,7 @@ use super::disk::Disk;
 use super::image::Image;
 use super::shelf::Shelf;
 use super::unpack::unpack;
-use super::{MachineInfo, Outcome, Runner};
+use super::{MachineInfo, Outcome, Runner, Took};
 use crate::job::{Limits, Needs, Program, UnitFile, WorkUnit};
 use crate::machine::{Device, Machine};
 use crate::quantity::Size;
@@ -232,7 +232,9 @@ impl DockerRunner {
         let is_known = seconds >= SECONDS_TO_MEASURE && most_memory.load(Ordering::Relaxed) > 0;
         let memory = is_known.then(|| Size(most_memory.into_inner()));
         Ok(match container.collect_files(&self.store, limits.results, most_files).await {
-            Ok(results) => Outcome::Finished { results, seconds, memory },
+            Ok(results) => {
+                Outcome::Finished { results, took: Took { seconds, memory, gpu_memory: None } }
+            }
             Err(error) => Outcome::failed(format!("{error:#}")),
         })
     }

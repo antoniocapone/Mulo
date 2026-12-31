@@ -68,6 +68,8 @@ const WITH_QUESTIONS: u32 = 1;
 pub const WITH_SCREENS: u32 = 2;
 /// Since this one, they can go on with a training while its requester is away.
 const WITH_ERRANDS: u32 = 3;
+/// Since this one, a job can say how much memory of the GPU it needs.
+pub const WITH_GPU_MEMORY: u32 = 3;
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one about its receipts, and one for every unit that

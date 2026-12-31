@@ -14,10 +14,9 @@ use crate::job::{Limits, Needs, UnitFile, WorkUnit};
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::speed::Meter;
 use crate::net::{self, NodeId};
-use crate::quantity::Size;
 use crate::reduce::Outline;
 use crate::results;
-use crate::runner::{MachineInfo, Outcome};
+use crate::runner::{MachineInfo, Outcome, Took};
 use crate::screen::Update;
 use crate::store::{Reservation, Store};
 use crate::text::{printable, printable_lines};
@@ -62,9 +61,7 @@ pub struct Delivery {
     pub results: Vec<UnitFile>,
     /// How much work it took, in billions of multiplications.
     pub work: f64,
-    pub seconds: f64,
-    /// The most that it held at the same time, if somebody has measured it.
-    pub memory: Option<Size>,
+    pub took: Took,
     /// What its state is like, if it has to be averaged with others.
     pub outline: Option<Outline>,
     /// Keeps the files in the store.
@@ -139,15 +136,16 @@ impl GrantedTurn {
         let outcome = timeout(time, self.wait_for_the_end(&mut tell))
             .await
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
-        let (results, seconds, memory) = match outcome {
-            Outcome::Finished { results, seconds, memory } => (results, seconds, memory),
+        let (results, took) = match outcome {
+            Outcome::Finished { results, took } => (results, took),
             Outcome::Failed { reason, .. } => {
                 return Err(Failure::Unit(printable_lines(&reason)));
             }
         };
 
         // Nobody can have worked for longer than we have waited.
-        let took = (&self.machine, seconds.min(started.elapsed().as_secs_f64()), memory);
+        let seconds = took.seconds.min(started.elapsed().as_secs_f64());
+        let took = (&self.machine, Took { seconds, ..took });
         Ok(receive(results, took, limits, store, &mut self.conversation, tell).await?)
     }
 
@@ -180,11 +178,11 @@ impl GrantedTurn {
 }
 
 /// Brings the results of a unit into our store, and makes sure that they are of a kind that
-/// we accept. The worker says on which machine it ran, how many seconds it took, and how
-/// much memory.
+/// we accept. The worker says on which machine it ran, and how much of it the unit
+/// took.
 pub async fn receive(
     results: Vec<UnitFile>,
-    (machine, seconds, memory): (&MachineInfo, f64, Option<Size>),
+    (machine, took): (&MachineInfo, Took),
     limits: &Limits,
     store: &Arc<Store>,
     conversation: &mut Conversation,
@@ -197,10 +195,11 @@ pub async fn receive(
     follow(transfer, "receiving results", &traffic.receiving, tell).await?;
     results::refuse_hidden_code(&results, store)?;
     // It may say something absurd.
-    let seconds = seconds.min(limits.timeout.as_duration().as_secs_f64()).max(0.0);
-    let memory = memory.map(|memory| memory.min(limits.memory));
+    let seconds = took.seconds.min(limits.timeout.as_duration().as_secs_f64()).max(0.0);
+    let memory = took.memory.map(|memory| memory.min(limits.memory));
+    let took = Took { seconds, memory, ..took };
     let work = seconds * machine.speed;
-    Ok(Delivery { results, work, seconds, memory, outline: None, _kept: kept })
+    Ok(Delivery { results, work, took, outline: None, _kept: kept })
 }
 
 /// Waits for files to travel. If they take long, says how much is left, and how
@@ -252,6 +251,7 @@ impl From<anyhow::Error> for Failure {
 mod tests {
     use super::*;
     use crate::machine::Device;
+    use crate::quantity::Size;
     use crate::round::tests::someone;
 
     fn needs() -> Needs {
@@ -292,7 +292,10 @@ mod tests {
             WorkUnit { job, unit: 0, units: 1, round: 0, seed: 0, needs, run, files, errand };
 
         let memory = Some(Size::gigabytes(999));
-        let absurd = Outcome::Finished { results: Vec::new(), seconds: 1e6, memory };
+        let absurd = Outcome::Finished {
+            results: Vec::new(),
+            took: Took { seconds: 1e6, memory, gpu_memory: None },
+        };
         let worker = async {
             assert!(matches!(theirs.hear().await.unwrap(), Message::Run(_)));
             theirs.fetch_missing(&[], &store).await.unwrap();
@@ -302,7 +305,7 @@ mod tests {
         };
         let (delivery, ()) = tokio::join!(turn.run(&unit, &store, |_| {}), worker);
         let delivery = delivery.ok().unwrap();
-        assert!(delivery.seconds < 60.0 && delivery.work < 60.0, "{}", delivery.seconds);
-        assert_eq!(delivery.memory, Some(unit.needs.limits.memory));
+        assert!(delivery.took.seconds < 60.0 && delivery.work < 60.0, "{}", delivery.took.seconds);
+        assert_eq!(delivery.took.memory, Some(unit.needs.limits.memory));
     }
 }

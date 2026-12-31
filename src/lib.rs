@@ -2,6 +2,7 @@
 //! networks. `docs/architecture.md` follows one job through these modules.
 
 // What a job is.
+pub mod gpu_memory;
 pub mod job;
 pub mod job_settings;
 pub mod libraries;

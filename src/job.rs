@@ -117,6 +117,10 @@ pub struct Limits {
     pub gpu: GpuUse,
     pub cpus: u32,
     pub memory: Size,
+    /// How much of its memory the GPU must have free, if the job says it. Nobody can keep
+    /// a unit from taking more.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_memory: Option<Size>,
     pub timeout: TimeSpan,
     /// The most a unit may write to `/out`.
     pub results: Size,
@@ -193,6 +197,7 @@ impl Default for Limits {
             gpu: GpuUse::Preferred,
             cpus: 2,
             memory: Size::gigabytes(2),
+            gpu_memory: None,
             timeout: TimeSpan::minutes(15),
             results: Size::gigabytes(1),
         }
@@ -267,6 +272,10 @@ impl Manifest {
              for example best = \"lowest loss\""
         );
         ensure!(manifest.limits.cpus > 0, "\"cpus\" must be at least 1");
+        ensure!(
+            manifest.limits.gpu_memory.is_none() || manifest.limits.gpu != GpuUse::Never,
+            "\"gpu_memory\" makes no sense with gpu = \"never\""
+        );
         ensure!(
             (0.0..=1.0).contains(&manifest.verify.replicate),
             "\"replicate\" must be between 0 (repeat nothing) and 1 (repeat everything)"

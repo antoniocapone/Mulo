@@ -61,6 +61,7 @@ these choices.
 | The owner of the machine where a script runs is not shown what it prints | It may say much about the data of whoever sent the job. Nothing keeps owners from finding it out, because the machine is theirs, but Mulo does not do it for them |
 | A job that waits is tried for a minute on the machine of whoever sent it, not on the one where it will run | That one is busy, and the others who wait for it have done nothing wrong. Most mistakes, such as a wrong name, go wrong everywhere |
 | The values to try are written in the command, and each one gets a job of its own | A job can wait, move, fail and be resumed by itself already. Whoever sends it knows which values make sense, and Mulo does not need to know what they mean |
+| A job only says how much memory of the GPU must be free, and nothing enforces it | Neither Docker nor the driver of an ordinary NVIDIA card can limit it. To look when the turn comes is enough to stay out of the way of a game |
 | A script writes how good its result is in a file, `metrics.json` | Every script prints in its own way, so a node would have to guess what the numbers mean |
 | A training can also keep the state of its best round, if its manifest says which number matters. But it always goes on from the last one | A node does not know what a job computes, so only its author can say what makes a network good. The numbers may come from the machine of someone else, so they do not decide where a training goes |
 | They decide when a training ends only if its manifest says how patient to be. An early end is a good end, but a number that is not finite is a mistake | Whoever has found the best network does not want to wait for the last round. But from a loss of `NaN` there is no way back, so whoever sent the job has to change something |
@@ -92,5 +93,3 @@ these choices.
   with short units there is less to lose.
 - **Moving a unit in time.** If it turns out that it will not end before its
   machine is taken back, it goes on until then, and only then starts elsewhere.
-- **Choosing a machine by the memory of its GPU.** A manifest does not say how much
-  of it a job needs.

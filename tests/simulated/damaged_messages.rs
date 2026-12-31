@@ -23,7 +23,7 @@ use mulo::receipt::Chain;
 use mulo::requester::{self, Answer, Delivery, Failure, News};
 use mulo::results;
 use mulo::runner::fake::STATE;
-use mulo::runner::{MachineInfo, Outcome};
+use mulo::runner::{MachineInfo, Outcome, Took};
 use mulo::saving::ResultsFolder;
 use mulo::screen::Update;
 use mulo::settings::Changes;
@@ -348,7 +348,10 @@ fn do_a_unit(elsewhere: &SimulatedNode, input: &UnitFile, case: u64) -> Vec<Step
         say(Message::Started),
         say(Message::Output("a line".into())),
         say(Message::Screen(update)),
-        say(Message::Ended(Outcome::Finished { results, seconds: 1.0, memory: Some(Size(7)) })),
+        say(Message::Ended(Outcome::Finished {
+            results,
+            took: Took { seconds: 1.0, memory: Some(Size(7)), gpu_memory: Some(Size(8)) },
+        })),
         Step::Listen,
         Step::Send(contents.concat().into_bytes()),
     ]
@@ -414,7 +417,13 @@ fn give_back(elsewhere: &SimulatedNode, case: u64) -> Vec<Step> {
         files.extend([Step::Listen, Step::Send(printed.clone().into())]);
         let printed = keep(elsewhere, "printed", &printed);
         let machine = machine.clone();
-        done.push(RoundDone { round, machine, results, seconds: 1.0, memory: None, printed });
+        done.push(RoundDone {
+            round,
+            machine,
+            results,
+            took: Took { seconds: 1.0, ..Took::default() },
+            printed,
+        });
     }
     script.push(say(Message::Rounds { done, problem: None }));
     script.extend(files);
@@ -465,12 +474,12 @@ async fn only_rounds_that_make_sense_are_collected_whatever_a_worker_says() {
                 were_collected += 1;
                 let numbers = collected.rounds.iter().map(|(round, _)| *round);
                 assert!(numbers.eq((1..ROUNDS).take(collected.rounds.len())), "case {case}");
-                for Delivery { results, work, seconds, .. } in
+                for Delivery { results, work, took, .. } in
                     collected.rounds.iter().map(|(_, opinion)| &opinion.delivery)
                 {
                     results::check(results, job.manifest.limits.results).unwrap();
                     assert!(work.is_finite() && *work >= 0.0, "case {case}: {work}");
-                    assert!((0.0..=300.0).contains(seconds), "case {case}: {seconds}");
+                    assert!((0.0..=300.0).contains(&took.seconds), "case {case}: {took:?}");
                 }
             }
             Ok(None) => {}

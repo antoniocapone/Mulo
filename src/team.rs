@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::availability::{Availability, on_the_clock};
+use crate::gpu_memory;
 use crate::job::Needs;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
@@ -132,10 +133,15 @@ impl Team {
             member.availability = self.node.network.availability_of(worker);
             let (node, needs, asked_at) = (self.node.clone(), needs.clone(), Instant::now());
             self.turns.spawn(async move {
-                let answer = match node.talk_to(worker).await {
-                    Ok(talk) => requester::ask_for_turn(worker, talk, &needs).await,
-                    Err(error) => Err(error),
+                let ask = async {
+                    let limits = &needs.limits;
+                    if let Some(why) = gpu_memory::is_not_understood(&node, worker, limits).await {
+                        return Ok(Answer::No(why));
+                    }
+                    let conversation = node.talk_to(worker).await?;
+                    requester::ask_for_turn(worker, conversation, &needs).await
                 };
+                let answer = ask.await;
                 (worker, asked_at, answer)
             });
         }

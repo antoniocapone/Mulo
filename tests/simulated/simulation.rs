@@ -68,6 +68,8 @@ pub struct Machine {
     /// What its GPU says when it is asked how busy it is, if it has one. No job
     /// uses it.
     pub ask_gpu: Option<AskGpu>,
+    /// How much memory its GPU has. Without it, it lends none.
+    pub gpu_memory: Option<Size>,
 }
 
 /// A machine that is not running now, but still has its disk.
@@ -115,6 +117,7 @@ impl Machine {
             card: None,
             listens: ([127, 0, 0, 1], 9).into(),
             ask_gpu: None,
+            gpu_memory: None,
         }
     }
 
@@ -172,7 +175,7 @@ impl Machine {
             name: self.name.into(),
             cpus: self.cpus,
             memory: Size::gigabytes(16),
-            gpu: false,
+            gpu: self.gpu_memory.is_some(),
             hours: Hours::Always,
             stop_at: None,
             on_battery: false,
@@ -195,7 +198,9 @@ impl Machine {
             cpus: self.cpus,
             memory: settings.memory,
             gpu: match self.ask_gpu {
-                Some(_) => Ok(Gpu { name: "a GPU".into(), driver: "1".into(), memory: None }),
+                Some(_) => {
+                    Ok(Gpu { name: "a GPU".into(), driver: "1".into(), memory: self.gpu_memory })
+                }
                 None => Err(anyhow!("this machine has none")),
             },
             has_battery: self.kind.contains("laptop"),
@@ -231,7 +236,7 @@ impl Machine {
             machine,
             store,
             ledger: ledger.clone(),
-            queue: Queue::new(id, ledger, settings),
+            queue: Queue::new(id, ledger, settings, self.gpu_memory),
             runner: runner.clone(),
             jobs,
             dispatcher: Dispatcher::default(),

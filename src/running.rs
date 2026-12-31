@@ -11,7 +11,9 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::info;
 
+use crate::gpu_memory;
 use crate::job::WorkUnit;
+use crate::machine::Device;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::queue::Turn;
@@ -53,17 +55,24 @@ impl Run {
         info!("running {} for {}", unit.describe(), node.name_of(requester));
         turn.is_for(unit.describe());
         let (runner, queue, unit) = (node.runner.clone(), node.queue.clone(), unit.clone());
-        let (screen, device) = (Screen::default(), machine.device);
+        let (screen, device, gauges) = (Screen::default(), machine.device, node.gauges.clone());
         let (tell, end) = watch::channel(None);
         let mut task = JoinSet::new();
         let copy = screen.clone();
         let has_its_turn = Arc::new(AtomicBool::new(true));
         let has_turn = has_its_turn.clone();
         task.spawn(async move {
+            let work = async {
+                let work = runner.run(&unit, device, &copy);
+                match device {
+                    Device::Cpu => work.await,
+                    Device::Cuda => gpu_memory::watch(&gauges, work).await,
+                }
+            };
             let end = tokio::select! {
                 // What has just ended is not thrown away.
                 biased;
-                outcome = runner.run(&unit, device, &copy) => match outcome {
+                outcome = work => match outcome {
                     Ok(outcome) => End::Over(outcome),
                     Err(error) => End::Broken(format!("{error:#}")),
                 },

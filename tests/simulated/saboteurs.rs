@@ -7,8 +7,8 @@ use iroh::endpoint::Connection;
 use mulo::job::UnitFile;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::quantity::Size;
-use mulo::runner::Outcome;
 use mulo::runner::fake::STATE;
+use mulo::runner::{Outcome, Took};
 use mulo::store::Store;
 use safetensors::{Dtype, tensor::TensorView};
 use tokio::task::JoinHandle;
@@ -32,7 +32,10 @@ pub fn finish_with(files: &[File], store: &Store) -> Outcome {
         let (hash, size) = store.add(content.as_slice()).unwrap();
         UnitFile { path: path.clone(), hash, size }
     };
-    Outcome::Finished { results: files.iter().map(keep).collect(), seconds: 1.0, memory: None }
+    Outcome::Finished {
+        results: files.iter().map(keep).collect(),
+        took: Took { seconds: 1.0, ..Took::default() },
+    }
 }
 
 /// Accepts every unit, and at once ends it in this way. If it is late, the other side has

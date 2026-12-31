@@ -448,6 +448,7 @@ nothing is written.
 | `gpu` | `"preferred"` uses the GPU of the machines that lend one. `"required"` leaves out all others. `"never"` always uses the processor |
 | `cpus` | How many processors |
 | `memory` | How much memory, such as `"512MB"` or `"4GB"` |
+| `gpu_memory` | How much memory must be free on the GPU, such as `"8GB"`. Without it, nobody looks |
 | `timeout` | How long it may take, such as `"90s"`, `"15m"` or `"2h"` |
 | `results` | How much it may write to `/out` |
 
@@ -460,6 +461,20 @@ Then you can ask for a bit more than that. The memory is measured once a second,
 so a peak that lasts less may go unnoticed, and of a unit that is over in five
 seconds nothing is said. The files that a unit reads and writes do not count,
 because Linux only keeps them in memory while there is room.
+
+With `gpu_memory`, a GPU that is too small counts as no GPU at all: with
+`gpu = "preferred"` the unit uses the processor there, and with `"required"` that machine
+is left out, as `mulo where` says. If a GPU is large enough but something else is using it,
+such as a game, the job asks again every minute until there is room.
+
+Two things to know about this number:
+
+- **It is not a limit.** Nothing can keep a script from taking more of a GPU, and then
+  the script fails by itself.
+- **Leave some room.** A card of 16 GB has a bit less than that, and the screen uses some
+  of it too. When a job is done, it also says how much of the GPU's memory was taken
+  meanwhile. What other programs have taken in that time counts too, and PyTorch usually
+  keeps more than it needs.
 
 A machine lends itself for an hour per unit at most, until its owner chooses
 another limit, for example with `mulo share --longest 6h`. This is true of your

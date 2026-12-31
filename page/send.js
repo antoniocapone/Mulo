@@ -176,10 +176,11 @@ function tile({ path, name }) {
     picture("manifest"), name);
 }
 
-function describeLimits({ cpus, memory, gpu, timeout }) {
+function describeLimits({ cpus, memory, gpu, gpu_memory, timeout }) {
   const needs = [count(cpus, "CPU"), memory];
-  if (gpu === "required") needs.push("a GPU");
-  if (gpu === "preferred") needs.push("a GPU if there is one");
+  const aGpu = gpu_memory ? `a GPU with ${gpu_memory} free` : "a GPU";
+  if (gpu === "required") needs.push(aGpu);
+  if (gpu === "preferred") needs.push(`${aGpu} if there is one`);
   return `${needs.join(", ")}, for ${timeout} at most`;
 }
 

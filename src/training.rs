@@ -331,7 +331,7 @@ impl Training<'_> {
         let kept = self.node.store.reserve(slice::from_ref(state))?;
         self.start_from(state, kept);
         self.done = last + 1;
-        let seconds = rounds.iter().map(|(_, opinion)| opinion.delivery.seconds);
+        let seconds = rounds.iter().map(|(_, opinion)| opinion.delivery.took.seconds);
         let times = seconds.map(Duration::from_secs_f64);
         self.scheduler.count_rounds(times, self.job.manifest.rounds() - self.done);
         Ok(())

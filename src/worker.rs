@@ -12,6 +12,7 @@ use tokio::sync::MutexGuard;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
+use crate::gpu_memory;
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::libraries;
 use crate::net::protocol::{Conversation, Message};
@@ -105,6 +106,8 @@ pub async fn give_turn(
 ) -> Result<(MachineInfo, Turn)> {
     let machine = machine_for(node, requester, needs)?;
     let turn = node.queue.wait_for_turn(requester, needs, &machine).await?;
+    // Only now, because the unit before this one has given its memory back.
+    gpu_memory::check(&node.gauges, &needs.limits, machine.device).await?;
     Ok((machine, turn))
 }
 

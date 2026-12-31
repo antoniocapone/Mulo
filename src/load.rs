@@ -98,6 +98,7 @@ impl Load {
 pub type AskGpu = fn(&str) -> Result<String>;
 
 /// Measures this machine whenever somebody wants to know how it is.
+#[derive(Clone)]
 pub struct Gauges {
     /// Missing if there is no GPU to lend.
     ask_gpu: Option<AskGpu>,
@@ -128,6 +129,13 @@ impl Gauges {
             }
         });
         timeout(PATIENCE, measuring).await.map(Result::unwrap_or_default).unwrap_or_default()
+    }
+
+    /// How much memory of the GPU is free at this very moment, if anybody can tell.
+    pub async fn free_gpu_memory(&self) -> Option<Size> {
+        let ask_gpu = self.ask_gpu?;
+        let asking = spawn_blocking(move || machine::read_memory(&ask_gpu("memory.free").ok()?));
+        timeout(PATIENCE, asking).await.ok()?.ok()?
     }
 }
 

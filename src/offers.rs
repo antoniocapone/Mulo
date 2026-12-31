@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 
+use crate::gpu_memory;
 use crate::job::Needs;
 use crate::net::NodeId;
 use crate::net::protocol::{Conversation, Message, instead_of_an_answer};
@@ -51,16 +52,20 @@ pub async fn show_ours(
     needs: &Needs,
     mut conversation: Conversation,
 ) -> Result<()> {
-    let answer = match offer(node, requester, needs) {
+    let answer = match offer(node, requester, needs).await {
         Ok(offer) => Message::Offer(offer),
         Err(reason) => Message::Refuse { reason: format!("{reason:#}") },
     };
     conversation.say(&answer).await
 }
 
-fn offer(node: &Node, requester: NodeId, needs: &Needs) -> Result<Offer> {
+async fn offer(node: &Node, requester: NodeId, needs: &Needs) -> Result<Offer> {
     let device = node.queue.device_for(requester, needs)?;
     let machine = node.runner.describe(needs, device)?;
+    // If one of our units is there now, its memory will be free when it ends.
+    if node.queue.has_room_now(&needs.limits, device) {
+        gpu_memory::check(&node.gauges, &needs.limits, device).await?;
+    }
     let share = node.queue.share_for(requester, &needs.limits, device);
     let lent = node.queue.lent();
     Ok(Offer { machine, share, cpus: lent.cpus, memory: lent.memory })
@@ -76,6 +81,9 @@ pub async fn ask(
     let ask = async {
         if machine != node.id && !node.network.knows_our_questions(machine).await {
             return Ok(Answer::Yes(None));
+        }
+        if let Some(why) = gpu_memory::is_not_understood(node, machine, &needs.limits).await {
+            return Ok(Answer::No(why));
         }
         let mut conversation = node.talk_to(machine).await?;
         conversation.say(&Message::AskForOffer(needs.clone())).await?;

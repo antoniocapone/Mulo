@@ -85,7 +85,12 @@ impl Node {
             folder: folder.to_owned(),
             lock,
             changing_settings: Mutex::default(),
-            queue: Queue::new(id, ledger.clone(), settings),
+            queue: Queue::new(
+                id,
+                ledger.clone(),
+                settings,
+                machine.gpu.as_ref().ok().and_then(|gpu| gpu.memory),
+            ),
             machine,
             store,
             ledger,

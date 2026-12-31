@@ -107,12 +107,13 @@ fn read_gpu(answer: &str) -> Option<Gpu> {
     let mut parts = answer.splitn(3, ", ");
     let (driver, memory, name) = (parts.next()?, parts.next()?, parts.next()?);
     // A GPU that shares the memory of the computer says `[N/A]`.
-    let megabytes = memory.strip_suffix(" MiB").and_then(|count| count.parse::<u32>().ok());
-    Some(Gpu {
-        name: name.to_owned(),
-        driver: driver.to_owned(),
-        memory: megabytes.map(|count| Size(u64::from(count) << 20)),
-    })
+    Some(Gpu { name: name.to_owned(), driver: driver.to_owned(), memory: read_memory(memory) })
+}
+
+/// Reads an amount such as `12288 MiB`.
+pub fn read_memory(answer: &str) -> Option<Size> {
+    let megabytes: u32 = answer.trim().strip_suffix(" MiB")?.parse().ok()?;
+    Some(Size(u64::from(megabytes) << 20))
 }
 
 /// What the driver knows about the first GPU, such as its `name`.

@@ -37,8 +37,8 @@ use crate::metrics;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::notebook::{Note, Notebook};
-use crate::quantity::{Alone, Size};
-use crate::runner::{MachineInfo, Outcome};
+use crate::quantity::Alone;
+use crate::runner::{MachineInfo, Outcome, Took};
 use crate::running::{End, Run};
 use crate::store::{FileHash, Reservation, Store};
 use crate::units;
@@ -84,9 +84,8 @@ pub struct RoundDone {
     pub machine: MachineInfo,
     /// Without the state, if a later one has taken its place.
     pub results: Vec<UnitFile>,
-    pub seconds: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<Size>,
+    #[serde(flatten)]
+    pub took: Took,
     /// An `Update` of an empty screen, with all that the round has printed.
     pub printed: UnitFile,
 }
@@ -500,8 +499,8 @@ impl Errand {
                 End::Over(Outcome::Failed { reason, .. }) | End::Broken(reason) => {
                     Err(anyhow!(reason))
                 }
-                End::Over(Outcome::Finished { results, seconds, memory }) => {
-                    state.add(&self.instructions, run, results, seconds, memory, store)
+                End::Over(Outcome::Finished { results, took }) => {
+                    state.add(&self.instructions, run, results, took, store)
                 }
             };
             let progress = &mut state.progress;
@@ -684,8 +683,7 @@ impl State {
         instructions: &Instructions,
         run: &Run,
         results: Vec<UnitFile>,
-        seconds: f64,
-        memory: Option<Size>,
+        took: Took,
         store: &Store,
     ) -> Result<()> {
         let (round, name) = (self.progress.round, &instructions.state);
@@ -710,7 +708,7 @@ impl State {
         let (hash, size) = store.add(serde_json::to_vec(&printed)?.as_slice())?;
         let printed = UnitFile { path: PRINTED.into(), hash, size };
         let machine = run.machine.clone();
-        done.push(RoundDone { round, machine, results, seconds, memory, printed });
+        done.push(RoundDone { round, machine, results, took, printed });
 
         let kept = store.reserve(&files_of(&done))?;
         (self.done, self._kept) = (done, Some(kept));

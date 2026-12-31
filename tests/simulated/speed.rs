@@ -11,7 +11,7 @@ use mulo::net;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::quantity::Size;
 use mulo::requester::{self, Answer, News};
-use mulo::runner::Outcome;
+use mulo::runner::{Outcome, Took};
 use mulo::store::Store;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
@@ -135,7 +135,10 @@ async fn large_results_are_seen_to_travel_too() {
         theirs.fetch_missing(&[], &their_store).await.unwrap();
         theirs.say(&Message::Started).await.unwrap();
         let results = vec![result.clone()];
-        let outcome = Outcome::Finished { results: results.clone(), seconds: 1.0, memory: None };
+        let outcome = Outcome::Finished {
+            results: results.clone(),
+            took: Took { seconds: 1.0, ..Took::default() },
+        };
         theirs.say(&Message::Ended(outcome)).await.unwrap();
         theirs.hand_over(&results, &their_store).await.unwrap();
     };

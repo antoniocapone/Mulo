@@ -101,7 +101,9 @@ much of the machine its owner lends ([settings.rs](../src/settings.rs)) and how
 much is in use. A requester waits there until it is its turn. If several are
 waiting, their credit decides who is next, as explained below. Others get turns
 only while the machine is lent, and stop when its owner
-[takes it back](#taking-a-machine-back).
+[takes it back](#taking-a-machine-back). If a job says how much memory of the GPU it needs,
+[gpu_memory.rs](../src/gpu_memory.rs) looks whether it is free as soon as the turn has
+come, and later how much of it was taken.
 
 **6. The unit runs.** [runner/mod.rs](../src/runner/mod.rs) says what this
 means, and [docker.rs](../src/runner/docker.rs) does it. It starts a container

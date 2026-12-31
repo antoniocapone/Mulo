@@ -26,10 +26,8 @@ mod unpack;
 pub enum Outcome {
     Finished {
         results: Vec<UnitFile>,
-        seconds: f64,
-        /// The most that it held at the same time, if somebody has measured it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        memory: Option<Size>,
+        #[serde(flatten)]
+        took: Took,
     },
     /// The unit itself went wrong: it crashed or broke one of its limits.
     Failed {
@@ -39,6 +37,18 @@ pub enum Outcome {
         #[serde(skip)]
         was_killed: bool,
     },
+}
+
+/// How much of a machine a unit has used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Took {
+    pub seconds: f64,
+    /// The most that it held at the same time, if somebody has measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<Size>,
+    /// The same for the memory of the GPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_memory: Option<Size>,
 }
 
 impl Outcome {

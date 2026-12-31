@@ -346,6 +346,8 @@ mod tests {
                 "gpu": "preferred", "cpus": 2, "memory": "4GB", "timeout": "15m", "results": "1GB"
             },
         });
+        let mut for_a_large_gpu = needs.clone();
+        for_a_large_gpu["limits"]["gpu_memory"] = json!("12GB");
         let unit = json!({
             "job": "unet-train-5d1c9a02", "unit": 0, "units": 4, "round": 3, "seed": 7,
             "needs": needs, "run": ["python", "/job/train.py"], "files": [file],
@@ -369,6 +371,7 @@ mod tests {
         };
         let messages = [
             json!({"AskForTurn": needs}),
+            json!({"AskForTurn": for_a_large_gpu}),
             json!({"Refuse": {"reason": "it lends no GPU"}}),
             json!({"YourTurn": machine}),
             json!({"Run": unit}),
@@ -381,6 +384,7 @@ mod tests {
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "memory": "1GB"}}}),
             // The first nodes did not measure the memory, and do not mind if others do.
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
+            json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "gpu_memory": "6GB"}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
             json!("TakenBack"),
             json!("NoRoom"),

@@ -5,8 +5,8 @@ use std::time::Duration;
 use mulo::net::protocol::{Conversation, Message};
 use mulo::progress::End;
 use mulo::requester::{self, Answer};
-use mulo::runner::Outcome;
 use mulo::runner::fake::Behaviour;
+use mulo::runner::{Outcome, Took};
 use mulo::settings::Changes;
 
 use crate::cheaters::TRAINING;
@@ -201,7 +201,10 @@ async fn nobody_is_paid_for_more_time_than_we_have_waited() {
         assert!(matches!(theirs.hear().await.unwrap(), Message::Run(_)));
         theirs.fetch_missing(&[], store).await.unwrap();
         theirs.say(&Message::Started).await.unwrap();
-        let outcome = Outcome::Finished { results: Vec::new(), seconds: 1000.0, memory: None };
+        let outcome = Outcome::Finished {
+            results: Vec::new(),
+            took: Took { seconds: 1000.0, ..Took::default() },
+        };
         theirs.say(&Message::Ended(outcome)).await.unwrap();
         theirs.hand_over(&[], store).await.unwrap();
     };

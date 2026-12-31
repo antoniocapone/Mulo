@@ -12,8 +12,9 @@ use crate::jobs::Job;
 use crate::net::NodeId;
 use crate::node::Node;
 use crate::price::Price;
-use crate::quantity::{Size, TimeSpan, count};
+use crate::quantity::{TimeSpan, count};
 use crate::requester::Delivery;
+use crate::runner::Took;
 
 pub struct Tally {
     node: Arc<Node>,
@@ -23,8 +24,7 @@ pub struct Tally {
     /// What the units of this job are worth.
     price: Price,
     /// The most that a unit has taken, to compare it with its limits.
-    most_seconds: f64,
-    most_memory: Option<Size>,
+    most: Took,
     /// What the other machines did for this job.
     helpers: BTreeMap<NodeId, Help>,
 }
@@ -47,8 +47,7 @@ impl Tally {
             job,
             experience,
             price: Price::default(),
-            most_seconds: 0.0,
-            most_memory: None,
+            most: Took::default(),
             helpers: BTreeMap::new(),
         }
     }
@@ -56,8 +55,12 @@ impl Tally {
     /// Takes note of a unit that a machine has done.
     pub fn count(&mut self, worker: NodeId, delivery: &Delivery) {
         self.experience.learn(worker, delivery.work, total_size(&delivery.results));
-        self.most_seconds = self.most_seconds.max(delivery.seconds);
-        self.most_memory = self.most_memory.max(delivery.memory);
+        let (most, took) = (self.most, delivery.took);
+        self.most = Took {
+            seconds: most.seconds.max(took.seconds),
+            memory: most.memory.max(took.memory),
+            gpu_memory: most.gpu_memory.max(took.gpu_memory),
+        };
         if worker == self.node.id {
             self.price.learn(delivery.work, true);
         } else {
@@ -121,13 +124,22 @@ impl Tally {
     /// of the next one.
     pub fn tell_what_units_took(&self) {
         let limits = &self.job.manifest.limits;
-        if self.most_seconds > 0.0 {
-            let time = TimeSpan((self.most_seconds.round() as u64).max(1));
-            let memory = self.most_memory.map_or_else(String::new, |memory| {
+        let Took { seconds, memory, gpu_memory } = self.most;
+        if seconds > 0.0 {
+            let time = TimeSpan((seconds.round() as u64).max(1));
+            let memory = memory.map_or_else(String::new, |memory| {
                 format!(", nor more than {} of memory, of {}", memory.in_words(), limits.memory)
             });
+            let gpu_memory = gpu_memory.map_or_else(String::new, |memory| {
+                let limit = limits.gpu_memory.map(|limit| format!(", of {limit}"));
+                format!(
+                    ", nor more than {} of the GPU's{}",
+                    memory.in_words(),
+                    limit.unwrap_or_default()
+                )
+            });
             self.job.progress.tell(format!(
-                "no unit took more than {}, of the {} that it could{memory}",
+                "no unit took more than {}, of the {} that it could{memory}{gpu_memory}",
                 time.in_words(),
                 limits.timeout
             ));

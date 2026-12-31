@@ -24,6 +24,7 @@ use crate::node::Node;
 use crate::progress::UnitState;
 use crate::reporter::Reporter;
 use crate::requester::{self, DELAYS, News};
+use crate::runner::Took;
 use crate::saving::ResultsFolder;
 use crate::screen::Update;
 use crate::store::OverTheLimit;
@@ -146,9 +147,9 @@ impl Collector<'_> {
         let mut rounds = Vec::new();
         for round in done {
             let seconds =
-                round.seconds.min(time_left).min(limits.timeout.as_duration().as_secs_f64());
+                round.took.seconds.min(time_left).min(limits.timeout.as_duration().as_secs_f64());
             let (number, opinion) = self.receive(round, seconds, &mut conversation).await?;
-            time_left -= opinion.delivery.seconds;
+            time_left -= opinion.delivery.took.seconds;
             rounds.push((number, opinion));
         }
         Ok((!rounds.is_empty()).then_some(Collected { rounds, conversation }))
@@ -190,7 +191,7 @@ impl Collector<'_> {
         seconds: f64,
         conversation: &mut Conversation,
     ) -> Result<(u32, Opinion)> {
-        let RoundDone { round, machine, results, memory, printed, .. } = done;
+        let RoundDone { round, machine, results, took, printed } = done;
         machine.check()?;
         ensure!(printed.size <= MOST_PRINTED, "it says that a round has printed too much");
         self.show_as_running(round);
@@ -198,7 +199,7 @@ impl Collector<'_> {
         reporter.hear(News::Started);
 
         let (store, limits) = (&self.node.store, &self.job.manifest.limits);
-        let took = (&machine, seconds, memory);
+        let took = (&machine, Took { seconds, ..took });
         let tell = |news| reporter.hear(news);
         let delivery = requester::receive(results, took, limits, store, conversation, tell).await?;
         let _kept = store.reserve(slice::from_ref(&printed))?;

@@ -35,7 +35,7 @@ use crate::job::{Needs, Program, UnitFile, WorkUnit};
 use crate::libraries::{FOLDER, name_in};
 use crate::machine::Device;
 use crate::quantity::Size;
-use crate::runner::{MachineInfo, Outcome, Runner};
+use crate::runner::{MachineInfo, Outcome, Runner, Took};
 use crate::screen::{Screen, Writer};
 use crate::store::{FileHash, Store};
 
@@ -140,7 +140,8 @@ impl Runner for FakeRunner {
             _ => {}
         }
         let memory = Some(Size(u64::from(steps) << 20));
-        Ok(Outcome::Finished { results, seconds: time_needed.as_secs_f64(), memory })
+        let took = Took { seconds: time_needed.as_secs_f64(), memory, gpu_memory: None };
+        Ok(Outcome::Finished { results, took })
     }
 
     fn describe(&self, needs: &Needs, device: Device) -> Result<MachineInfo> {

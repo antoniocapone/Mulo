@@ -42,8 +42,9 @@ If a part would need explaining, rewrite it.
 - A node never builds or downloads an image. Only commands of its owner do:
   `mulo prepare`, and `mulo install` where there is no image yet.
 - Results are data. Never load a format that can carry code, such as pickle.
-- The page can do all that the owner can. Without the key, the node must tell
-  nothing and do nothing.
+- The page can do all that the owner can, except choose the command of
+  `mulo notify`, which runs outside the containers. Without the key, the node must
+  tell nothing and do nothing.
 - The names of machines, jobs and libraries are written by other people. The
   page adds them as text, never as HTML.
 

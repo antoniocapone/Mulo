@@ -24,6 +24,7 @@ use mulo::machine::{self, Device, Gpu};
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::{self, Node};
+use mulo::own_command;
 use mulo::page::{
     self,
     access::{Access, OwnerOnly},
@@ -181,6 +182,7 @@ impl Machine {
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            notify: None,
             images: BTreeMap::new(),
         };
         // After a crash, its owner's choices are still there.
@@ -358,6 +360,13 @@ impl SimulatedNode {
     pub fn listen(&self) {
         let (node, folder) = (self.node.clone(), self.node.folder.clone());
         self.handle.spawn(async move { control::serve(node, control::listen(&folder)?).await });
+    }
+
+    /// Runs the command of its owner whenever a job ends, from now on.
+    pub fn tell_when_jobs_end(&self) {
+        let node = self.node.clone();
+        let (jobs, errands) = (node.jobs.ended.subscribe(), node.errands.ended.subscribe());
+        self.handle.spawn(async move { own_command::watch(&node, jobs, errands).await });
     }
 
     /// Lets browsers use this node, from now on.

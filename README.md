@@ -89,9 +89,10 @@ again](docs/manifest.md#its-recipe), whatever you have changed since.
 You do not have to stay and watch. You can even close the lid of a laptop: while
 it is plugged in, it [stays awake](docs/share.md#keep-the-computer-awake) until
 your jobs are done, or until [other machines can do
-them](docs/share.md#switch-your-machine-off) without it. If a job takes more than ten seconds, a notification on your
-desktop says when it is done, or that it has failed. This needs the program
-`notify-send`, which most desktops already have.
+them](docs/share.md#switch-your-machine-off) without it. If a job takes more than
+ten seconds, a notification on your desktop says when it is done, or that it has
+failed. This needs the program `notify-send`, which most desktops already have. A
+[command of yours](docs/notify.md) can also send a message to your phone.
 
 A job that failed or was cancelled keeps what was ready. Once you have corrected
 what was wrong, `mulo resume` goes on from there. It can also make a training
@@ -169,6 +170,7 @@ To use it:
   see what, how much you lend, and what you get back.
 - [How to write a job](docs/manifest.md): with your own scripts and your own
   data.
+- [Get a message when a job ends](docs/notify.md), for example on your phone.
 - [Train YOLO](examples/yolo/README.md): an example that finds things in
   pictures, also in yours.
 - [More about installing](docs/install.md): graphics cards, updates and removal.

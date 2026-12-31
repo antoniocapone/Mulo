@@ -27,6 +27,7 @@ mod moving;
 mod names;
 mod network;
 mod notices;
+mod own_command;
 mod page;
 mod precedence;
 mod receipts;

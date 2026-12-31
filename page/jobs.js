@@ -25,6 +25,8 @@ export function showJobs(status) {
   show(find("job-list"), ...(cards.length ? cards : [none]));
   find("leaving").textContent = status.leaving ?? "";
   find("leaving").hidden = !status.leaving;
+  find("notify").hidden = !status.notify;
+  find("notify-command").textContent = status.notify ?? "";
 }
 
 function card(job, status) {

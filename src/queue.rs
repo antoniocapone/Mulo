@@ -534,6 +534,7 @@ mod tests {
             cache: Size::gigabytes(1),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            notify: None,
             images: BTreeMap::new(),
         }
     }

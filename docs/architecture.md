@@ -134,7 +134,9 @@ every job that ends to whoever wants to know.
 [notifications.rs](../src/notifications.rs) does, and shows a notification on
 the desktop, unless the job was sent so recently that its owner must still be
 looking. In the tests nobody wants to know, so nothing appears on the screen of
-whoever runs them.
+whoever runs them. [own_command.rs](../src/own_command.rs) runs the command that the
+owner has [chosen for this](notify.md), also for a training that this machine has
+done while its requester was away.
 
 ## Where a whole job goes
 

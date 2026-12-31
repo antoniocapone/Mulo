@@ -215,11 +215,17 @@ impl Goal {
     }
 }
 
+impl BestRound {
+    /// As in `loss is 0.0595`.
+    pub fn in_words(&self) -> String {
+        format!("{} is {}", self.goal.name, Value::Number(self.value))
+    }
+}
+
 /// As in `round 3, whose loss is 0.0595`.
 impl fmt::Display for BestRound {
     fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let BestRound { round, goal, value } = self;
-        write!(text, "round {round}, whose {} is {}", goal.name, Value::Number(*value))
+        write!(text, "round {}, whose {}", self.round, self.in_words())
     }
 }
 

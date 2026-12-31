@@ -62,10 +62,14 @@ it.
 
 ## The page is for the owner alone
 
-The page in the browser can do all that the owner can. So it only answers on the
+The page in the browser can do almost all that the owner can. So it only answers on the
 same computer, to programs of the same person, and with a key that `mulo open`
 gives to the browser. Inside Windows, Linux cannot tell people apart, and there
 only the key counts.
+
+One thing can only be done in the terminal: to choose the [command that runs when a
+job ends](notify.md). It runs outside the containers, with all that the owner may
+do.
 
 ## What this does not solve
 

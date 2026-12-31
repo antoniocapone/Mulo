@@ -111,10 +111,20 @@ impl Node {
 
     /// Changes what this node lends, from now on and when it starts again.
     pub fn share(&self, changes: &Changes) -> Result<Settings> {
+        self.change_settings(|settings| settings.change(changes, &self.machine))
+    }
+
+    /// Changes the settings, from now on and when this node starts again. Also takes note
+    /// of what our owner has changed by hand.
+    pub fn change_settings(
+        &self,
+        change: impl FnOnce(&mut Settings) -> Result<()>,
+    ) -> Result<Settings> {
         let _alone = self.changing_settings.lock().unwrap();
-        let mut settings = Settings::load(&self.folder)?;
-        if *changes != Changes::default() {
-            settings.change(changes, &self.machine)?;
+        let before = Settings::load(&self.folder)?;
+        let mut settings = before.clone();
+        change(&mut settings)?;
+        if settings != before {
             settings.save(&self.folder)?;
         }
         let settings = settings.possible_on(&self.machine);

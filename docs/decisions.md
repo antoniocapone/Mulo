@@ -54,7 +54,8 @@ these choices.
 | The speed between two machines is measured on the files of jobs, and tested on purpose only if an owner asks | A test keeps the line busy for some seconds. This is a small price for whoever wants to know, but not one to pay every now and then for nothing |
 | Whoever receives the bytes of a test asks for them and measures | Whoever sends them also counts those that only fill the buffers along the way. And bytes that nobody has asked for would still be travelling when the test is over |
 | The graphical interface is a page in the browser, served by the node | Every computer has a browser already, and the page is a few plain files that anyone can read |
-| The page and the terminal give the same commands | Whatever one can do, so can the other |
+| The page and the terminal give the same commands, except `mulo notify` | Whatever one can do, so can the other. But the command that runs when a job ends can do anything with the computer, so whoever got into the page must not be able to choose it |
+| Mulo sends no messages itself, but runs a command of its owner | There are many ways to reach a phone, and all go through somebody else's computers. Which one to trust is for the owner to decide |
 | `mulo new` copies a small training that works, which is inside the program | Whoever begins can try it before changing anything, and the tests run it too |
 | Whoever sent a job can watch what its scripts print, but cannot type anything | Typing would be a door to someone else's machine. And a script that waits for an answer would stop a training as soon as nobody is looking |
 | The owner of the machine where a script runs is not shown what it prints | It may say much about the data of whoever sent the job. Nothing keeps owners from finding it out, because the machine is theirs, but Mulo does not do it for them |

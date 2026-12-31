@@ -89,6 +89,7 @@ pub mod net;
 pub mod node;
 pub mod notebook;
 pub mod notifications;
+pub mod own_command;
 pub mod page;
 pub mod prepare;
 pub mod status;

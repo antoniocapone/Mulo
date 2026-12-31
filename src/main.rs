@@ -12,6 +12,7 @@ use mulo::drawing::Drawing;
 use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
+use mulo::own_command::{self, OwnCommand, Wish};
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
 use mulo::{
@@ -190,6 +191,22 @@ enum Command {
     },
     /// Choose how much of this machine to lend. Without options, show it
     Share(Changes),
+    /// Choose a command that runs when a job ends, for example to get a message on your
+    /// phone. Without options, show it. The guide is in docs/notify.md
+    Notify {
+        /// For the shell. Write it between single quotes. It finds what has happened in
+        /// "$MULO_NEWS"
+        command: Option<String>,
+        /// Run it also for a training of someone else, if this machine has done it alone
+        #[arg(long, requires = "command")]
+        for_others_too: bool,
+        /// Run it now, for a job that does not exist, and show what it prints
+        #[arg(long, conflicts_with_all = ["command", "never"])]
+        r#try: bool,
+        /// Do not run any command from now on
+        #[arg(long, conflicts_with = "command")]
+        never: bool,
+    },
     /// Show how much work the other nodes did for this one, and the opposite
     Credits,
     /// Save the identity of this node, its settings and its credits in a file
@@ -265,6 +282,12 @@ async fn main() -> Result<()> {
         Command::Nickname { machine, nickname } => Request::Nickname { machine, nickname },
         Command::Share(changes) => Request::Share(changes),
         Command::Credits => Request::ShowCredits,
+        Command::Notify { r#try: true, .. } => Request::Notify(Wish::Try),
+        Command::Notify { never: true, .. } => Request::Notify(Wish::Never),
+        Command::Notify { command, for_others_too, .. } => Request::Notify(match command {
+            Some(command) => Wish::Choose(OwnCommand { command, for_others_too }),
+            None => Wish::Show,
+        }),
     };
     let is_job = matches!(request, Request::Submit(_) | Request::Resume { .. });
     tokio::select! {
@@ -307,6 +330,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
     let browsers = OwnerOnly::listen(node.network.port()).await?;
     let commands = control::listen(home)?;
     let ended_jobs = node.jobs.ended.subscribe();
+    let all_that_ends = (node.jobs.ended.subscribe(), node.errands.ended.subscribe());
     info!("{} is ready, with the fingerprint {}", node.name(), fingerprint(node.id));
     info!("to use it from a page in the browser, run \"mulo open\"");
     tell_systemd(News::Ready);
@@ -317,6 +341,7 @@ async fn start(home: &Path, port: u16) -> Result<()> {
         result = page::serve(node.clone(), browsers) => result,
         result = net::run(node.clone()) => result,
         result = notifications::show(ended_jobs) => result,
+        () = own_command::watch(&node, all_that_ends.0, all_that_ends.1) => Ok(()),
         () = power::watch(&node.queue) => Ok(()),
         () = awake::watch(&node) => Ok(()),
         () = store::watch(&node.store) => Ok(()),
@@ -473,13 +498,22 @@ mod tests {
 
     /// What is wrong with a command, which is not carried out.
     fn problem_with(command: &str) -> Option<ErrorKind> {
-        // What is between quotes, such as "office pc", is a single word.
-        let parts = command.split('"').enumerate();
-        let words = parts.flat_map(|(number, part)| match number % 2 {
-            0 => part.split_whitespace().collect(),
-            _ => vec![part],
-        });
-        Arguments::try_parse_from(words).err().map(|error| error.kind())
+        Arguments::try_parse_from(words_of(command)).err().map(|error| error.kind())
+    }
+
+    /// What is between quotes, such as "office pc", is a single word.
+    fn words_of(command: &str) -> Vec<&str> {
+        let (before, quoted) = match command.find(['"', '\'']) {
+            Some(start) => (&command[..start], &command[start..]),
+            None => (command, ""),
+        };
+        let mut words: Vec<&str> = before.split_whitespace().collect();
+        if let Some(quote) = quoted.chars().next() {
+            let (word, rest) = quoted[1..].split_once(quote).expect("a quote does not end");
+            words.push(word);
+            words.extend(words_of(rest));
+        }
+        words
     }
 
     #[test]

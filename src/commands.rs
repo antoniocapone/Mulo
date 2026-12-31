@@ -26,6 +26,7 @@ use crate::naming;
 use crate::net::{self, NodeId, fingerprint, line};
 use crate::new_job;
 use crate::node::Node;
+use crate::own_command;
 use crate::precedence;
 use crate::progress::End;
 use crate::quantity::Alone;
@@ -127,6 +128,9 @@ pub enum Request {
     /// Change what this node lends, if anything is to be changed, and show it.
     Share(Changes),
     ShowCredits,
+    /// Choose a command that runs when a job ends. `control.rs` does this, and only for a
+    /// terminal.
+    Notify(own_command::Wish),
 }
 
 /// What our owner says when they send some jobs.
@@ -191,7 +195,7 @@ pub async fn carry_out(
         }
         Request::PutFirst { job } => precedence::put_first(&node.jobs, job)?,
         Request::OpenResults { job } => open_results(node, job).await?,
-        Request::Watch { .. } => bail!("only a terminal can do this"),
+        Request::Watch { .. } | Request::Notify(_) => bail!("only a terminal can do this"),
         Request::ShowMetrics { jobs } => show_metrics(node, &jobs).await?,
         Request::ShowPeers => show_peers(node).await?,
         Request::TestLines { machines } => test_lines(node, &machines).await?,

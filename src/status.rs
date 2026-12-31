@@ -41,6 +41,8 @@ pub struct Status {
     pub jobs: Vec<JobStatus>,
     /// What becomes of them if this machine is switched off, if any would go on.
     pub leaving: Option<String>,
+    /// The command that runs when a job ends. The page cannot change it.
+    pub notify: Option<String>,
 }
 
 /// What this machine has, and how much of it others may use.
@@ -252,6 +254,7 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
         // The latest comes first.
         jobs: jobs.iter().rev().map(|job| job_status(node, &jobs, job, lines_of)).collect(),
         leaving: leaving::what_to_expect(node),
+        notify: node.queue.lent().notify.map(|chosen| chosen.command),
     })
 }
 

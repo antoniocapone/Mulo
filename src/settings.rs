@@ -17,6 +17,7 @@ use crate::files;
 use crate::libraries::LibraryName;
 use crate::load::Detail;
 use crate::machine::{Device, Machine};
+use crate::own_command::OwnCommand;
 use crate::quantity::{Alone, Hours, Size, TimeSpan, count};
 
 /// Two weeks. Whoever does not come back for so long may never do.
@@ -61,6 +62,9 @@ pub struct Settings {
     /// What others cannot know about how busy this machine is.
     #[serde(default)]
     pub hidden: BTreeSet<Detail>,
+    /// What to run when a job ends, if our owner has chosen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<OwnCommand>,
     /// The images that jobs may use. A job can only name one of these: it
     /// cannot bring its own.
     pub images: BTreeMap<String, ImageVariants>,
@@ -175,6 +179,7 @@ impl Settings {
             cache: Size::gigabytes(10),
             libraries: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            notify: None,
             images: BTreeMap::from([("torch".into(), torch)]),
         }
     }
@@ -290,6 +295,8 @@ mod tests {
         settings.alone = Alone::Never;
         settings.libraries = ["timm".parse().unwrap()].into();
         settings.hidden = [Detail::Units].into();
+        settings.notify =
+            Some(OwnCommand { command: "echo 'a \"b\"'".into(), for_others_too: true });
         settings.save(folder.path()).unwrap();
         assert_eq!(Settings::load(folder.path()).unwrap(), settings);
     }

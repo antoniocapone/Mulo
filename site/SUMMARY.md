@@ -6,6 +6,7 @@
 
 - [Share with other machines](docs/share.md)
 - [How to write a job](docs/manifest.md)
+- [Get a message when a job ends](docs/notify.md)
 - [Train YOLO](examples/yolo/README.md)
 - [More about installing](docs/install.md)
 - [Mulo on Windows](docs/windows.md)

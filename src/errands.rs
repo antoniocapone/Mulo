@@ -23,13 +23,13 @@ use std::{mem, slice};
 use anyhow::{Context, Result, anyhow, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::availability::time_since;
-use crate::best::Search;
+use crate::best::{BestRound, Search};
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
@@ -95,6 +95,8 @@ pub struct RoundDone {
 pub struct Errands {
     list: Mutex<BTreeMap<(NodeId, String), Entry>>,
     notebook: Notebook,
+    /// Tells of each training that comes to its end here while its requester is away.
+    pub ended: broadcast::Sender<Arc<Errand>>,
 }
 
 struct Entry {
@@ -205,7 +207,11 @@ impl Errands {
                 list.insert(place, Entry { errand: Arc::new(errand), task: JoinSet::new() });
             }
         }
-        Ok(Errands { list: Mutex::new(list), notebook })
+        Ok(Errands {
+            list: Mutex::new(list),
+            notebook,
+            ended: broadcast::Sender::new(MOST_ERRANDS),
+        })
     }
 
     /// Fails if a training cannot go on here without its requester, from this unit on.
@@ -334,6 +340,7 @@ impl Errands {
 
 /// Goes on with a training whenever its requester is out of reach.
 async fn look_after(node: Arc<Node>, errand: Arc<Errand>) {
+    let was_over = errand.is_over();
     let work = async {
         tokio::select! {
             // If all is done, it does not matter how long this has taken.
@@ -346,6 +353,10 @@ async fn look_after(node: Arc<Node>, errand: Arc<Errand>) {
         }
         if errand.is_alone() {
             errand.write_down(&node.errands.notebook, &node.store).await;
+            if !was_over {
+                // This only fails if nobody wants to know.
+                let _ = node.errands.ended.send(errand.clone());
+            }
         }
         // The results stay here.
         pending().await
@@ -400,7 +411,7 @@ impl Errand {
                     self.write_down(&node.errands.notebook, &node.store).await;
                 }
             }
-            if self.state.borrow().progress.is_over {
+            if self.is_over() {
                 return;
             }
             node.network.wait_until_lost(self.requester).await;
@@ -442,6 +453,18 @@ impl Errand {
         self.state.send_modify(|state| state.progress.place = others);
     }
 
+    fn is_over(&self) -> bool {
+        self.state.borrow().progress.is_over
+    }
+
+    /// Its best round, if it looks for that, and why it does not go on, if something has
+    /// gone wrong.
+    pub fn how_it_ended(&self) -> (Option<BestRound>, Option<String>) {
+        let progress = &self.state.borrow().progress;
+        let best = progress.search.as_ref().and_then(Search::best).cloned();
+        (best, progress.problem.clone())
+    }
+
     fn is_running(&self) -> bool {
         self.state.borrow().run.is_some()
     }
@@ -449,9 +472,8 @@ impl Errand {
     /// Whether it is waiting for its next turn, or about to. If this machine cannot do the
     /// round at the moment, others need not wait for it.
     fn wants_a_turn(&self, node: &Node) -> bool {
-        let is_over = self.state.borrow().progress.is_over;
         let is_possible = || worker::machine_for(node, self.requester, &self.unit.needs).is_ok();
-        !is_over && !self.is_running() && is_possible()
+        !self.is_over() && !self.is_running() && is_possible()
     }
 
     /// The round that comes next.
@@ -518,7 +540,7 @@ impl Errand {
     async fn keep_its_files(&self, store: &Store) {
         loop {
             sleep(TIME_BETWEEN_USES).await;
-            if !self.state.borrow().progress.is_over {
+            if !self.is_over() {
                 // If there is no room at the moment, those that are running come first.
                 let _ = store.reserve(&self.next_unit().files);
             }

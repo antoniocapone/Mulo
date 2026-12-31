@@ -18,6 +18,7 @@ use tracing::warn;
 
 use crate::commands::{self, Request};
 use crate::node::Node;
+use crate::own_command;
 use crate::screen::Update;
 use crate::text::for_the_terminal;
 use crate::watching;
@@ -74,6 +75,16 @@ async fn answer(node: Arc<Node>, stream: UnixStream) -> Result<()> {
             let (listener, updates) = mpsc::channel(1);
             let work = watching::watch(&node, job, screen, &listener);
             pass_on(work, updates, Reply::Screen, from, to).await
+        }
+        Request::Notify(wish) => {
+            let (listener, lines) = mpsc::channel(LINES_WAITING);
+            let work = async {
+                for line in own_command::carry_out(&node, wish).await? {
+                    listener.send(line).await?;
+                }
+                Ok(())
+            };
+            pass_on(work, lines, Reply::Line, from, to).await
         }
         request => {
             let (listener, lines) = mpsc::channel(LINES_WAITING);

@@ -32,6 +32,7 @@ mod page;
 mod precedence;
 mod receipts;
 mod recipes;
+mod rehearsal;
 mod restarts;
 mod resuming;
 mod saboteurs;

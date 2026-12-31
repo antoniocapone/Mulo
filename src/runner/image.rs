@@ -119,7 +119,7 @@ impl DockerRunner {
         };
         let results = match self.run_image(image, &unit, device, &Screen::default()).await? {
             Outcome::Finished { results, .. } => results,
-            Outcome::Failed { reason } => bail!("its test failed: {reason}"),
+            Outcome::Failed { reason, .. } => bail!("its test failed: {reason}"),
         };
         let answer = results.first().context("its test gave no answer")?;
         Ok(serde_json::from_slice(&self.store.read(answer.hash)?)?)

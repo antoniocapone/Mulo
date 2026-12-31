@@ -94,6 +94,10 @@ ten seconds, a notification on your desktop says when it is done, or that it has
 failed. This needs the program `notify-send`, which most desktops already have. A
 [command of yours](docs/notify.md) can also send a message to your phone.
 
+If a job has to wait for its turn, your own machine [tries it for a
+minute](docs/manifest.md#how-to-find-its-mistakes-early), so you hear of most mistakes
+at once.
+
 A job that failed or was cancelled keeps what was ready. Once you have corrected
 what was wrong, `mulo resume` goes on from there. It can also make a training
 longer: write a larger number of `rounds` in its manifest first.

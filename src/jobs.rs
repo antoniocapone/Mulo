@@ -6,7 +6,7 @@
 //! they go on.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -28,6 +28,7 @@ use crate::progress::{End, Progress, UnitState};
 use crate::quantity::{TimeSpan, count};
 use crate::recipe;
 use crate::saving;
+use crate::store::FileHash;
 use crate::submit;
 use crate::terminal::Terminal;
 
@@ -44,6 +45,8 @@ pub struct Jobs {
     pub diary: Arc<Diary>,
     /// Who goes on with them while we are away.
     pub keepers: Keepers,
+    /// The programs that this node has seen running since it has started.
+    programs: Mutex<HashSet<FileHash>>,
     /// Passes on every job that ends, to whoever wants to know.
     pub ended: broadcast::Sender<Arc<Job>>,
 }
@@ -319,7 +322,14 @@ impl Jobs {
             format!("cannot read {}: delete it if you can do without your old jobs", path.display())
         })?;
         let list = Mutex::new(jobs.into_iter().map(Arc::new).collect());
-        Ok(Jobs { list, diary, keepers, ended: broadcast::Sender::new(MOST_JOBS) })
+        let ended = broadcast::Sender::new(MOST_JOBS);
+        Ok(Jobs { list, diary, keepers, programs: Mutex::default(), ended })
+    }
+
+    /// Takes note of the program of a job that runs, or is about to be tried. Returns whether
+    /// this is the first time.
+    pub fn remember_program(&self, program: FileHash) -> bool {
+        self.programs.lock().unwrap().insert(program)
     }
 
     pub fn list(&self) -> Vec<Arc<Job>> {

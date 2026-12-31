@@ -32,7 +32,19 @@ pub enum Outcome {
         memory: Option<Size>,
     },
     /// The unit itself went wrong: it crashed or broke one of its limits.
-    Failed { reason: String },
+    Failed {
+        reason: String,
+        /// Whether it was stopped because it took too much memory. Only the machine where it
+        /// ran knows this.
+        #[serde(skip)]
+        was_killed: bool,
+    },
+}
+
+impl Outcome {
+    pub fn failed(reason: impl Into<String>) -> Outcome {
+        Outcome::Failed { reason: reason.into(), was_killed: false }
+    }
 }
 
 /// What a requester gets to know about the machine that will run its unit.

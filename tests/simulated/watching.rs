@@ -239,7 +239,7 @@ async fn the_lines_of_a_worker_with_an_old_version_are_shown_too() {
         assert!(matches!(old.hear().await.unwrap(), Message::AskForTurn(_)));
         old.say(&your_turn(100.0)).await.unwrap();
         assert!(matches!(old.hear().await.unwrap(), Message::Run(_)));
-        let end = Message::Ended(Outcome::Failed { reason: "no luck".into() });
+        let end = Message::Ended(Outcome::failed("no luck"));
         let output = ["step 1", "\x1b[2Jstep 2"].map(|line| Message::Output(line.into()));
         let [one, two] = output;
         for message in [Message::SendFiles(Vec::new()), Message::Started, one, two, end] {

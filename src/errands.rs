@@ -497,7 +497,9 @@ impl Errand {
             let result = match end {
                 // It is not its fault, so it is done again.
                 End::TakenBack => return,
-                End::Over(Outcome::Failed { reason }) | End::Broken(reason) => Err(anyhow!(reason)),
+                End::Over(Outcome::Failed { reason, .. }) | End::Broken(reason) => {
+                    Err(anyhow!(reason))
+                }
                 End::Over(Outcome::Finished { results, seconds, memory }) => {
                     state.add(&self.instructions, run, results, seconds, memory, store)
                 }

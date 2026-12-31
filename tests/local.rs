@@ -95,7 +95,7 @@ impl TestNode {
         unit.files = unit.files.iter().cloned().chain([result]).collect();
         match self.node.runner.run(&unit, Device::Cpu, &Screen::default()).await.unwrap() {
             Outcome::Finished { .. } => Ok(()),
-            Outcome::Failed { reason } => Err(reason),
+            Outcome::Failed { reason, .. } => Err(reason),
         }
     }
 
@@ -420,6 +420,27 @@ async fn a_unit_that_breaks_a_limit_is_stopped() {
         assert!(error.contains(explanation), "expected \"{explanation}\" in: {error}");
     }
     wait_until_no_container_is_left(test.folder.path()).await;
+}
+
+/// It waits for a machine that never comes, and is tried here in the meantime. Whoever has
+/// more memory may be able to run it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Docker and the torch image"]
+async fn a_mistake_in_a_script_is_found_while_the_job_waits() {
+    let test = TestNode::start().await;
+    let pc = iroh::SecretKey::generate().public();
+    let options = jobs::Options { only_on: [pc].into(), ..Default::default() };
+    let start = |name, script, limits| {
+        let manifest = write_job(test.folder.path(), name, script, limits);
+        jobs::start(&test.node, &manifest, None, &options).unwrap()
+    };
+    let big = start("big", "x = b'1' * (1 << 30)", "memory = \"256MB\"");
+    let crash = start("crash", "print('hello'); 1 / 0", "");
+    let end = tokio::time::timeout(LONGEST_JOB, crash.progress.wait_for_the_end()).await;
+    let End::Failed(error) = end.unwrap() else { panic!("it should have failed") };
+    assert!(error.contains("ZeroDivisionError") && error.contains("tried on this"), "{error}");
+    wait_until_no_container_is_left(test.folder.path()).await;
+    assert!(!big.has_ended(), "{:?}", big.progress.report().end);
 }
 
 /// A progress bar is a line that does not end until all is done.

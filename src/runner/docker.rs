@@ -177,7 +177,7 @@ impl DockerRunner {
             let fault = results::check(results, limits.results)
                 .and_then(|()| results::refuse_hidden_code(results, &self.store));
             if let Err(error) = fault {
-                return Ok(Outcome::Failed { reason: format!("{error:#}") });
+                return Ok(Outcome::failed(format!("{error:#}")));
             }
         }
         Ok(outcome)
@@ -207,19 +207,25 @@ impl DockerRunner {
             problem = container.run_to_the_end(limits, output, screen) => problem?,
             never = container.watch_memory(&most_memory) => match never {},
             () = tokio::time::sleep(limits.timeout.as_duration()) => {
-                Some(format!("it was stopped after {}, the most it asked for", limits.timeout))
+                Some(Outcome::failed(format!(
+                    "it was stopped after {}, the most it asked for",
+                    limits.timeout
+                )))
             }
             result = container.wait_until_it_writes(limits.results) => {
                 result?;
-                Some(format!("it was stopped because it wrote more than {}", limits.results))
+                Some(Outcome::failed(format!(
+                    "it was stopped because it wrote more than {}",
+                    limits.results
+                )))
             }
             full = self.disk.wait_until_almost_full() => {
                 full?;
                 bail!("the disk of this machine is almost full");
             }
         };
-        if let Some(reason) = problem {
-            return Ok(Outcome::Failed { reason });
+        if let Some(failure) = problem {
+            return Ok(failure);
         }
 
         let seconds = started.elapsed().as_secs_f64();
@@ -227,7 +233,7 @@ impl DockerRunner {
         let memory = is_known.then(|| Size(most_memory.into_inner()));
         Ok(match container.collect_files(&self.store, limits.results, most_files).await {
             Ok(results) => Outcome::Finished { results, seconds, memory },
-            Err(error) => Outcome::Failed { reason: format!("{error:#}") },
+            Err(error) => Outcome::failed(format!("{error:#}")),
         })
     }
 
@@ -401,14 +407,13 @@ impl Container {
         Ok(attached.await.context("cannot follow what a container prints")?.output)
     }
 
-    /// Waits until the unit ends by itself. Returns what went wrong, if
-    /// anything did.
+    /// Waits until the unit ends by itself. Returns how it has failed, if it has.
     async fn run_to_the_end(
         &self,
         limits: &Limits,
         output: Output,
         screen: &Screen,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<Outcome>> {
         copy(output, screen).await?;
 
         // This ends with an error when the program does, so we look at the
@@ -422,12 +427,20 @@ impl Container {
         let quote = screen.last_lines(LAST_LINES).join("\n");
         Ok(match code {
             0 => None,
-            KILLED => Some(format!(
-                "it was killed, most likely for using more than the {} of memory that it asked for",
-                limits.memory
-            )),
-            _ if quote.is_empty() => Some(format!("its program ended with error {code}")),
-            _ => Some(format!("its program ended with error {code}, after printing:\n{quote}")),
+            KILLED => Some(Outcome::Failed {
+                reason: format!(
+                    "it was killed, most likely for using more than the {} of memory that it \
+                     asked for",
+                    limits.memory
+                ),
+                was_killed: true,
+            }),
+            _ if quote.is_empty() => {
+                Some(Outcome::failed(format!("its program ended with error {code}")))
+            }
+            _ => Some(Outcome::failed(format!(
+                "its program ended with error {code}, after printing:\n{quote}"
+            ))),
         })
     }
 

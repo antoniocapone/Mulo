@@ -25,6 +25,7 @@ use crate::node::Node;
 use crate::offers::{self, Offer};
 use crate::quantity::Alone;
 use crate::reduce::{self, Outline};
+use crate::rehearsal::{Rehearsal, program_of};
 use crate::reporter::Reporter;
 use crate::requester::{Answer, Delivery, Failure, GrantedTurn, News};
 use crate::round::{Round, Run};
@@ -59,6 +60,8 @@ pub struct Scheduler {
     seat: Seat,
     /// Only a whole training uses it, if it has to wait for its turn elsewhere.
     entrusting: Entrusting,
+    /// Looks for mistakes while the job waits for its first turn.
+    rehearsal: Rehearsal,
     /// Reports when our owner chooses other machines.
     choices: watch::Receiver<BTreeSet<NodeId>>,
     /// The units that each machine has got so far. If the next round gives it the
@@ -133,6 +136,7 @@ impl Scheduler {
             team: Team::new(node.clone(), job.clone()),
             seat: Seat::new(node.clone(), job.clone()),
             entrusting: Entrusting::new(node.clone(), job.clone()),
+            rehearsal: Rehearsal::new(node.clone(), job.clone()),
             choices: job.choices(),
             results,
             known_units: BTreeMap::new(),
@@ -179,6 +183,10 @@ impl Scheduler {
                 self.find_a_place(&mut current);
                 self.entrusting.wait_on(self.where_it_waits(&current), &current.units)?;
             }
+            let is_waiting = done_by.is_empty()
+                && self.has_only_waited(&current)
+                && !self.is_about_to_run_here(&current);
+            self.rehearsal.follow(is_waiting, &current.units)?;
             let can_help = |worker, machine: Option<&_>| current.has_work_for(worker, machine);
             self.team.ask_for_turns(current.units.needs(), can_help);
             self.explain_the_wait(&current);
@@ -227,6 +235,20 @@ impl Scheduler {
         // The same goes for a training that is on its way there.
         let is_under_way = is_running || self.entrusting.is_sending();
         !current.round.is_over() && !is_under_way && is_expected
+    }
+
+    /// Whether nobody has run any of it since it was sent, or is about to.
+    fn has_only_waited(&self, current: &CurrentRound) -> bool {
+        self.rounds.is_none() && current.units.round() == 0 && current.is_idle()
+    }
+
+    /// Whether the job runs on this machine as soon as there is room. Then a rehearsal would
+    /// only be in its way.
+    fn is_about_to_run_here(&self, current: &CurrentRound) -> bool {
+        match &current.place {
+            Some(place) => place.machine == self.node.id && !current.has_to_wait(),
+            None => !current.is_whole && self.team.is_welcome(self.node.id),
+        }
     }
 
     /// The machine where a training waits for its turn, if it could go on there without us,
@@ -392,6 +414,7 @@ impl Scheduler {
                     self.known_units.entry(worker).or_default().insert(0);
                 }
             }
+            result = self.rehearsal.wait_for_news() => result?,
             () = sleep_until(current.last_end + TIME_TO_OFFER), if is_asking => {}
             () = sleep_until(current.started + TIME_TO_ANSWER), if is_holding_turns => {}
             () = sleep_until(current.last_end + TIME_TO_ANSWER), if may_be_finished => {}
@@ -505,6 +528,9 @@ impl Scheduler {
             None => return self.give_to_others(unit, worker, current),
         };
         self.team.count_success(worker, delivery.work);
+        if self.times.is_empty() {
+            self.node.jobs.remember_program(program_of(&self.job, &current.units)?);
+        }
         self.tally.count(worker, &delivery);
         self.times.insert(worker, turn.ready_since.elapsed());
         if worker != self.node.id {

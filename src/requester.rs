@@ -141,7 +141,7 @@ impl GrantedTurn {
             .map_err(|_| anyhow!("it took much longer than allowed"))??;
         let (results, seconds, memory) = match outcome {
             Outcome::Finished { results, seconds, memory } => (results, seconds, memory),
-            Outcome::Failed { reason } => {
+            Outcome::Failed { reason, .. } => {
                 return Err(Failure::Unit(printable_lines(&reason)));
             }
         };

@@ -106,7 +106,7 @@ async fn results_with_impossible_names_harm_nobody() {
 
 #[tokio::test]
 async fn a_machine_where_every_unit_fails_does_not_stop_the_job() {
-    let job = run(UNITS, |_| Outcome::Failed { reason: "no luck".into() }).await;
+    let job = run(UNITS, |_| Outcome::failed("no luck")).await;
     assert!(job.has_shown("not using friend: unit"), "{:?}", job.lines);
     assert_eq!(job.units_started_on("laptop"), 6, "{:?}", job.lines);
 }
@@ -153,7 +153,7 @@ async fn a_state_that_is_not_averaged_may_be_anything() {
 #[tokio::test]
 async fn the_reason_of_a_failure_cannot_take_control_of_the_terminal() {
     let reason = format!("\x1b[2J\x1b]0;a title\x07{}", "endless\n".repeat(100_000));
-    let job = run(UNITS, move |_| Outcome::Failed { reason: reason.clone() }).await;
+    let job = run(UNITS, move |_| Outcome::failed(reason.clone())).await;
     let shown = job.lines.join("\n");
     assert!(shown.contains("endless") && !shown.contains(['\x1b', '\x07']), "{shown}");
     assert!(shown.len() < 100_000, "it takes {} letters", shown.len());

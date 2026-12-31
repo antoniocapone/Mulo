@@ -95,7 +95,7 @@ impl Runner for FakeRunner {
         if let Some(library) = unit.run.get(2)
             && !self.has_library(unit, library)
         {
-            return Ok(Outcome::Failed { reason: format!("there is no library {library}") });
+            return Ok(Outcome::failed(format!("there is no library {library}")));
         }
 
         let time_needed = match program.as_str() {
@@ -104,7 +104,7 @@ impl Runner for FakeRunner {
         };
         if time_needed > limits.timeout.as_duration() {
             tokio::time::sleep(limits.timeout.as_duration()).await;
-            return Ok(Outcome::Failed { reason: format!("it took over {}", limits.timeout) });
+            return Ok(Outcome::failed(format!("it took over {}", limits.timeout)));
         }
         match program.as_str() {
             "draw" => draw_a_bar(time_needed, &mut writer).await,
@@ -126,7 +126,7 @@ impl Runner for FakeRunner {
         };
         let (name, content) = match result {
             Ok(result) => result,
-            Err(reason) => return Ok(Outcome::Failed { reason }),
+            Err(reason) => return Ok(Outcome::failed(reason)),
         };
         let mut results = vec![self.keep(name, &content)?];
         match program.as_str() {

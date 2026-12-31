@@ -54,6 +54,7 @@ pub mod progress;
 pub mod receipt;
 pub mod recipe;
 pub mod reduce;
+pub mod rehearsal;
 pub mod reporter;
 pub mod requester;
 pub mod round;

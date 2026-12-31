@@ -223,6 +223,8 @@ the two lose sight of each other.
 1. If the dispatcher has given a training a place where it has to wait, `scheduler.rs`
    leaves it there with [entrusting.rs](../src/entrusting.rs). If it begins elsewhere in
    the end, nothing is lost but the time that its files have travelled.
+   Meanwhile [rehearsal.rs](../src/rehearsal.rs) tries it on our own machine, to find out
+   whether its script has a mistake. It does this for any job that has to wait.
 2. [keepers.rs](../src/keepers.rs) knows which worker has the errand for a job, and when
    we last knew all that it had done. The diary knows the first of the two as well, so a
    node that starts again asks the right one.

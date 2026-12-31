@@ -432,6 +432,23 @@ Some limits are the same for every unit, whatever the manifest says:
   then stands still, give it fewer workers or smaller batches.
 - **Processes** can be 512, counting each of their threads as one.
 
+## How to find its mistakes early
+
+A job may have to wait for hours until it is its turn, only to stop at once because
+of a typing mistake. So while it waits, your own machine tries it for a minute at
+most, in the same closed container and with the same limits. It throws away what
+the script writes, and sends nothing to anyone. If the script goes wrong, the job
+ends there and says why. If not, the job keeps its place.
+
+- **It only tries what it can run.** A job that says `gpu = "required"` is not tried on
+  a machine without a GPU, and nothing is tried on a laptop that runs on its battery.
+- **Too little memory is no mistake**, because another machine may have more. The same
+  goes for the time.
+- **If the script only goes wrong on your machine**, let the job go on with `mulo
+  resume`. The same scripts with the same data are not tried again.
+
+A mistake that shows up after the first minute still has to wait for its turn.
+
 ## How to know that results are right
 
 Mulo gives some units to a second machine, without telling anyone, and compares

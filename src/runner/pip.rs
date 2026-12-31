@@ -59,7 +59,7 @@ impl DockerRunner {
         }
         let files = match self.run_pip(job, image, output).await? {
             Outcome::Finished { results, .. } => results,
-            Outcome::Failed { reason } => bail!(reason),
+            Outcome::Failed { reason, .. } => bail!(reason),
         };
         let place = |file: UnitFile| {
             let path = format!("{FOLDER}{python}/{}", file.path);

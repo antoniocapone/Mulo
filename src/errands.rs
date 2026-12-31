@@ -273,17 +273,21 @@ impl Errands {
     /// Whether this training may ask for its next turn, although others of its requester come
     /// first. Those that can go on must be running already, and leave room for this one.
     fn may_ask_for_a_turn(&self, errand: &Errand, node: &Node) -> bool {
+        // Then it is about to stop, but it may notice only a moment later.
+        if node.queue.lent().alone == Alone::Never {
+            return false;
+        }
         let mut earlier = self.of(errand.requester);
         earlier.retain(|other| other.place() < errand.place());
+        // This comes before the others are asked. If one of them ended in between, its room
+        // is for its own next round, and it says so.
+        let needs = &errand.unit.needs;
+        let machine = worker::machine_for(node, errand.requester, needs);
+        let has_room = machine.is_ok_and(|it| node.queue.has_room_now(&needs.limits, it.device));
         if earlier.iter().any(|other| other.wants_a_turn(node)) {
             return false;
         }
-        let needs = &errand.unit.needs;
-        let has_room = || {
-            let machine = worker::machine_for(node, errand.requester, needs);
-            machine.is_ok_and(|it| node.queue.has_room_now(&needs.limits, it.device))
-        };
-        !earlier.iter().any(|other| other.is_running()) || has_room()
+        !earlier.iter().any(|other| other.is_running()) || has_room
     }
 
     /// The files that the next rounds of all trainings need.
@@ -466,7 +470,7 @@ impl Errand {
     }
 
     fn is_running(&self) -> bool {
-        self.state.borrow().run.is_some()
+        self.state.borrow().run.as_ref().is_some_and(|run| run.has_its_turn())
     }
 
     /// Whether it is waiting for its next turn, or about to. If this machine cannot do the

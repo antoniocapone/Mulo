@@ -145,7 +145,8 @@ async fn our_owner_decides_in_which_order_they_are_done_there() {
     let [one, two, three] = [&first, &second, &third].map(|job| name_there(&laptop, job));
     let requester = laptop.node.id;
     let order = || pc.node.errands.names_of(requester);
-    assert_eq!(order(), [&one, &two, &three].map(String::clone));
+    // Their files may arrive in another order.
+    wait_until("the old order", || order() == [&one, &two, &three].map(String::clone)).await;
 
     laptop.command(Request::PutFirst { job: third.number }).await.unwrap();
     wait_until("the new order", || order() == [&three, &one, &two].map(String::clone)).await;

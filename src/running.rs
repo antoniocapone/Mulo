@@ -5,6 +5,7 @@
 //! reach for a while finds it further on, as long as somebody here still wants it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::watch;
 use tokio::task::JoinSet;
@@ -24,6 +25,8 @@ pub struct Run {
     /// What the unit prints.
     pub screen: Screen,
     end: watch::Receiver<Option<End>>,
+    /// Whether it still has its part of the machine.
+    has_its_turn: Arc<AtomicBool>,
     _task: JoinSet<()>,
 }
 
@@ -54,6 +57,8 @@ impl Run {
         let (tell, end) = watch::channel(None);
         let mut task = JoinSet::new();
         let copy = screen.clone();
+        let has_its_turn = Arc::new(AtomicBool::new(true));
+        let has_turn = has_its_turn.clone();
         task.spawn(async move {
             let end = tokio::select! {
                 // What has just ended is not thrown away.
@@ -64,11 +69,18 @@ impl Run {
                 },
                 () = queue.wait_until_taken_back_from(requester) => End::TakenBack,
             };
+            has_turn.store(false, Ordering::SeqCst);
             // Whoever hears of the end finds this part of the machine free again.
             drop((turn, files));
             tell.send_replace(Some(end));
         });
-        Arc::new(Run { machine, screen, end, _task: task })
+        Arc::new(Run { machine, screen, end, has_its_turn, _task: task })
+    }
+
+    /// Whether it still has its part of the machine. It gives that back a moment before it
+    /// says how it has ended.
+    pub fn has_its_turn(&self) -> bool {
+        self.has_its_turn.load(Ordering::SeqCst)
     }
 
     pub async fn wait_for_the_end(&self) -> End {

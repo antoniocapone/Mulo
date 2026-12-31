@@ -89,9 +89,10 @@ async fn an_owner_who_only_wants_to_hear_of_their_own_jobs_hears_of_no_others() 
     let requester = laptop.node.id;
     let _laptop = laptop.fall_asleep();
     let errands = &pc.node.errands;
-    let name = errands.names_of(requester).remove(0);
-    let errand = errands.find(requester, &name).unwrap();
-    wait_until("the last round", || errand.rounds_done() == 8).await;
+    // If the laptop had just sent another round, that is a new errand.
+    let rounds_done =
+        || Some(errands.find(requester, errands.names_of(requester).first()?)?.rounds_done());
+    wait_until("the last round", || rounds_done() == Some(8)).await;
     let own = pc.start_job(TRAINING);
     pc.wait_for(own.number).await.unwrap();
     wait_until("the message", || !told(&file).is_empty()).await;

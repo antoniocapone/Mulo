@@ -4,16 +4,45 @@ Mulo lets machines on a local network share computing power for neural
 networks. There is no central server. You decide how much of your machine to
 lend, and the more you lend the more you get.
 
-A job is a folder of scripts, run in a container without network. Any neural
-network works, for training as well as for inference, and a job can bring the
-libraries that it needs, such as `transformers`. Send several trainings, and each
-goes to the machine where it ends first, or to the one that you choose.
-
 ![Two machines training a network together](docs/page-jobs.png)
 
 **State of the project:** a first version that works between machines on the
 same network that trust each other. It has been tried on Linux, on processors and on
 one NVIDIA GPU, but nobody has run it on Windows yet.
+
+## What you can do with it
+
+| You would like to | With Mulo |
+|---|---|
+| Train on the computer with the GPU while you work on your laptop | You send the training from the laptop, watch it there, and find the results in a folder of yours |
+| Switch the laptop off in the evening | [The other machine goes on alone](docs/share.md#switch-your-machine-off), also with the trainings that wait. When you are back, you get all that it has done |
+| Run many trainings on a few machines | Each goes to the machine where it ends first, or [to the one that you choose](docs/share.md#choose-where-a-job-goes). The others wait for their turn, and a short one can come first |
+| Find the best settings | [One command](docs/manifest.md#its-settings) sends a training for each value, and another one shows them from the best to the worst |
+| Use a network on a lot of data | The data are divided among the machines, which work on them at the same time |
+| Share machines with friends or colleagues | Everyone decides how much to lend and when. Whoever lends more [gets more](docs/merit.md) |
+
+Any neural network works, not only language models, if its scripts are in Python
+and use PyTorch or [libraries that can be added](docs/manifest.md#its-libraries), such as
+`transformers`. A job is a folder with these scripts and a short file that says how to run
+them. They run in a closed container, without network.
+
+**Something else suits you better if you want to:**
+
+- **make a single training faster with several machines.** They can share one, but then
+  they average what each has learned, and [this rarely pays](docs/units.md);
+- **train a network that is too large for one machine.** Each machine needs room for all
+  of it;
+- **use machines over the Internet, or those of strangers.** Mulo only works on a local
+  network, between people who [trust each other](docs/safety.md);
+- **use a GPU that is not made by NVIDIA, or a Mac.** On other GPUs a job runs on the
+  processor, and there is no version for macOS;
+- **work in a notebook on another machine.** You can watch a script there, but not type
+  anything.
+
+A long training should also be able to save its state and go on from it, which takes [a
+few lines](docs/manifest.md#how-to-split-it) in most scripts. Without them, it starts from
+the beginning whenever it is interrupted. And others usually lend their machine for
+an hour at a time, so it could not last longer there.
 
 ## Install it
 

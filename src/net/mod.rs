@@ -234,6 +234,14 @@ impl Network {
         self.connections.lock().unwrap().iter().map(|other| other.remote_id()).collect()
     }
 
+    /// Whether every connection with a node has ended. This is known a moment before the
+    /// node is no longer among those that are `connected`.
+    pub fn has_hung_up(&self, node: NodeId) -> bool {
+        let connections = self.connections.lock().unwrap();
+        let mut its_own = connections.iter().filter(|other| other.remote_id() == node);
+        its_own.all(|connection| connection.close_reason().is_some())
+    }
+
     /// Why a trusted node cannot be reached, if we know.
     pub fn problem_with(&self, node: NodeId) -> Option<Problem> {
         self.problems.lock().unwrap().get(&node).cloned()

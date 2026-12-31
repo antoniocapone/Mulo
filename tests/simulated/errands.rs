@@ -287,7 +287,7 @@ async fn nobody_else_can_take_or_stop_a_training() {
     let (laptop, pc) = laptop_and_pc().await;
     let job = laptop.start_job_on(&["pc"], TRAINING).await;
     wait_until("the first round", || done_so_far(&job) >= 1).await;
-    let name = pc.node.errands.names_of(laptop.node.id).remove(0);
+    let name = laptop.node.jobs.keepers.of(job.number).unwrap().name;
 
     let (_us, connection) = connect_to(&pc).await;
     let talk = async || {

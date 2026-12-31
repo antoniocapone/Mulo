@@ -68,8 +68,8 @@ impl Entrusting {
     fn stop_sending(&mut self) -> Result<()> {
         let was_sending = !mem::take(&mut self.sending).is_empty();
         // If the machine has left before the training was there, nobody has to wait for it.
-        let has_left = |place| !self.node.network.connected().contains(&place);
-        if was_sending && self.place.is_some_and(|(place, _)| has_left(place)) {
+        let has_left = |(place, _)| self.node.network.has_hung_up(place);
+        if was_sending && self.place.is_some_and(has_left) {
             self.node.jobs.keepers.dismiss(self.job.number)?;
         }
         Ok(())

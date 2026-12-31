@@ -281,8 +281,12 @@ impl Errands {
         // This comes before the others are asked. If one of them ended in between, its room
         // is for its own next round, and it says so.
         let needs = &errand.unit.needs;
-        let machine = worker::machine_for(node, errand.requester, needs);
-        let has_room = machine.is_ok_and(|it| node.queue.has_room_now(&needs.limits, it.device));
+        // If this machine is not lent, the others cannot go on either. Then they do not say
+        // that they want to, but they still come first when it is lent again.
+        let Ok(machine) = worker::machine_for(node, errand.requester, needs) else {
+            return false;
+        };
+        let has_room = node.queue.has_room_now(&needs.limits, machine.device);
         if earlier.iter().any(|other| other.wants_a_turn(node)) {
             return false;
         }

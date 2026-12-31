@@ -178,10 +178,11 @@ async fn a_script_that_is_stopped_leaves_its_progress_bar_where_it_was() {
     wait_until("the bar", || job.terminal.tabs().iter().any(shows_a_bar)).await;
     job.cancel();
     job.progress.wait_for_the_end().await;
+    // The job does not wait for its unit, which stops a moment later.
+    wait_until("the unit to stop", || !job.terminal.tabs()[0].is_running).await;
     let screen = screen_of(&job, 1);
     assert_eq!(screen.unfinished, [""; 0]);
     assert!(printable(screen.lines.last().unwrap()).starts_with("  0%|"), "{screen:?}");
-    assert!(!job.terminal.tabs()[0].is_running);
 }
 
 #[tokio::test]

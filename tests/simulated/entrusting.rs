@@ -325,7 +325,9 @@ async fn a_short_silence_changes_nothing_for_a_training_that_waits() {
     let done = done_so_far(&first);
     laptop.freeze(Duration::from_millis(1500));
     wait_until("the first one to go on", || done_so_far(&first) > done + 8).await;
-    assert!(done_so_far(&second) == 0 && !has_ended(&first));
+    // In this order, because they go on while we look.
+    let (later, earlier) = (done_so_far(&second), done_so_far(&first));
+    assert!(later == 0 || earlier == 25, "{later} rounds, and {earlier} of the one before it");
     for job in [&first, &second] {
         laptop.wait_for(job.number).await.unwrap();
     }

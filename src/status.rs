@@ -23,6 +23,7 @@ use crate::metrics;
 use crate::net::speed::Meter;
 use crate::net::{NodeId, Problem, fingerprint};
 use crate::node::Node;
+use crate::notes::{self, Note};
 use crate::precedence;
 use crate::progress::{End, UnitState};
 use crate::quantity::{Alone, Hours, Size, TimeSpan};
@@ -216,6 +217,11 @@ pub struct JobStatus {
     pub manifest: PathBuf,
     /// Missing if there is nothing there yet.
     pub results: Option<PathBuf>,
+    pub note: Note,
+    /// Whether it is one of those that our owner is looking for.
+    pub is_found: bool,
+    /// Whether its results were deleted to free space.
+    pub is_cleaned: bool,
 }
 
 /// What our owner calls a machine, and what tells it from all others.
@@ -242,9 +248,10 @@ pub struct Assignment {
 }
 
 /// Collects everything. What a job said may be long, so only one of them is
-/// quoted in full.
-pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
+/// quoted in full. The jobs say whether they are among those with these words.
+pub fn status(node: &Node, lines_of: Option<u32>, search: &str) -> Result<Status> {
     let jobs = node.jobs.list();
+    let show = |job: &Arc<Job>| job_status(node, &jobs, job, lines_of, search);
     Ok(Status {
         name: node.name(),
         fingerprint: fingerprint(node.id),
@@ -255,7 +262,7 @@ pub fn status(node: &Node, lines_of: Option<u32>) -> Result<Status> {
         guests: guests(node),
         peers: peers(node)?,
         // The latest comes first.
-        jobs: jobs.iter().rev().map(|job| job_status(node, &jobs, job, lines_of)).collect(),
+        jobs: jobs.iter().rev().map(show).collect(),
         leaving: leaving::what_to_expect(node),
         notify: node.queue.lent().notify.map(|chosen| chosen.command),
     })
@@ -402,7 +409,13 @@ fn strangers(node: &Node, trusted: &[TrustedNode]) -> Vec<Peer> {
     names.into_iter().map(describe).collect()
 }
 
-fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) -> JobStatus {
+fn job_status(
+    node: &Node,
+    jobs: &[Arc<Job>],
+    job: &Job,
+    lines_of: Option<u32>,
+    search: &str,
+) -> JobStatus {
     let state = job.describe();
     let known = |id: NodeId| KnownMachine { name: node.name_of(id), fingerprint: fingerprint(id) };
     let screens = job.terminal.tabs().into_iter().zip(1..).map(|(tab, number)| ScreenStatus {
@@ -443,6 +456,9 @@ fn job_status(node: &Node, jobs: &[Arc<Job>], job: &Job, lines_of: Option<u32>) 
         has_metrics: metrics::are_there(job),
         manifest: job.path.clone(),
         results: Some(job.results.clone()).filter(|folder| folder.exists()),
+        note: job.note(),
+        is_found: notes::is_found(job, search),
+        is_cleaned: job.is_cleaned(),
     }
 }
 

@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 use std::iter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use tokio::sync::{SetOnce, broadcast, watch};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::{Instant, timeout};
 
+use crate::cleaning;
 use crate::diary::Diary;
 use crate::inputs::{self, Sources};
 use crate::job::{Manifest, Work};
@@ -25,6 +27,7 @@ use crate::keepers::Keepers;
 use crate::log::Log;
 use crate::net::NodeId;
 use crate::node::Node;
+use crate::notes::{Note, NoteChanges};
 use crate::progress::{End, Progress, UnitState};
 use crate::quantity::{TimeSpan, count};
 use crate::recipe;
@@ -33,7 +36,8 @@ use crate::store::FileHash;
 use crate::submit;
 use crate::terminal::Terminal;
 
-/// Jobs that have ended are remembered as long as there are no more than these.
+/// Jobs that have ended are remembered as long as there are no more than these. Those with a
+/// note always are.
 const MOST_JOBS: usize = 50;
 /// Nobody sends the same job more often without ever deleting its results.
 const MOST_ATTEMPTS: usize = 1000;
@@ -81,6 +85,9 @@ pub struct Job {
     /// When our owner sent it, or resumed it. Missing if the node has started
     /// since then.
     pub sent_at: Option<Instant>,
+    note: Mutex<Note>,
+    /// Whether its results were deleted to free space. Then it can never go on.
+    pub is_cleaned: AtomicBool,
     /// How it has to end, if it was asked to stop.
     stop: SetOnce<End>,
 }
@@ -376,7 +383,8 @@ impl Jobs {
     ) -> Result<Arc<Job>> {
         let mut list = self.list.lock().unwrap();
         while list.len() >= MOST_JOBS
-            && let Some(oldest) = list.iter().position(|job| job.has_ended())
+            && let Some(oldest) =
+                list.iter().position(|job| job.has_ended() && job.note().is_empty())
         {
             let number = list.remove(oldest).number;
             self.keepers.dismiss(number)?;
@@ -411,6 +419,30 @@ impl Jobs {
         Ok(())
     }
 
+    /// Changes what our owner has written about a job.
+    pub fn annotate(&self, number: u32, changes: &NoteChanges) -> Result<Arc<Job>> {
+        // If it is resumed at this moment, the new job must not have the old note.
+        let list = self.list.lock().unwrap();
+        let job = &list[place_of(number, &list)?];
+        let note = job.note().with(changes)?;
+        self.diary.remember_note(number, &note)?;
+        job.write_note(note);
+        Ok(job.clone())
+    }
+
+    /// From now on, nobody uses the results of a job any more, so they can be deleted. Fails
+    /// if they have to stay.
+    pub fn give_up_results(&self, number: u32) -> Result<Arc<Job>> {
+        let list = self.list.lock().unwrap();
+        let job = &list[place_of(number, &list)?];
+        if let Some(reason) = cleaning::why_they_stay(job, &list, &self.keepers) {
+            bail!("the results of job {number} have to stay: {reason}");
+        }
+        self.diary.job_is_cleaned(number)?;
+        job.is_cleaned.store(true, Ordering::Relaxed);
+        Ok(job.clone())
+    }
+
     /// Lets a job that has ended go on, with what its manifest says now.
     fn take_up(
         &self,
@@ -424,6 +456,11 @@ impl Jobs {
         ensure!(
             job.has_ended(),
             "job {number} is still running: \"mulo jobs\" shows how it is going"
+        );
+        ensure!(
+            !job.is_cleaned(),
+            "job {number} cannot go on, because its results were deleted to free space: to start \
+             from the beginning, submit it again"
         );
         if let Some(other) = newer.iter().find(|other| other.results == job.results) {
             bail!(
@@ -480,6 +517,8 @@ impl Job {
             progress: Progress::default(),
             terminal: Terminal::default(),
             sent_at: None,
+            note: Mutex::default(),
+            is_cleaned: AtomicBool::new(false),
             stop: SetOnce::new(),
         }
     }
@@ -489,6 +528,20 @@ impl Job {
     fn sent_now(self, news: Vec<String>) -> Job {
         news.into_iter().for_each(|line| self.progress.tell(line));
         Job { sent_at: Some(Instant::now()), ..self }
+    }
+
+    /// What our owner has written about it.
+    pub fn note(&self) -> Note {
+        self.note.lock().unwrap().clone()
+    }
+
+    /// Without telling the diary.
+    pub fn write_note(&self, note: Note) {
+        *self.note.lock().unwrap() = note;
+    }
+
+    pub fn is_cleaned(&self) -> bool {
+        self.is_cleaned.load(Ordering::Relaxed)
     }
 
     /// The machines that our owner has chosen for the job, if any.
@@ -655,15 +708,19 @@ pub mod tests {
     }
 
     #[test]
-    fn old_jobs_are_forgotten_but_never_one_that_is_still_running() {
+    fn old_jobs_are_forgotten_but_never_one_that_is_still_running_or_has_a_note() {
         let jobs = no_jobs();
         let running = add_to(&jobs, TRAINING);
+        let noted = add_to(&jobs, TRAINING);
+        noted.progress.end(End::Done);
+        let text = Some("a note".into());
+        jobs.annotate(noted.number, &NoteChanges { text, ..NoteChanges::default() }).unwrap();
         (0..2 * MOST_JOBS).for_each(|_| add_to(&jobs, TRAINING).progress.end(End::Done));
         assert_eq!(jobs.list().len(), MOST_JOBS);
         assert_eq!(jobs.diary.jobs().unwrap().len(), MOST_JOBS);
-        assert!(jobs.find(running.number).is_ok());
-        assert!(jobs.find(running.number + 1).is_err());
-        assert_eq!(add_to(&jobs, TRAINING).number as usize, 2 * MOST_JOBS + 2);
+        assert!(jobs.find(running.number).is_ok() && jobs.find(noted.number).is_ok());
+        assert!(jobs.find(noted.number + 1).is_err());
+        assert_eq!(add_to(&jobs, TRAINING).number as usize, 2 * MOST_JOBS + 3);
     }
 
     #[test]

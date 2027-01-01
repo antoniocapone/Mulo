@@ -92,6 +92,9 @@ fn is_same(one: &Path, other: &Path) -> bool {
 
 /// As in "job 3, which has failed".
 fn describe(job: &Job) -> String {
+    if job.is_cleaned() {
+        return format!("job {}, which were deleted to free space", job.number);
+    }
     let end = match job.progress.report().end {
         Some(End::Failed(_)) => ", which has failed",
         Some(End::Cancelled) => ", which was cancelled",

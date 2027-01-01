@@ -40,6 +40,7 @@ pub mod worker;
 // Using other machines.
 pub mod best;
 pub mod candidates;
+pub mod cleaning;
 pub mod diary;
 pub mod dispatcher;
 pub mod experience;
@@ -51,6 +52,7 @@ pub mod mapping;
 pub mod metrics;
 pub mod moving;
 pub mod naming;
+pub mod notes;
 pub mod offers;
 pub mod precedence;
 pub mod price;

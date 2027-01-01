@@ -1,6 +1,7 @@
 // The page from which our owner uses the node. This file moves between its
 // sections and keeps them up to date. Each section has a file of its own.
 
+import { wantedJobs } from "./archive.js";
 import { showCredits } from "./credits.js";
 import { find, tell } from "./draw.js";
 import { showJobs, wantedLines } from "./jobs.js";
@@ -35,7 +36,7 @@ function goToSection() {
 async function refresh() {
   let trouble = "";
   try {
-    const status = await ask("/status", wantedLines());
+    const status = await ask("/status", { ...wantedLines(), ...wantedJobs() });
     await askForMetrics(status);
     await askForRanking();
     // If this goes wrong, the next question about the status says why.

@@ -12,6 +12,7 @@ use mulo::drawing::Drawing;
 use mulo::install::{News, tell_systemd};
 use mulo::net::{self, NetworkOptions, fingerprint};
 use mulo::node::Node;
+use mulo::notes::NoteChanges;
 use mulo::own_command::{self, OwnCommand, Wish};
 use mulo::page::{self, access::OwnerOnly};
 use mulo::settings::Changes;
@@ -96,7 +97,29 @@ enum Command {
         first: bool,
     },
     /// Show the jobs that were sent, and how they are going
-    Jobs,
+    Jobs {
+        /// Show only those with all these words in their name, settings, note and so on
+        words: Vec<String>,
+    },
+    /// Write something about a job, to find it again with "mulo jobs". Without options,
+    /// show it
+    Note {
+        /// Its number, as shown by "mulo jobs"
+        job: u32,
+        #[command(flatten)]
+        changes: NoteChanges,
+    },
+    /// Show how much space the results of old jobs take, and delete them if you like
+    ///
+    /// Without "--yes" it only shows it. The metrics of a job, its log and its recipe always
+    /// stay.
+    Clean {
+        /// Their numbers. Without any, it shows all those that can be deleted
+        jobs: Vec<u32>,
+        /// Delete the results of these jobs. This cannot be undone
+        #[arg(long = "yes", requires = "jobs")]
+        is_sure: bool,
+    },
     /// Watch what the script of a job prints, on whatever machine it runs. Ctrl-C only
     /// stops watching
     Watch {
@@ -275,7 +298,10 @@ async fn main() -> Result<()> {
         Command::Where { manifest, units, first } => {
             Request::ShowCandidates { manifest: std::path::absolute(manifest)?, units, first }
         }
-        Command::Jobs => Request::ShowJobs,
+        Command::Jobs { words } if words.is_empty() => Request::ShowJobs,
+        Command::Jobs { words } => Request::FindJobs { words: words.join(" ") },
+        Command::Note { job, changes } => Request::Annotate { job, changes },
+        Command::Clean { jobs, is_sure } => Request::Clean { jobs, is_sure },
         Command::Metrics { jobs } => ask_for_metrics(&jobs)?,
         Command::Cancel { job } => Request::Cancel { job },
         Command::Resume { job, on, anywhere, units } => {

@@ -22,6 +22,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::candidates::{self, Candidates};
+use crate::cleaning::{self, Cleanable};
 use crate::commands;
 use crate::metrics::Table;
 use crate::net::line::{self, TestedLine};
@@ -36,7 +37,7 @@ pub mod access;
 mod chooser;
 
 /// The files of the page, which are inside the program.
-const FILES: [(&str, &str, &str); 24] = [
+const FILES: [(&str, &str, &str); 25] = [
     ("/", "text/html", include_str!("../../page/index.html")),
     ("/style.css", "text/css", include_str!("../../page/style.css")),
     ("/icon.svg", "image/svg+xml", include_str!("../../page/icon.svg")),
@@ -54,6 +55,7 @@ const FILES: [(&str, &str, &str); 24] = [
     ("/send.js", "text/javascript", include_str!("../../page/send.js")),
     ("/chooser.js", "text/javascript", include_str!("../../page/chooser.js")),
     ("/where.js", "text/javascript", include_str!("../../page/where.js")),
+    ("/archive.js", "text/javascript", include_str!("../../page/archive.js")),
     ("/jobs.js", "text/javascript", include_str!("../../page/jobs.js")),
     ("/metrics.js", "text/javascript", include_str!("../../page/metrics.js")),
     ("/ranking.js", "text/javascript", include_str!("../../page/ranking.js")),
@@ -83,6 +85,7 @@ pub async fn serve(node: Arc<Node>, browsers: OwnerOnly) -> Result<()> {
         .route("/lines", get(test_lines))
         .route("/metrics", get(show_metrics))
         .route("/ranking", get(show_ranking))
+        .route("/cleanable", get(show_cleanable))
         .route("/screen", get(show_screen))
         .route("/comparison", get(compare_recipes))
         .route("/folder", get(chooser::show_folder))
@@ -132,13 +135,16 @@ async fn give_key(State(node): State<Arc<Node>>, code: String) -> Result<String,
 struct Wanted {
     /// The job whose lines are wanted too.
     lines_of: Option<u32>,
+    /// The words of the jobs that our owner is looking for.
+    #[serde(default)]
+    search: String,
 }
 
 async fn show_status(
     State(node): State<Arc<Node>>,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Status>, Refusal> {
-    status::status(&node, wanted.lines_of).map(Json).map_err(refuse)
+    status::status(&node, wanted.lines_of, &wanted.search).map(Json).map_err(refuse)
 }
 
 /// What others see of this machine.
@@ -215,6 +221,11 @@ async fn show_ranking(
 ) -> Result<Json<Ranking>, Refusal> {
     let job = node.jobs.find(chosen.job).map_err(refuse)?;
     ranking::of(&node, &job.path).map(Json).map_err(refuse)
+}
+
+/// The jobs whose results can be deleted, and how much space they take.
+async fn show_cleanable(State(node): State<Arc<Node>>) -> Result<Json<Vec<Cleanable>>, Refusal> {
+    cleaning::find(&node).await.map(Json).map_err(refuse)
 }
 
 /// What our owner watches, and what of it is on the page already.

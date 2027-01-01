@@ -41,6 +41,8 @@ these choices.
 | Every attempt at the same job has a folder of its own | What is there may have taken hours, and whoever changes a setting wants to compare the results with those of before |
 | A job can use what another one leaves by naming its manifest, as in `train.toml/best`. This means the last attempt | A path such as `results/unet-train/best` belongs to the first attempt. Whoever trained again would go on using the old network, and might never notice |
 | A job stops if the one that it waits for fails | It could go on waiting until our owner has solved the problem. But then a mistake made in the evening would keep the computer awake all night |
+| Results are never deleted by themselves, only when our owner has seen how much space they take and says which | They may have taken days, and a node cannot know which ones still matter |
+| When results are deleted, the metrics stay | They take no space, and they are what one looks for months later: whether something was already tried, and how it went |
 | Every job leaves a recipe next to its results: the scripts that it has used, and a manifest that sends them again | Scripts change all the time, and soon nobody would know any more how a network was made |
 | A recipe has a checksum of the data, and not the data | They may fill the disk, and they seldom change. But if they do, whoever does the same again should know |
 | A recipe names the exact libraries in `versions`, and not in `libraries` | Owners allow libraries by name. Whoever has allowed timm would have to allow all that it needs as well |

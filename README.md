@@ -18,6 +18,7 @@ one NVIDIA GPU, but nobody has run it on Windows yet.
 | Switch the laptop off in the evening | [The other machine goes on alone](docs/share.md#switch-your-machine-off), also with the jobs that wait, or that need what the first one makes. When you are back, you get all that it has done |
 | Run many trainings on a few machines | Each goes to the machine where it ends first, or [to the one that you choose](docs/share.md#choose-where-a-job-goes). The others wait for their turn, and a short one can come first |
 | Find the best settings | [One command](docs/manifest.md#its-settings) sends a training for each value, and another one shows them from the best to the worst |
+| Know in a month what you have tried | Every job keeps its scripts, settings and numbers. You can [write notes and search](docs/manifest.md#how-to-find-it-again), and [free the space](docs/manifest.md#how-to-free-space) of old networks |
 | Use a network on a lot of data | The data are divided among the machines, which work on them at the same time |
 | Share machines with friends or colleagues | Everyone decides how much to lend and when. Whoever lends more [gets more](docs/merit.md) |
 

@@ -19,6 +19,7 @@ use crate::jobs::{Job, Options};
 use crate::keepers::Keeper;
 use crate::last_lines::LastLines;
 use crate::net::NodeId;
+use crate::notes::Note;
 use crate::progress::{End, UnitState};
 
 const TABLES: &str = "
@@ -40,7 +41,9 @@ const TABLES: &str = "
         keeper   TEXT,           -- the machine that goes on with it while we are away, if any
         resumed_at TEXT,         -- how many rounds were done when it was last resumed
         ended    TEXT,           -- how, or nothing if the job has to go on
-        lines    TEXT            -- the last that it said before it ended
+        lines    TEXT,           -- the last that it said before it ended
+        note     TEXT,           -- what our owner has written about it, if anything
+        cleaned  TEXT            -- true if its results were deleted to free space
     ) STRICT;
     CREATE TABLE IF NOT EXISTS done (
         job    INTEGER NOT NULL,
@@ -54,7 +57,7 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 11] = [
+const LATER_COLUMNS: [&str; 13] = [
     "only_on",
     "units",
     "waits_for",
@@ -66,6 +69,8 @@ const LATER_COLUMNS: [&str; 11] = [
     "keeper",
     "settings",
     "libraries",
+    "note",
+    "cleaned",
 ];
 
 pub struct Diary {
@@ -121,6 +126,10 @@ impl Diary {
         job.waits_for = waits_for.unwrap_or_default();
         let resumed_at = self.read("SELECT resumed_at FROM jobs WHERE number = ?", number)?;
         job.resumed_at = resumed_at.unwrap_or(0);
+        let note: Option<Note> = self.read("SELECT note FROM jobs WHERE number = ?", number)?;
+        job.write_note(note.unwrap_or_default());
+        let is_cleaned = self.read("SELECT cleaned FROM jobs WHERE number = ?", number)?;
+        job.is_cleaned = is_cleaned.unwrap_or(false).into();
         for (round, done_by) in self.units_done(number)?.iter().enumerate() {
             job.progress.show_units(round as u32, states_of(done_by));
         }
@@ -211,6 +220,18 @@ impl Diary {
     pub fn give_precedence(&self, job: u32, precedence: u32) -> Result<()> {
         let query = "UPDATE jobs SET precedence = ? WHERE number = ?";
         self.database().execute(query, params![precedence, job])?;
+        Ok(())
+    }
+
+    pub fn remember_note(&self, job: u32, note: &Note) -> Result<()> {
+        let query = "UPDATE jobs SET note = ? WHERE number = ?";
+        self.database().execute(query, params![serde_json::to_string(note)?, job])?;
+        Ok(())
+    }
+
+    /// Its results are about to be deleted.
+    pub fn job_is_cleaned(&self, job: u32) -> Result<()> {
+        self.database().execute("UPDATE jobs SET cleaned = 'true' WHERE number = ?", [job])?;
         Ok(())
     }
 

@@ -33,6 +33,14 @@ export function askOwner({ title, text, code = "", yes }) {
   });
 }
 
+/** Returns whether our owner agrees. They can fill in these parts of the dialog before. */
+export async function askWith(question, ...parts) {
+  show(find("question-answer"), ...parts);
+  const agrees = await askOwner(question);
+  show(find("question-answer"));
+  return agrees;
+}
+
 /**
  * Asks our owner to write something else in place of `before`. Returns what they wrote, or
  * nothing if they do not agree.
@@ -41,12 +49,9 @@ export async function askForText(before, question) {
   const field = make("input", {
     value: before, "aria-labelledby": "question-title", autocomplete: "off", spellcheck: "false",
   });
-  show(find("question-answer"), field);
-  const answer = askOwner(question);
+  const answer = askWith(question, field);
   field.select();
-  const agrees = await answer;
-  show(find("question-answer"));
-  return agrees ? field.value : undefined;
+  return (await answer) ? field.value : undefined;
 }
 
 /**

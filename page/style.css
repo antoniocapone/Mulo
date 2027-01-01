@@ -68,14 +68,14 @@ button:hover { filter: brightness(1.06); }
 button.filled { background: var(--primary); color: var(--on-primary); }
 button.text { background: none; color: var(--primary); }
 button.text.bad { color: var(--bad); }
-input:not([type]), input[type="number"], select { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--ground); color: inherit; font: inherit; }
+input:not([type]), input:is([type="number"], [type="search"]), textarea, select { min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--ground); color: inherit; font: inherit; }
 input[type="range"] { width: 100%; height: 32px; accent-color: var(--primary); }
 input[role="switch"] { appearance: none; flex: none; width: 52px; height: 30px; margin: 0; border-radius: 15px; background: var(--line); cursor: pointer; }
 input[role="switch"]::before { content: ""; display: block; width: 22px; height: 22px; margin: 4px; border-radius: 50%; background: var(--ground); transition: translate 0.15s; }
 input[role="switch"]:checked { background: var(--primary); }
 input[role="switch"]:checked::before { translate: 22px; }
 .field { display: grid; gap: 4px; margin: 14px 0; color: var(--soft); font-size: 14px; }
-.field input { width: 100%; color: var(--ink); font-size: 16px; }
+.field :is(input, textarea) { width: 100%; color: var(--ink); font-size: 16px; }
 summary { margin: 14px 4px; color: var(--primary); cursor: pointer; }
 :focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
 
@@ -176,6 +176,12 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .units span.running { border-color: transparent; background: var(--bright); color: var(--on-bright); animation: breathe 1.6s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: 0.55; } }
 .job > p, pre { font-size: 14px; color: var(--soft); }
+#archive { margin-bottom: 14px; }
+#archive input { flex: 1; }
+.labels { display: flex; flex-wrap: wrap; gap: 6px; }
+.labels button { min-height: 28px; padding: 0 12px; border-radius: 8px; font-size: 14px; white-space: normal; overflow-wrap: anywhere; }
+.job > .note { margin-top: 8px; color: var(--ink); }
+.job > .labels { margin-top: 8px; }
 .others { display: flex; flex-wrap: wrap; margin: 4px 0 -8px -20px; }
 .metrics { display: grid; gap: 14px; margin-top: 14px; font-size: 14px; }
 .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px 14px; }
@@ -250,7 +256,13 @@ dialog form[method] { display: flex; justify-content: flex-end; gap: 8px; margin
 #question-code { margin: 16px 0; padding: 18px 8px; border-radius: 16px; background: var(--high); color: var(--ink); font-size: 21px; text-align: center; }
 #question-code:empty { display: none; }
 #question-answer > * { margin-top: 16px; }
-#question-answer input { width: 100%; }
+#question-answer input:not([type]) { width: 100%; }
+textarea { padding: 10px 14px; resize: vertical; }
+/* The jobs whose results can be deleted, each with its size. */
+.cleanable { display: grid; gap: 4px; max-height: 46vh; overflow-y: auto; }
+.cleanable label { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 12px; background: var(--high); }
+.cleanable .soft { display: block; font-size: 14px; overflow-wrap: anywhere; }
+.cleanable input { width: 18px; height: 18px; accent-color: var(--primary); }
 #place { display: flex; gap: 8px; }
 #place input { flex: 1; }
 #entries { display: grid; gap: 4px; max-height: 46vh; margin-top: 12px; overflow-y: auto; }

@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 
 use crate::availability::on_the_clock;
 use crate::candidates::{self, Candidate, Candidates};
+use crate::cleaning;
 use crate::desktop;
 use crate::job::Manifest;
 use crate::job_settings::{self, JobSettings};
@@ -27,10 +28,11 @@ use crate::naming;
 use crate::net::{self, NodeId, fingerprint, line};
 use crate::new_job;
 use crate::node::Node;
+use crate::notes::{self, NoteChanges};
 use crate::own_command;
 use crate::precedence;
 use crate::progress::End;
-use crate::quantity::Alone;
+use crate::quantity::{Alone, Size};
 use crate::ranking;
 use crate::recipe::{self, Comparison};
 use crate::settings::{Changes, Settings};
@@ -61,6 +63,22 @@ pub enum Request {
         first: bool,
     },
     ShowJobs,
+    /// Show only those that have all these words in their name, settings, note and so on.
+    FindJobs {
+        words: String,
+    },
+    /// Change what our owner has written about a job, if anything is to be changed, and show
+    /// it.
+    Annotate {
+        job: u32,
+        changes: NoteChanges,
+    },
+    /// Delete the results of these jobs to free space, except for their metrics. Unless our
+    /// owner is sure, only say how much space they take. Without jobs, do so for all.
+    Clean {
+        jobs: Vec<u32>,
+        is_sure: bool,
+    },
     Cancel {
         job: u32,
     },
@@ -193,7 +211,10 @@ pub async fn carry_out(
         Request::ShowCandidates { manifest, units, first } => {
             show_candidates(node, &manifest, units, first).await?
         }
-        Request::ShowJobs => show_jobs(node),
+        Request::ShowJobs => show_jobs(node, ""),
+        Request::FindJobs { words } => show_jobs(node, &words),
+        Request::Annotate { job, changes } => annotate(node, job, &changes)?,
+        Request::Clean { jobs, is_sure } => clean(node, &jobs, is_sure).await?,
         Request::Cancel { job } => cancel(node, job).await?,
         Request::Resume { job, on, units, follow } => {
             let only_on = on.map(|on| naming::find_workers(node, &on)).transpose()?;
@@ -344,10 +365,14 @@ async fn show_until_the_end(job: &jobs::Job, listener: &mpsc::Sender<String>) ->
     }
 }
 
-fn show_jobs(node: &Node) -> Vec<String> {
-    let jobs = node.jobs.list();
+fn show_jobs(node: &Node, search: &str) -> Vec<String> {
+    let mut jobs = node.jobs.list();
     if jobs.is_empty() {
         return vec!["No job was sent yet.".into()];
+    }
+    jobs.retain(|job| notes::is_found(job, search));
+    if jobs.is_empty() {
+        return vec![format!("No job has \"{search}\" in its name, settings, note or state.")];
     }
     let below = |text: String| format!("{:26}{text}", "");
     let show = |job: &Arc<jobs::Job>| {
@@ -365,11 +390,15 @@ fn show_jobs(node: &Node) -> Vec<String> {
         let best = best.map(|best| below(format!("best: {best}")));
         let settings = job_settings::describe(&job.manifest.settings);
         let settings = (!settings.is_empty()).then(|| below(format!("with {settings}")));
+        let note = Some(job.note().in_words()).filter(|note| !note.is_empty());
+        let note = note.map(|note| below(format!("note: {note}")));
+        let cleaned =
+            job.is_cleaned().then(|| below("its results were deleted to free space".into()));
         // A job that has left no results may still have said something.
         let mut places = [job.results.clone(), log::place(&job.results)].into_iter();
         let place = places.find(|place| place.exists());
         let place = place.map(|place| below(place.display().to_string()));
-        [Some(title), settings, chosen, best, place].into_iter().flatten()
+        [Some(title), note, settings, chosen, best, cleaned, place].into_iter().flatten()
     };
     let mut lines: Vec<String> = jobs.iter().flat_map(show).collect();
     lines.extend(leaving::what_to_expect(node).map(|what| format!("\n{what}")));
@@ -380,6 +409,52 @@ fn show_jobs(node: &Node) -> Vec<String> {
         );
     }
     lines
+}
+
+fn annotate(node: &Node, job: u32, changes: &NoteChanges) -> Result<Vec<String>> {
+    let job = node.jobs.annotate(job, changes)?;
+    let (number, name, note) = (job.number, &job.manifest.job.name, job.note());
+    let what = if note.is_empty() { "has no note".into() } else { note.in_words() };
+    Ok(vec![format!("Job {number}, {name}: {what}")])
+}
+
+/// Deletes the results of these jobs, or shows how much space they take.
+async fn clean(node: &Node, chosen: &[u32], is_sure: bool) -> Result<Vec<String>> {
+    let mut all = cleaning::find(node).await?;
+    if !chosen.is_empty() {
+        for number in chosen {
+            let (job, jobs) = (node.jobs.find(*number)?, node.jobs.list());
+            if let Some(reason) = cleaning::why_they_stay(&job, &jobs, &node.jobs.keepers) {
+                bail!("the results of job {number} have to stay: {reason}");
+            }
+        }
+        all.retain(|job| chosen.contains(&job.number));
+    }
+    if all.is_empty() {
+        return Ok(vec!["There is nothing to delete.".into()]);
+    }
+    let size = Size(all.iter().map(|job| job.bytes).sum()).in_words();
+    if is_sure {
+        ensure!(!chosen.is_empty(), "say which jobs: \"mulo clean\" shows them");
+        for job in &all {
+            cleaning::clean(node, job.number).await?;
+        }
+        return Ok(vec![format!("{size} are free again.")]);
+    }
+    let show = |job: &cleaning::Cleanable| {
+        let more = [&job.state, &job.settings, &job.note];
+        let more = more.into_iter().filter(|text| !text.is_empty()).cloned().collect::<Vec<_>>();
+        format!("{:>3}  {:<20} {:>8}  {}", job.number, job.name, job.size, more.join(", "))
+    };
+    let numbers = all.iter().map(|job| job.number.to_string()).collect::<Vec<_>>().join(" ");
+    let mut lines: Vec<String> = all.iter().map(show).collect();
+    lines.push(format!("\nThe results of these jobs take {size}. Nothing is deleted yet."));
+    lines.push(format!(
+        "To delete them, run \"mulo clean {numbers} --yes\". This cannot be undone."
+    ));
+    lines.push("Their metrics, logs and recipes stay, but they cannot be resumed any more.".into());
+    lines.push("To keep those of a job, run \"mulo note NUMBER --keep\".".into());
+    Ok(lines)
 }
 
 async fn cancel(node: &Node, job: u32) -> Result<Vec<String>> {

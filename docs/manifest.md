@@ -417,6 +417,41 @@ and what you had changed, compare [their metrics](#its-metrics).
 The jobs that [use what this one leaves](#what-other-jobs-have-made) take it
 from the last attempt, unless you write there which folder they should use.
 
+## How to find it again
+
+After a few weeks there are many jobs, and a number says little. Write down why you
+have sent one, and give it labels that several jobs can share:
+
+    mulo note 12 "a deeper network" --label "new data"
+
+`mulo jobs new data` then shows only the jobs with all these words in their name,
+manifest, [settings](#its-settings), note or state. In the page, use the button
+Note, and the field above the list. Press a label to see all the jobs that have it.
+
+Mulo remembers the last 50 jobs, and all those with a note, for as long as you
+like.
+
+## How to free space
+
+Every attempt keeps its results, and networks are large. To see how much space each
+job takes, run `mulo clean`, or press "Free space" in the page:
+
+    $ mulo clean
+      3  unet-train              1.2 GB  done
+      4  unet-train              1.2 GB  done after 14 of 40 rounds
+
+Nothing is deleted before you say which ones, as in `mulo clean 3 4 --yes`. This
+cannot be undone.
+
+- **These stay**: [the metrics](#its-metrics), so you can still compare the job with
+  others, the log, [the recipe](#its-recipe), and whatever you have added to the
+  folder. With the recipe you can make the same results again.
+- **The job cannot go on any more**, because its last state is gone.
+- **To keep the results of a job**, run `mulo note 12 --keep`. Those of a job that is
+  running, or that another one needs, are never deleted either.
+- **Of the jobs that Mulo no longer remembers**, you have to delete the folders
+  yourself.
+
 ## Its recipe
 
 You will go on changing your scripts, and months later you may wonder how you

@@ -543,6 +543,7 @@ the metrics of a job, alone or next to those of a few others,
 [metrics.js](../page/metrics.js) asks for them too, and for what differs between
 their recipes. [chart.js](../page/chart.js) draws the metrics that change, and
 [ranking.js](../page/ranking.js) shows all attempts at a job.
+[archive.js](../page/archive.js) has the search, the notes and the way to free space.
 
 **Only the owner may use it**, because it can do all that the owner can, and a
 browser also opens the pages of strangers. [access.rs](../src/page/access.rs)
@@ -583,6 +584,18 @@ node starts again, it first removes the containers that carry its label. Docker
 may still be creating one that the node asked for just before the crash. That is
 why the node goes on looking for a minute, and why a second label tells the
 containers of a crash from those of now.
+
+## Old jobs
+
+What our owner writes about a job is in [notes.rs](../src/notes.rs), which also looks
+for the jobs with certain words. The node does the search for the page too, so both
+find the same.
+
+[cleaning.rs](../src/cleaning.rs) frees the space that results take. Before it deletes
+anything, `give_up_results` in `jobs.rs` makes sure that nobody needs them, and tells
+the diary that the job cannot go on any more. From then on no other job can begin to
+use them. It only deletes what `saving.rs` has written, file by file, because our owner
+may have put something else in the same folder.
 
 ## Going on after a stop
 
@@ -655,7 +668,7 @@ this folder while it runs, so there is never a second one.
 | `identity.key` | The secret key that proves who this node is |
 | `settings.toml` | What the owner lends |
 | `ledger.sqlite` | The nodes that the owner trusts, how to wake them, how reliable they have been, the credit of each, and the receipts that this node has signed |
-| `jobs.sqlite` | The diary: the last 50 jobs, how far each of them has got, and the last that it said |
+| `jobs.sqlite` | The diary: the last 50 jobs and those with a note, how far each of them has got, and the last that it said |
 | `errands.sqlite` | The notebook: the trainings that others have left here, and what they have not collected yet |
 | `files/` | The store. What nobody needs any more is deleted after a week, and when it is full, the files used least recently |
 | `units/` | The inputs of the units that are running |

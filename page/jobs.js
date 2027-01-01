@@ -1,5 +1,6 @@
 // The section with the jobs that our owner has sent.
 
+import { noteOf, writeNote } from "./archive.js";
 import { button, find, make, show, tell } from "./draw.js";
 import { metricsOf, showMetrics } from "./metrics.js";
 import { rankingOf, showRanking } from "./ranking.js";
@@ -19,10 +20,12 @@ export function wantedLines() {
 }
 
 export function showJobs(status) {
-  const cards = status.jobs.map((job) => card(job, status));
-  const none = make("p", { class: "card soft" },
-    "No job was sent yet. ",
-    make("a", { href: "#send" }, "Send one"));
+  const hasJobs = status.jobs.length > 0;
+  const cards = status.jobs.filter((job) => job.is_found).map((job) => card(job, status));
+  const none = make("p", { class: "card soft" }, ...(hasJobs
+    ? ["No job has all these words in its name, settings, note or state."]
+    : ["No job was sent yet. ", make("a", { href: "#send" }, "Send one")]));
+  find("archive").hidden = !hasJobs;
   show(find("job-list"), ...(cards.length ? cards : [none]));
   find("leaving").textContent = status.leaving ?? "";
   find("leaving").hidden = !status.leaving;
@@ -38,6 +41,7 @@ function card(job, status) {
         make("b", {}, job.name),
         make("p", { class: job.has_failed ? "bad" : "soft" }, describe(job))),
       mainButton),
+    ...noteOf(job),
     grid(job),
     job.best && make("p", {}, `Best: ${job.best}`),
     ...(opened === job.number ? lastLines(job) : [make("p", {}, job.last_line)]),
@@ -75,7 +79,8 @@ function lastLines({ lines, log }) {
 function buttons(job, status) {
   const openResults = (look) => job.results &&
     button("Open results", () => command({ OpenResults: { job: job.number } }), look);
-  const details = [watchJob(job), showLines(job), showMetrics(job), showRanking(job, status)];
+  const details = [watchJob(job), showLines(job), showMetrics(job), showRanking(job, status),
+    writeNote(job)];
   if (job.is_running) {
     return [
       button("Cancel", () => cancel(job), "text bad"),
@@ -84,6 +89,7 @@ function buttons(job, status) {
       job.could_come_first && button("Put first", () => putFirst(job), "text"),
     ];
   }
+  if (job.is_cleaned) return [undefined, ...details, openResults("text")];
   if (job.is_done) return [openResults(), ...details, job.rounds && addRounds(job, status)];
   return [
     button("Resume", () => resume(job)),

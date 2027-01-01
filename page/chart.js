@@ -1,13 +1,15 @@
-// Draws how a number changes from round to round, in one job or in two. Each
-// chart has only one number, and the table below the charts has the exact values.
+// Draws how a number changes from round to round, in one job or in a few.
+// Each chart has only one number, and the table below the charts has the exact values.
 
 import { draw, make, writeNumber } from "./draw.js";
 
 // A chart is 300 wide and 150 high, and grows with the page. The lines stay
 // between these, and the texts are around them.
 const [LEFT, RIGHT, TOP, BOTTOM] = [64, 290, 32, 122];
-/** With two lines, what there is to say about a round takes one more row. */
+/** With several lines, what there is to say about a round takes one more row. */
 const HEIGHT_OF_A_ROW = 14;
+/** That row has room for five values this far from each other. */
+const WIDTH_OF_A_VALUE = 60;
 
 /**
  * Draws a line through the average of each round. Every line has a `look`, which
@@ -18,7 +20,7 @@ const HEIGHT_OF_A_ROW = 14;
 export function chart(name, lines) {
   const rounds = lines.flatMap((line) => line.rounds);
   const curves = lines.map(({ look, rounds }) => ({ look, points: averagesOf(rounds) }));
-  // The dots of two lines would be hard to tell apart. The only unit of a round
+  // The dots of several lines would be hard to tell apart. The only unit of a round
   // is where the line goes, so it needs none.
   const isAlone = lines.length === 1;
   const withDots = isAlone ? rounds.filter(({ values }) => values.length > 1) : [];
@@ -45,7 +47,7 @@ export function chart(name, lines) {
       draw("text", { class: "below", x: LEFT, y: 142 }, String(first)),
       draw("text", { class: "below", x: RIGHT, y: 142 }, String(last)),
       draw("path", { class: `dots ${lines[0].look}`, d: dots(withDots, x, y) }),
-      // The first line matters most, so it goes over the other.
+      // The first line matters most, so it goes over the others.
       ...curves.map(({ look, points }) =>
         draw("path", { class: `line ${look}`, d: line(points, x, y) })).reverse(),
       ...roundsToMark.map((round) => mark(round, curves, { x, y, top, width }))));
@@ -77,18 +79,18 @@ function mark(round, curves, { x, y, top, width }) {
     ...describe(round, values));
 }
 
-/** With two lines, each value has the colour of its own next to it. */
+/** With several lines, each value has the colour of its own next to it. */
 function describe(round, values) {
   const text = (words, x, row) => draw("text", { x, y: 14 + row * HEIGHT_OF_A_ROW }, words);
   if (values.length === 1) {
     return [text(`round ${round}: ${writeNumber(values[0].value)}`, RIGHT, 0)];
   }
-  const ends = [RIGHT - 80, RIGHT];
+  const end = (index) => RIGHT - WIDTH_OF_A_VALUE * (values.length - 1 - index);
   return [
     text(`round ${round}`, RIGHT, 0),
     ...values.flatMap(({ look, value }, index) => [
-      text(value === undefined ? "–" : writeNumber(value), ends[index] - 12, 1),
-      point(look, ends[index] - 4, 10 + HEIGHT_OF_A_ROW),
+      text(value === undefined ? "–" : writeNumber(value), end(index) - 12, 1),
+      point(look, end(index) - 4, 10 + HEIGHT_OF_A_ROW),
     ]),
   ];
 }

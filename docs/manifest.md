@@ -238,8 +238,8 @@ it says what you have changed, as far as [their recipes](#its-recipe) tell:
       seed: 2 instead of 1
       code/unet.py has changed
 
-In the page, choose the other job next to "Compare with". Its lines then appear
-in the same charts.
+In the page, choose up to four other jobs next to "Compare with". Their lines then
+appear in the same charts, each in a colour of its own.
 
 - **The names are yours.** A value can be a number or a short text. Lists are
   left out.

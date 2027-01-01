@@ -539,9 +539,9 @@ Some of what the page shows takes longer to find out, so it asks for it only whi
 our owner is looking. In the cards from which they choose where a job goes, in
 [where.js](../page/where.js), `candidates.rs` says what each machine could do, and
 [statistics.js](../page/statistics.js) how busy it is. If our owner wants to see
-the metrics of a job, alone or next to those of another,
+the metrics of a job, alone or next to those of a few others,
 [metrics.js](../page/metrics.js) asks for them too, and for what differs between
-the two recipes. [chart.js](../page/chart.js) draws the metrics that change, and
+their recipes. [chart.js](../page/chart.js) draws the metrics that change, and
 [ranking.js](../page/ranking.js) shows all attempts at a job.
 
 **Only the owner may use it**, because it can do all that the owner can, and a

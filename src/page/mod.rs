@@ -9,7 +9,7 @@ use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::extract::{Query, Request, State};
 use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderValue,
@@ -187,16 +187,25 @@ async fn show_candidates(
 #[derive(Deserialize)]
 struct Chosen {
     job: u32,
-    /// Another one, to compare it with.
-    other: Option<u32>,
+    /// Those to compare it with, such as "12,13".
+    #[serde(default)]
+    others: String,
+}
+
+impl Chosen {
+    /// The job itself comes first.
+    fn all(&self) -> Result<Vec<u32>, Refusal> {
+        let others = self.others.split(',').filter(|number| !number.is_empty());
+        let read = |number: &str| number.parse().with_context(|| format!("\"{number}\" is no job"));
+        iter::once(Ok(self.job)).chain(others.map(read)).collect::<Result<_>>().map_err(refuse)
+    }
 }
 
 async fn show_metrics(
     State(node): State<Arc<Node>>,
     Query(chosen): Query<Chosen>,
 ) -> Result<Json<Table>, Refusal> {
-    let jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
-    commands::metrics_of(&node, &jobs).await.map(Json).map_err(refuse)
+    commands::metrics_of(&node, &chosen.all()?).await.map(Json).map_err(refuse)
 }
 
 /// All attempts at the same job as this one, the best first.
@@ -242,12 +251,12 @@ async fn show_screen(
     Ok(Json(News { lines, unfinished: update.unfinished, id: screen.id, seen }))
 }
 
-/// What changes from the earlier of two jobs to the later one.
+/// What changes from each of these jobs to the next that was sent.
 async fn compare_recipes(
     State(node): State<Arc<Node>>,
     Query(chosen): Query<Chosen>,
 ) -> Result<Json<Vec<Comparison>>, Refusal> {
-    let mut jobs: Vec<u32> = iter::once(chosen.job).chain(chosen.other).collect();
+    let mut jobs = chosen.all()?;
     jobs.sort_unstable();
     commands::compare_recipes(&node, &jobs).await.map(Json).map_err(refuse)
 }

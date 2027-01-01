@@ -14,9 +14,13 @@
   --soft: light-dark(#3f4948, #bec9c8);
   --line: light-dark(#a9b8b7, #465353);
   --bad: light-dark(#ba1a1a, #ffb4ab);
-  /* Next to the primary one in a chart. People who see colours differently can
-     tell them apart too. */
-  --second: light-dark(#c8500a, #f28a4d);
+  /* The lines of a chart. People who see colours differently can tell them apart too, each
+     from every other. */
+  --first: light-dark(#1b917a, #24ab7e);
+  --second: light-dark(#ce5d1e, #f3680f);
+  --third: light-dark(#4c31b1, #a181ef);
+  --fourth: light-dark(#8f144c, #a64f84);
+  --fifth: light-dark(#1881f1, #256ad9);
   /* The terminal is always dark, because programs choose their colours for that. These are
      the 16 that have a name: black, red, green, yellow, blue, magenta, cyan and white, and
      then the bright ones. */
@@ -135,6 +139,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .options { display: flex; flex-wrap: wrap; gap: 8px; }
 .options button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--ink); font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
+.options button:disabled { opacity: 0.5; cursor: default; }
 .options button[aria-pressed="true"] { border-color: transparent; background: var(--primary); color: var(--on-primary); }
 /* What each machine could do for a job. Our owner can press any of them. */
 .places { display: grid; gap: 8px; }
@@ -177,10 +182,14 @@ dd > button { display: block; min-height: 0; padding: 0; font-weight: 400; white
 .charts p { grid-column: 1 / -1; }
 .metrics .options { align-items: center; }
 .metrics ul { margin: 6px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
-.legend { display: flex; gap: 18px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; }
 .legend span::before { content: ""; display: inline-block; width: 18px; margin-right: 7px; border-top: 2px solid var(--primary); vertical-align: middle; }
-/* All that is about the second of two jobs. */
+/* All that is about one of the jobs in a chart. */
+.first { --primary: var(--first); }
 .second { --primary: var(--second); }
+.third { --primary: var(--third); }
+.fourth { --primary: var(--fourth); }
+.fifth { --primary: var(--fifth); }
 figure { position: relative; max-width: 340px; margin: 0; }
 figcaption { position: absolute; max-width: 50%; overflow: hidden; font-weight: 500; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
 figure svg { display: block; overflow: visible; stroke-width: 1; }

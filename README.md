@@ -157,7 +157,7 @@ programs, or run:
 The node opens a page in your browser. There you choose how much to lend, make
 jobs, send them, watch what their scripts print, and answer the machines that
 would like to share with yours. While a network trains, the page draws how its
-metrics change from round to round, next to those of another training if you
+metrics change from round to round, next to those of other trainings if you
 like. It only works on this computer, and only for you.
 
 ![Choosing how much of the laptop to lend](docs/page-lend.png)

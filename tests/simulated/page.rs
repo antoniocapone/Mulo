@@ -189,20 +189,23 @@ async fn our_owner_sees_how_well_a_training_is_going() {
 }
 
 #[tokio::test]
-async fn our_owner_sees_every_round_of_two_jobs_next_to_each_other() {
+async fn our_owner_sees_every_round_of_several_jobs_next_to_each_other() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
-    for _ in 0..2 {
+    for _ in 0..3 {
         laptop.submit(TRAINING).await.unwrap();
     }
-    let metrics = page.ask("/metrics?job=2&other=1").await;
+    let metrics = page.ask("/metrics?job=2&others=3,1").await;
     let rows = metrics["rows"].as_array().unwrap();
     let places: Vec<_> = rows.iter().map(|row| json!([row["job"], row["round"]])).collect();
-    let [first, second] = [1, 2].map(|job| [0, 0, 1, 1].map(|round| json!([job, round])));
-    assert_eq!(places, [second, first].concat());
+    let expected = [2, 3, 1].map(|job| [0, 0, 1, 1].map(|round| json!([job, round])));
+    assert_eq!(places, expected.concat());
 
-    let error = page.send("GET", "/metrics?job=2&other=9", "").await.unwrap_err();
-    assert!(error.contains("there is no job 9"), "{error}");
+    for (others, problem) in [("9", "there is no job 9"), ("1,x", "\"x\" is no job")] {
+        let address = format!("/metrics?job=2&others={others}");
+        let error = page.send("GET", &address, "").await.unwrap_err();
+        assert!(error.contains(problem), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -224,15 +227,20 @@ async fn the_page_says_which_jobs_another_one_has_to_wait_for() {
 }
 
 #[tokio::test]
-async fn the_page_says_what_the_later_of_two_jobs_does_otherwise() {
+async fn the_page_says_what_each_job_does_otherwise_than_the_one_before() {
     let laptop = Machine::named("laptop").start().await;
     let page = Browser::open(&laptop).await;
-    for work in [TRAINING.work.to_owned(), TRAINING.work.replace("rounds = 2", "rounds = 1")] {
+    for rounds in ["rounds = 2", "rounds = 1", "rounds = 3"] {
+        let work = TRAINING.work.replace("rounds = 2", rounds);
         laptop.submit(Job { work: &work, ..TRAINING }).await.unwrap();
     }
-    let title = "What changes from job 1 to job 2:";
-    let expected = json!([{"title": title, "changes": ["rounds: 1 instead of 2"]}]);
-    for address in ["/comparison?job=2&other=1", "/comparison?job=1&other=2"] {
+    let change = |from, to, change| {
+        let title = format!("What changes from job {from} to job {to}:");
+        json!({"title": title, "changes": [change]})
+    };
+    let (second, third) = ("rounds: 1 instead of 2", "rounds: 3 instead of 1");
+    let expected = json!([change(1, 2, second), change(2, 3, third)]);
+    for address in ["/comparison?job=2&others=1,3", "/comparison?job=3&others=2,1"] {
         assert_eq!(page.ask(address).await, expected);
     }
     assert_eq!(page.ask("/comparison?job=2").await, json!([]));

@@ -1,4 +1,4 @@
-//! Which machines go on with our trainings while we are away.
+//! Which machines go on with our jobs while we are away.
 //!
 //! Whoever gets a round of a training also gets the instructions for those that follow. And
 //! `entrusting.rs` leaves them where a training waits for its turn. So that machine keeps
@@ -29,6 +29,10 @@ pub struct Keeper {
     pub name: String,
     /// When it got its first round, or was about to.
     pub since: DateTime<Utc>,
+    /// It has got the job before all inputs were there, because it makes the others itself.
+    /// So they may turn out to be different from ours.
+    #[serde(default)]
+    pub makes_inputs: bool,
     /// Whether it has all that it needs to go on by itself.
     #[serde(skip)]
     pub is_ready: bool,
@@ -73,6 +77,15 @@ impl Keepers {
     /// A machine is about to get a round of a job, and calls it by this name. From now on it
     /// keeps the job, and nobody else does.
     pub fn entrust(&self, job: u32, worker: NodeId, name: &str) -> Result<()> {
+        self.entrust_as(job, worker, name, false)
+    }
+
+    /// The same for a job that has to wait for others, which this machine does too.
+    pub fn entrust_before_its_time(&self, job: u32, worker: NodeId, name: &str) -> Result<()> {
+        self.entrust_as(job, worker, name, true)
+    }
+
+    fn entrust_as(&self, job: u32, worker: NodeId, name: &str, makes_inputs: bool) -> Result<()> {
         let known_at = Some(Instant::now());
         let before = self.of(job).filter(|keeper| keeper.worker == worker && keeper.name == name);
         let is_new = before.is_none();
@@ -80,6 +93,7 @@ impl Keepers {
             worker,
             name: name.to_owned(),
             since: Utc::now(),
+            makes_inputs,
             is_ready: false,
             known_at,
             is_given_up: false,

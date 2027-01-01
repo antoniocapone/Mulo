@@ -139,7 +139,7 @@ async fn a_unit_that_someone_is_repeating_does_not_start_again_when_its_machine_
     wait_until("the laptop to repeat it", is_repeating).await;
     pc.pull_the_plug();
     let job = laptop.wait_for(job.number).await.unwrap();
-    assert!(job.has_shown("pc failed to do unit 0"), "{:?}", job.lines);
+    assert!(job.has_shown("pc is out of reach"), "{:?}", job.lines);
     assert_eq!(job.times_shown("unit 0 on laptop: repeating it"), 1);
     assert_eq!(job.units_started_on("laptop"), 0);
 }

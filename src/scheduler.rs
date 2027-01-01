@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::audit::{self, Audit, Opinion, Verdict};
 use crate::dispatcher::{Choice, Place, Rest, Seat};
-use crate::entrusting::Entrusting;
+use crate::entrusting::{self, Entrusting};
 use crate::errands::Instructions;
 use crate::forecast::{self, Rounds};
 use crate::job::{Work, WorkUnit};
@@ -58,7 +58,7 @@ pub struct Scheduler {
     team: Team,
     /// Only a whole job uses it, to find out where it goes.
     seat: Seat,
-    /// Only a whole training uses it, if it has to wait for its turn elsewhere.
+    /// Only a whole job uses it too, if it has to wait for its turn elsewhere.
     entrusting: Entrusting,
     /// Looks for mistakes while the job waits for its first turn.
     rehearsal: Rehearsal,
@@ -181,7 +181,8 @@ impl Scheduler {
             }
             if current.is_whole {
                 self.find_a_place(&mut current);
-                self.entrusting.wait_on(self.where_it_waits(&current), &current.units)?;
+                let worker = self.where_it_waits(&current);
+                self.entrusting.wait_on(worker, &current.units, &self.results)?;
             }
             let is_waiting = done_by.is_empty()
                 && self.has_only_waited(&current)
@@ -229,8 +230,9 @@ impl Scheduler {
     fn must_ask_keeper(&self, current: &CurrentRound) -> bool {
         let (keepers, network) = (&self.node.jobs.keepers, &self.node.network);
         let Some(keeper) = keepers.ahead_with(self.job.number, network) else { return false };
-        // We hear about its run soon, even if only that it is out of reach.
-        let is_running = current.round.runs().any(|run| run.worker == keeper.worker);
+        // We hear about its run soon, even if only that it is out of reach. And if another
+        // machine is repeating it, that one may as well come to the end.
+        let is_running = current.round.runs().next().is_some();
         let is_expected = !keeper.is_given_up || network.connected().contains(&keeper.worker);
         // The same goes for a training that is on its way there.
         let is_under_way = is_running || self.entrusting.is_sending();
@@ -251,15 +253,14 @@ impl Scheduler {
         }
     }
 
-    /// The machine where a training waits for its turn, if it could go on there without us,
+    /// The machine where a whole job waits for its turn, if it could go on there without us,
     /// and does not have all that it needs yet.
     fn where_it_waits(&self, current: &CurrentRound) -> Option<NodeId> {
         let machine = current.place.as_ref()?.machine;
         let can_go_on = matches!(self.node.network.time_alone_on(machine), Some(Alone::For(_)));
         let keeper = self.node.jobs.keepers.of(self.job.number);
         let is_there = keeper.is_some_and(|keeper| keeper.worker == machine && keeper.is_ready);
-        let is_training = self.job.manifest.state().is_some();
-        let is_wanted = is_training && machine != self.node.id && can_go_on && !is_there;
+        let is_wanted = machine != self.node.id && can_go_on && !is_there;
         (is_wanted && current.is_idle()).then_some(machine)
     }
 
@@ -459,7 +460,7 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Whoever starts a round of a whole training keeps it from now on. Returns how it goes
+    /// Whoever starts a round of a whole job keeps it from now on. Returns how it goes
     /// on without us. If it does not, because it is this node itself or its owner does not
     /// want this, nobody keeps the training.
     fn entrust_to(&self, worker: NodeId, current: &CurrentRound) -> Result<Option<Instructions>> {
@@ -468,12 +469,12 @@ impl Scheduler {
         // the instructions.
         let can_go_on = self.node.network.time_alone_on(worker) != Some(Alone::Never);
         let is_possible = current.is_whole && worker != self.node.id && can_go_on;
-        let instructions = Instructions::of(&self.job).filter(|_| is_possible);
-        match &instructions {
-            Some(_) => keepers.entrust(job, worker, current.units.name())?,
-            None => keepers.dismiss(job)?,
+        if !is_possible {
+            keepers.dismiss(job)?;
+            return Ok(None);
         }
-        Ok(instructions)
+        keepers.entrust(job, worker, current.units.name())?;
+        entrusting::instructions_for(&self.node, &self.job, &self.results).map(Some)
     }
 
     /// If this machine keeps the training, it no longer does.
@@ -560,6 +561,8 @@ impl Scheduler {
         self.tell(format!("{name} is out of reach, but it can go on with this job by itself"));
         self.node.jobs.keepers.lose_sight(self.job.number, worker);
         current.round.stopped(unit, worker);
+        // Whoever is repeating the unit has nobody to agree with for now.
+        current.audit.withdraw(unit, worker);
     }
 
     /// A worker has done what went wrong elsewhere, so it was the fault of the other

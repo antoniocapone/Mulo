@@ -575,8 +575,8 @@ pub async fn answer(node: &Arc<Node>, other: NodeId, mut conversation: Conversat
         Message::AskForOffer(needs) => offers::show_ours(node, other, &needs, conversation).await,
         Message::LeaveErrand(unit) => entrusting::receive(node, other, *unit, conversation).await,
         Message::ShowErrands => unwanted::hear_theirs(node, other, conversation).await,
-        Message::Collect { job, from } => {
-            collecting::give(node, other, &job, from, conversation).await
+        Message::Collect { job, from, files } => {
+            collecting::give(node, other, &job, from, files, conversation).await
         }
         _ => bail!("it said something out of place"),
     }

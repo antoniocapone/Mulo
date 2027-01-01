@@ -94,9 +94,15 @@ pub enum Message {
     LeaveErrand(Box<WorkUnit>),
     /// Worker: I have them all, and I will.
     ErrandKept,
-    /// Requester: what have you done of this training since I went away? I have all the
-    /// rounds before this one.
-    Collect { job: String, from: u32 },
+    /// Requester: what have you done of this job since I went away? I have all the rounds
+    /// before this one, or units if it has no rounds. If you have taken its inputs from
+    /// other jobs of mine, it has to be these `files` that it began with.
+    Collect {
+        job: String,
+        from: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<FileHash>,
+    },
     /// Worker: this round is running on this machine, and you can follow it as usual.
     StillRunning { round: u32, machine: MachineInfo },
     /// Worker: these rounds are done, and you can ask for the files of one after the other.

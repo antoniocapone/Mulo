@@ -177,6 +177,27 @@ As long as the requester is there, nothing else changes: it still asks for a tur
 says `Run`. If it is gone, the worker begins by itself. If the files do not fit beside
 those of the trainings that are there already, the worker says `NoRoom`.
 
+A job without rounds is left in the same way. Its instructions have no `state`, and its
+`rounds` are its units. They come from the worker one after the other, and `divide` says
+which files each of them gets.
+
+A job may also need what another job makes, which the same worker keeps. Then some of its
+files are not there yet, and the instructions say where they will come from:
+
+    "errand": {"rounds": 4, "divide": ["pictures/*"],
+               "awaited": [{"input": "network", "made_by": "unet-train-5d1c9a02",
+                            "wanted": "best"}]}
+
+The worker begins it only when the other one is done and nothing has gone wrong. It takes
+the files from the folder `best` of those results, as if they were on the disk of the
+requester. The best round may have been done before, on another machine. So as long as
+someone waits for a training, its own instructions bring the `best` state so far.
+
+When the requester is back, it may not accept what the first job has made, or have
+changed something. So in `Collect {job, from, files}` it gives a fingerprint of the files
+that the job has to begin with, which [awaited.rs](../src/awaited.rs) makes. If the worker
+has begun with others, it says `Refuse`, and the job starts again.
+
 The two may disagree about what is still to do. A job may have been cancelled, or gone
 on elsewhere, while they could not talk. And only the requester knows which of its
 trainings comes first. So it asks as soon as they are connected, and every time that

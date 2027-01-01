@@ -34,6 +34,7 @@ const TABLES: &str = "
         precedence TEXT,         -- those with a larger one come first
         divided  TEXT,           -- how its units share the data, if they do
         files    TEXT,           -- scripts and inputs, once the store has them
+        libraries TEXT,          -- those that it was left with elsewhere before its time
         state    TEXT,           -- what the last round has left
         best     TEXT,           -- the best round so far, if the job looks for it
         keeper   TEXT,           -- the machine that goes on with it while we are away, if any
@@ -53,7 +54,7 @@ const TABLES: &str = "
 
 /// Those that the first diaries did not have. They did not say how much work a unit was
 /// either.
-const LATER_COLUMNS: [&str; 10] = [
+const LATER_COLUMNS: [&str; 11] = [
     "only_on",
     "units",
     "waits_for",
@@ -64,6 +65,7 @@ const LATER_COLUMNS: [&str; 10] = [
     "precedence",
     "keeper",
     "settings",
+    "libraries",
 ];
 
 pub struct Diary {
@@ -216,7 +218,7 @@ impl Diary {
     pub fn job_has_ended(&self, job: u32, end: &End, lines: &LastLines) -> Result<()> {
         let lines: Vec<&String> = lines.iter().collect();
         self.database().execute(
-            "UPDATE jobs SET files = NULL, ended = ?, lines = ? WHERE number = ?",
+            "UPDATE jobs SET files = NULL, libraries = NULL, ended = ?, lines = ? WHERE number = ?",
             params![serde_json::to_string(end)?, serde_json::to_string(&lines)?, job],
         )?;
         Ok(())
@@ -238,6 +240,18 @@ impl Diary {
             "UPDATE jobs SET files = ? WHERE number = ?",
             params![serde_json::to_string(files)?, job],
         )?;
+        Ok(())
+    }
+
+    /// The libraries of a job that was left with another machine before it could start here.
+    /// A newer version of one of them must not make what is done there useless.
+    pub fn libraries_of(&self, job: u32) -> Result<Option<Vec<UnitFile>>> {
+        self.read("SELECT libraries FROM jobs WHERE number = ?", job)
+    }
+
+    pub fn remember_libraries(&self, job: u32, files: &[UnitFile]) -> Result<()> {
+        let query = "UPDATE jobs SET libraries = ? WHERE number = ?";
+        self.database().execute(query, params![serde_json::to_string(files)?, job])?;
         Ok(())
     }
 

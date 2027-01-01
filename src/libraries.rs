@@ -86,7 +86,11 @@ pub fn check_version(library: &str) -> Result<()> {
 
 /// Whether there is any library among the files of a unit.
 pub fn are_among(files: &[UnitFile]) -> bool {
-    files.iter().any(|file| file.path.starts_with(FOLDER))
+    files.iter().any(is_library)
+}
+
+pub fn is_library(file: &UnitFile) -> bool {
+    file.path.starts_with(FOLDER)
 }
 
 /// The libraries among the files of a job, each with its exact version, such as

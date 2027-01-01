@@ -67,7 +67,8 @@ recipes of two jobs, for whoever compares them.
 
 **3. The job becomes units, and the scheduler runs them.**
 [submit.rs](../src/submit.rs) begins the job, and
-[training.rs](../src/training.rs) goes through its rounds, one after the other.
+[training.rs](../src/training.rs) goes through its rounds, one after the other. If it has
+none, [mapping.rs](../src/mapping.rs) has its units done.
 [units.rs](../src/units.rs) splits a round into its units, and divides the data
 among them if the manifest says so. `run_round` in
 [scheduler.rs](../src/scheduler.rs) is the heart of the program: it hands out
@@ -197,16 +198,17 @@ are left out, and all the rest stays as it is.
 
 ## Going on without the requester
 
-A whole training goes on even if whoever sent it is switched off. As long as the
+A whole job goes on even if whoever sent it is switched off. As long as the
 requester is there, it decides about every round, as above. The rest only begins when
 the two lose sight of each other.
 
 **On the worker's side:**
 
 1. With each round come the instructions for those that follow. `begin` in
-   [errands.rs](../src/errands.rs) keeps them as an errand. A training that waits for its
-   turn comes before its first round, through `receive` in
-   [entrusting.rs](../src/entrusting.rs).
+   [errands.rs](../src/errands.rs) keeps them as an errand. A job that waits for its turn
+   comes before its first round, through `receive` in
+   [entrusting.rs](../src/entrusting.rs). If a job has no rounds, its units take their
+   place here, one after the other.
 2. The unit runs in [running.rs](../src/running.rs), apart from the conversation about
    it. So `worker.rs` can lose the conversation without stopping the unit. It stops it if
    the requester closes the conversation, because then it no longer wants the unit.
@@ -217,6 +219,8 @@ the two lose sight of each other.
    two of them would take turns.
    It ends the training in the same cases as the requester would, with the same code in
    `best.rs`. It also ends when our owner no longer wants to work for someone who is away.
+   An errand may need what another one leaves. Then `take_from_others` waits until that
+   one has gone well, and [awaited.rs](../src/awaited.rs) finds the files.
 4. After each of these rounds, [notebook.rs](../src/notebook.rs) writes down how far the
    training has got, once its files are safe on the disk. When the node starts again,
    `go_on` waits a moment for the requester, and then carries on from there.
@@ -228,17 +232,23 @@ the two lose sight of each other.
    the end, nothing is lost but the time that its files have travelled.
    Meanwhile [rehearsal.rs](../src/rehearsal.rs) tries it on our own machine, to find out
    whether its script has a mistake. It does this for any job that has to wait.
+   A job that still waits for the results of others is not that far yet, and has no files
+   from them. If a single machine keeps those others, [chains.rs](../src/chains.rs) leaves
+   it there too, and says which inputs come from which errand.
 2. [keepers.rs](../src/keepers.rs) knows which worker has the errand for a job, and when
    we last knew all that it had done. The diary knows the first of the two as well, so a
    node that starts again asks the right one.
-3. If we have lost sight of the keeper since then, `catch_up` in `training.rs` comes
-   before the next round is given to anyone. It waits for the keeper.
+3. If we have lost sight of the keeper since then, [catching_up.rs](../src/catching_up.rs)
+   comes before the next round is given to anyone. It waits for the keeper.
    [presence.rs](../src/net/presence.rs) works out whether it was the keeper that left or
    us, from whether this computer has slept and still has its place in the network. Only
    if it was the keeper, others go on after a minute.
 4. [collecting.rs](../src/collecting.rs) follows the round that is running there, and
    brings the results of the others. `take` in `training.rs` checks them, writes them in
-   the diary all at once, and pays for them. Only then the worker forgets them.
+   the diary all at once, and pays for them. Only then the worker forgets them. For a job
+   without rounds, `take` in [mapping.rs](../src/mapping.rs) does the same. If the job was
+   left there by `chains.rs`, it only counts if it has begun with the files that we would
+   use now.
 
 The two may disagree about what is still to do, for example because we have cancelled the
 job while the worker was away. So whenever they meet,

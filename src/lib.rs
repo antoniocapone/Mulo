@@ -47,6 +47,7 @@ pub mod forecast;
 pub mod inputs;
 pub mod jobs;
 pub mod log;
+pub mod mapping;
 pub mod metrics;
 pub mod moving;
 pub mod naming;
@@ -69,7 +70,10 @@ pub mod team;
 pub mod training;
 pub mod units;
 
-// Going on with a training while its requester is away.
+// Going on with a job while its requester is away.
+pub mod awaited;
+pub mod catching_up;
+pub mod chains;
 pub mod collecting;
 pub mod entrusting;
 pub mod errands;

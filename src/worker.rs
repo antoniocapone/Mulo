@@ -145,15 +145,16 @@ pub async fn receive_files(
     // Our owner decides about libraries, so they cannot come without a word.
     let has_said_it = unit.needs.libraries.is_some() || !libraries::are_among(&unit.files);
     ensure!(has_said_it, "{NOT_AS_ANNOUNCED}");
-    let files = match node.store.reserve(&[others, &unit.files].concat()) {
+    let needed = unit.files_to_bring();
+    let files = match node.store.reserve(&[others, &needed].concat()) {
         Err(error) if error.is::<OverTheLimit>() => {
             conversation.say(&Message::NoRoom).await?;
             return Ok(None);
         }
         files => files?,
     };
-    let _arrivals = wait_for_arrivals(node, &unit.files).await?;
-    conversation.fetch_missing(&unit.files, &node.store).await?;
+    let _arrivals = wait_for_arrivals(node, &needed).await?;
+    conversation.fetch_missing(&needed, &node.store).await?;
     Ok(Some(files))
 }
 

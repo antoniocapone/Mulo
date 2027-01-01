@@ -3,10 +3,12 @@
 //! Nothing here knows what a job computes. A work unit is a program that reads
 //! files from `/job` and `/in`, and writes files to `/out`.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::slice;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
@@ -23,7 +25,7 @@ use crate::units::{self, Division};
 
 /// This is a month of work for a machine, if each takes half a minute. With a
 /// number that is too large by mistake, the node would run out of memory.
-const MOST_UNITS: u32 = 100_000;
+pub const MOST_UNITS: u32 = 100_000;
 /// Far more than anyone writes in a manifest.
 const LARGEST_MANIFEST: Size = Size(1 << 20);
 
@@ -161,7 +163,7 @@ pub struct WorkUnit {
     pub needs: Needs,
     pub run: Vec<String>,
     pub files: Arc<[UnitFile]>,
-    /// How the training goes on if its requester is away, unless it has to wait for it.
+    /// How the job goes on if its requester is away, unless it has to wait for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub errand: Option<Instructions>,
 }
@@ -170,6 +172,14 @@ impl WorkUnit {
     /// What to call it when speaking to our owner, such as `unit 0 of unet-train-5d1c9a02`.
     pub fn describe(&self) -> String {
         format!("unit {} of {}", self.unit, printable(&self.job))
+    }
+
+    /// The files that whoever runs it has to have, with those that it may need later.
+    pub fn files_to_bring(&self) -> Cow<'_, [UnitFile]> {
+        match self.errand.as_ref().and_then(|errand| errand.best.as_ref()) {
+            None => Cow::Borrowed(&*self.files),
+            Some(best) => Cow::Owned([&*self.files, slice::from_ref(best)].concat()),
+        }
     }
 }
 
@@ -311,6 +321,28 @@ impl Manifest {
         match self.work {
             Work::Map { units, .. } | Work::Rounds { units, .. } => units,
         }
+    }
+
+    /// What a machine that does all of it does one after the other: its rounds, or else its
+    /// independent units.
+    pub fn parts(&self) -> u32 {
+        if self.has_rounds() { self.rounds() } else { self.units_per_round() }
+    }
+
+    /// What our owner calls one of those: `round 3`, or `unit 3`.
+    pub fn describe_part(&self, number: u32) -> String {
+        if self.has_rounds() { format!("round {number}") } else { format!("unit {number}") }
+    }
+
+    /// The same job without these inputs, which are not there yet.
+    pub fn without(&self, inputs: &BTreeSet<String>) -> Manifest {
+        let mut manifest = self.clone();
+        manifest.inputs.retain(|name, _| !inputs.contains(name));
+        // Nobody can divide the data before all of them are there.
+        match &mut manifest.work {
+            Work::Map { divide, .. } | Work::Rounds { divide, .. } => divide.clear(),
+        }
+        manifest
     }
 
     /// Whether one machine at a time does all of it. Otherwise it is split.
@@ -458,7 +490,7 @@ pub fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let entry_name = entry.file_name().to_string_lossy().into_owned();
-        if entry_name.starts_with('.') || entry_name == "__pycache__" {
+        if is_left_aside(&entry_name) {
             continue;
         }
         if entry.path().is_dir() {
@@ -469,6 +501,11 @@ pub fn find_files(source: &Path, name: &str) -> Result<Vec<(PathBuf, String)>> {
     }
     files.sort_by(|(_, a), (_, b)| a.cmp(b));
     Ok(files)
+}
+
+/// Hidden files, and what Python leaves next to scripts, are not for the units.
+pub fn is_left_aside(name: &str) -> bool {
+    name.starts_with('.') || name == "__pycache__"
 }
 
 /// A file that cannot be read counts nothing here: the error comes when it is

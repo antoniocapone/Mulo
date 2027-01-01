@@ -76,8 +76,8 @@ impl Reporter {
     }
 
     /// Whether this is about the round that a machine is doing of a whole training.
-    pub fn is_about(&self, round: u32, worker: NodeId) -> bool {
-        (self.round, self.worker) == (round, worker)
+    pub fn is_about(&self, unit: (u32, u32), worker: NodeId) -> bool {
+        (self.round, self.unit, self.worker) == (unit.0, unit.1, worker)
     }
 
     fn tell(&self, line: &str) {

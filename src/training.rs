@@ -4,35 +4,28 @@
 //! `scheduler.rs` hands out each of them. But the machine that keeps a whole training goes
 //! on by itself when we are away. When we are back, what it has done comes first.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use tokio::time::{Instant, sleep, sleep_until};
 
 use crate::audit::Opinion;
+use crate::awaited;
 use crate::best::{self, BestRound, Search};
-use crate::collecting::{self, Collected, Collector};
+use crate::catching_up::{CatchingUp, News};
+use crate::collecting::Collected;
 use crate::job::{UnitFile, WorkUnit};
 use crate::jobs::Job;
 use crate::keepers::Keeper;
-use crate::net;
 use crate::node::Node;
 use crate::progress::UnitState;
-use crate::quantity::TimeSpan;
 use crate::reduce;
 use crate::reporter::Reporter;
 use crate::scheduler::{self, RoundEnd, Scheduler};
-use crate::store::{Reservation, Store};
+use crate::store::{FileHash, Reservation, Store};
 use crate::units::{self, Units};
-
-/// If a machine that has our job does not come back in this time, we say what we are
-/// waiting for.
-const TIME_TO_EXPLAIN: Duration = Duration::from_secs(5);
-/// A connection that has just broken may still seem to be there for a moment.
-const TIME_TO_TRY_AGAIN: Duration = Duration::from_millis(300);
 
 pub struct Training<'a> {
     node: Arc<Node>,
@@ -48,6 +41,8 @@ pub struct Training<'a> {
     _state_kept: Option<Reservation>,
     /// How many rounds are done.
     done: u32,
+    /// Says which files the first round got.
+    first_files: FileHash,
     /// The report on a round that was running when we lost sight of its machine.
     halfway: Option<Reporter>,
 }
@@ -67,6 +62,7 @@ pub async fn run(
         job,
         scheduler,
         state_name,
+        first_files: awaited::fingerprint(&files),
         files,
         _state_kept: None,
         halfway: None,
@@ -143,115 +139,26 @@ impl Training<'_> {
     /// If the machine that keeps the training may have gone on without us, takes what it
     /// has done. Returns false if the next round is for us to hand out.
     async fn catch_up(&mut self, units: &Units) -> Result<bool> {
-        let (keepers, job) = (&self.node.jobs.keepers, self.job.number);
-        let Some(keeper) = keepers.ahead_with(job, &self.node.network) else { return Ok(false) };
-        if !self.job.may_run_on(keeper.worker) {
-            self.do_without(&keeper, "you want it elsewhere")?;
-            return Ok(false);
-        }
-        if !self.wait_for(&keeper).await {
-            // If it comes back in time, we hear about this round from the beginning.
-            self.halfway = None;
-            self.node.jobs.keepers.give_up(job);
-            return Ok(false);
-        }
-        self.scheduler.take_seat_on(keeper.worker, units).await;
-        let asked_at = Instant::now();
-        let mut collector = Collector {
-            node: &self.node,
-            job: &self.job,
-            keeper: &keeper,
-            results: &self.scheduler.results,
-            halfway: &mut self.halfway,
-        };
-        let collect = async {
-            let conversation = self.node.network.talk_to(keeper.worker).await?;
-            collector.collect(units.round(), conversation).await
-        };
-        let collected = tokio::select! {
-            collected = collect => Some(collected),
-            () = self.job.wait_until_left_out(keeper.worker) => None,
-        };
-        self.job.progress.show_nothing_running();
-        match collected {
-            None => Ok(true),
-            // One more round may be running there, so we ask again after this.
-            Some(Ok(Some(collected))) => self.take(collected, &keeper, units).await.map(|()| true),
-            Some(Ok(None)) => {
-                if units.round() == 0 {
-                    // It has only waited there, so it may still begin elsewhere.
-                    self.scheduler.give_up_seat();
-                }
-                self.node.jobs.keepers.is_known(job, asked_at);
-                Ok(false)
-            }
-            Some(Err(error)) if net::is_out_of_reach(&error) => {
-                sleep(TIME_TO_TRY_AGAIN).await;
+        match self.catching_up(units).ask().await? {
+            News::Nothing => Ok(false),
+            News::AskAgain => Ok(true),
+            News::Rounds(keeper, collected) => {
+                self.take(collected, &keeper, units).await?;
                 Ok(true)
             }
-            Some(Err(error)) if collecting::is_our_fault(&error) => {
-                let name = self.node.name_of(keeper.worker);
-                Err(error).with_context(|| {
-                    format!(
-                        "cannot save what {name} has done without us. It is still there: correct \
-                         this, and run \"mulo resume {job}\""
-                    )
-                })
-            }
-            Some(Err(error)) => self.do_without(&keeper, &format!("{error:#}")).map(|()| false),
         }
     }
 
-    /// Waits until the machine that keeps the training is here. Returns false if the job
-    /// goes on without it.
-    async fn wait_for(&self, keeper: &Keeper) -> bool {
-        let (network, worker) = (&self.node.network, keeper.worker);
-        let is_here = network.connected().contains(&worker);
-        if is_here || keeper.is_given_up {
-            return is_here;
+    fn catching_up<'a>(&'a mut self, units: &'a Units) -> CatchingUp<'a> {
+        CatchingUp {
+            node: &self.node,
+            job: &self.job,
+            scheduler: self.scheduler,
+            units,
+            done: self.done,
+            first_files: self.first_files,
+            halfway: &mut self.halfway,
         }
-        let is_the_only_one = || self.job.only_on() == BTreeSet::from([worker]);
-        let (name, time) = (self.node.name_of(worker), network.time_to_come_back());
-        let (mut choices, mut keepers) = (self.job.choices(), self.node.jobs.keepers.changes());
-        let time_to_explain = Instant::now() + TIME_TO_EXPLAIN;
-        let time_to_decide = Instant::now() + time.saturating_sub(network.time_without(worker));
-        let (mut has_explained, mut has_decided) = (false, false);
-        let is_back = loop {
-            tokio::select! {
-                () = network.wait_until_connected(worker) => break true,
-                // Our owner has just said where the job may go. If that is not only there,
-                // they do not want to wait.
-                Ok(()) = choices.changed() => if !is_the_only_one() { break false },
-                Ok(()) = keepers.changed() => {
-                    if self.node.jobs.keepers.of(self.job.number).is_none() {
-                        break false;
-                    }
-                }
-                () = sleep_until(time_to_explain), if !has_explained => {
-                    has_explained = true;
-                    self.job.progress.show_waiting_for(Some(format!("{name}, which can go on by itself")));
-                    self.job.progress.show_expected_end(None);
-                    self.tell(format!(
-                        "waiting for {name}: it can go on with this job by itself. To go on \
-                         elsewhere from round {}, run \"mulo move {} --anywhere\"",
-                        self.done, self.job.number
-                    ));
-                }
-                () = sleep_until(time_to_decide), if !has_decided => {
-                    has_decided = true;
-                    if network.has_left_us(worker) && !is_the_only_one() {
-                        self.tell(format!(
-                            "{name} has been out of reach for {}, so other machines may go on \
-                             from round {}",
-                            TimeSpan(time.as_secs()).in_words(), self.done
-                        ));
-                        break false;
-                    }
-                }
-            }
-        };
-        self.job.progress.show_waiting_for(None);
-        is_back
     }
 
     /// Takes the rounds that a machine has done without us, as far as they are good. Fails
@@ -273,7 +180,7 @@ impl Training<'_> {
             for (round, _) in &collected.rounds {
                 self.scheduler.results.discard_round(*round)?;
             }
-            self.do_without(keeper, &fault)?;
+            self.catching_up(units).do_without(keeper, &fault)?;
             collected.refuse(fault).await;
             return Ok(());
         }
@@ -335,17 +242,6 @@ impl Training<'_> {
         let times = seconds.map(Duration::from_secs_f64);
         self.scheduler.count_rounds(times, self.job.manifest.rounds() - self.done);
         Ok(())
-    }
-
-    /// Nothing that a machine may have done without us counts, for this reason.
-    fn do_without(&mut self, keeper: &Keeper, reason: &str) -> Result<()> {
-        self.tell(format!(
-            "this job goes on from round {}, without what {} may have done by itself: {reason}",
-            self.done,
-            self.node.name_of(keeper.worker)
-        ));
-        self.halfway = None;
-        self.node.jobs.keepers.dismiss(self.job.number)
     }
 
     fn tell(&self, line: String) {

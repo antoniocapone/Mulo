@@ -1,4 +1,4 @@
-//! Leaves a training with a machine before its turn comes there.
+//! Leaves a job with a machine before its turn comes there.
 //!
 //! A training may have to wait for hours until a machine has time for it. In the meantime
 //! its files can already travel. So it starts sooner, and if we are away by then, the
@@ -20,6 +20,7 @@ use crate::jobs::Job;
 use crate::net::protocol::{Conversation, Message, NoRoom, TakenBack, instead_of_an_answer};
 use crate::net::{self, NodeId};
 use crate::node::Node;
+use crate::saving::ResultsFolder;
 use crate::units::Units;
 use crate::worker;
 
@@ -48,7 +49,12 @@ impl Entrusting {
 
     /// The training waits for its turn on this machine, and these are its next units. If the
     /// machine is missing, it does not wait, or there is no need to leave it anywhere.
-    pub fn wait_on(&mut self, worker: Option<NodeId>, units: &Units) -> Result<()> {
+    pub fn wait_on(
+        &mut self,
+        worker: Option<NodeId>,
+        units: &Units,
+        results: &ResultsFolder,
+    ) -> Result<()> {
         if self.place.map(|(place, _)| place) != worker {
             self.stop_sending()?;
             self.place = worker.map(|worker| (worker, Instant::now() + TIME_TO_SETTLE));
@@ -60,7 +66,8 @@ impl Entrusting {
         // This comes first. Otherwise the machine could ask whether we still want it, and
         // hear that we do not know it.
         self.node.jobs.keepers.entrust(self.job.number, worker, units.name())?;
-        let unit = WorkUnit { errand: Instructions::of(&self.job), ..units.unit(0) };
+        let errand = Some(instructions_for(&self.node, &self.job, results)?);
+        let unit = WorkUnit { errand, ..units.unit(0) };
         self.sending.spawn(leave(self.node.clone(), worker, unit));
         Ok(())
     }
@@ -102,29 +109,42 @@ impl Entrusting {
 
     /// Tells our owner why the machine cannot do the training by itself, but only once.
     fn explain(&mut self, worker: NodeId, error: &anyhow::Error) {
-        // Then the job has other problems than this one, and says so.
-        let has_left = net::is_out_of_reach(error) || net::means_goodbye(error);
-        if has_left || error.is::<TakenBack>() {
-            return;
-        }
-        let reason = if error.is::<NoRoom>() {
-            "it has no room for its files yet".into()
-        } else {
-            format!("{error:#}")
-        };
-        if self.problem.as_ref() != Some(&reason) {
-            let name = self.node.name_of(worker);
-            self.job.progress.tell(format!("{name} cannot begin this job without us: {reason}"));
-            self.problem = Some(reason);
+        let reason = reason_in_words(error);
+        if reason.is_some() && self.problem != reason {
+            explain(&self.node, &self.job, worker, reason.as_deref());
+            self.problem = reason;
         }
     }
 }
 
-/// Gives a machine all that it needs to do a training by itself, from this unit on.
-async fn leave(node: Arc<Node>, worker: NodeId, unit: WorkUnit) -> Result<()> {
+/// Why a machine did not take a job. Missing if the job has other problems than this one,
+/// and says so.
+pub fn reason_in_words(error: &anyhow::Error) -> Option<String> {
+    let has_left = net::is_out_of_reach(error) || net::means_goodbye(error);
+    if has_left || error.is::<TakenBack>() {
+        return None;
+    }
+    let has_no_room = error.is::<NoRoom>();
+    Some(if has_no_room { "it has no room for its files yet".into() } else { format!("{error:#}") })
+}
+
+pub fn explain(node: &Node, job: &Job, worker: NodeId, reason: Option<&str>) {
+    let (name, reason) = (node.name_of(worker), reason.unwrap_or_default());
+    job.progress.tell(format!("{name} cannot begin this job without us: {reason}"));
+}
+
+/// How a whole job goes on if we are away.
+pub fn instructions_for(node: &Node, job: &Job, results: &ResultsFolder) -> Result<Instructions> {
+    let is_awaited = node.jobs.is_awaited(job.number);
+    let best = if is_awaited { results.best_state()? } else { None };
+    Ok(Instructions::of(job, best))
+}
+
+/// Gives a machine all that it needs to do a job by itself, from this unit on.
+pub async fn leave(node: Arc<Node>, worker: NodeId, unit: WorkUnit) -> Result<()> {
     let mut conversation = node.talk_to(worker).await?;
     conversation.say(&Message::LeaveErrand(Box::new(unit.clone()))).await?;
-    conversation.hand_over(&unit.files, &node.store).await?;
+    conversation.hand_over(&unit.files_to_bring(), &node.store).await?;
     match conversation.hear_soon().await? {
         Message::ErrandKept => Ok(()),
         other => Err(instead_of_an_answer(other)),

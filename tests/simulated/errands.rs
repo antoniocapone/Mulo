@@ -265,7 +265,7 @@ async fn a_training_goes_on_without_rounds_that_make_no_sense() {
 
         let connection = connect_again(&us, &laptop).await;
         say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h"}"#).await;
-        let is_the_question = |message: &Message| matches!(message, Message::Collect { job, from: 0 } if job == "measure-1");
+        let is_the_question = |message: &Message| matches!(message, Message::Collect { job, from: 0, files: None } if job == "measure-1");
         let mut conversation = wait_for_question(&connection, is_the_question).await;
         conversation.say(&serde_json::from_value(answer).unwrap()).await.unwrap();
         if conversation.hand_over(&[], store).await.is_ok() {
@@ -294,7 +294,7 @@ async fn nobody_else_can_take_or_stop_a_training() {
         Conversation::new(from, to, Arc::default())
     };
     let mut conversation = talk().await;
-    conversation.say(&Message::Collect { job: name.clone(), from: 0 }).await.unwrap();
+    conversation.say(&Message::Collect { job: name.clone(), from: 0, files: None }).await.unwrap();
     let error = conversation.hear().await.map(instead_of_an_answer).unwrap().to_string();
     assert_eq!(error, "it no longer has this job");
     let mut conversation = talk().await;

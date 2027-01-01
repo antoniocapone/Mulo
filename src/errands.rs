@@ -1,15 +1,19 @@
-//! Trainings that go on here while their requesters are away.
+//! Jobs that go on here while their requesters are away.
 //!
 //! As long as a requester is there, it decides about every round. But each of them comes
-//! with instructions, which say how the training goes on. If the requester is switched
+//! with instructions, which say how the job goes on. If the requester is switched
 //! off, asleep, or without a network, this machine follows them by itself. It keeps what
 //! comes out until the requester is back, and `collecting.rs` gives it all. In the
 //! meantime `notebook.rs` remembers it, so this machine can start again.
 //!
-//! A training that waits for its turn here comes even before its first round, as
-//! `entrusting.rs` says. Those of the same requester go on in the order that it wants.
+//! Most of these jobs are trainings. One without rounds has independent units instead. Here
+//! they are done one after the other, so for this file they are rounds too.
 //!
-//! The rules of our owner stay the same. For each round the training waits for its turn
+//! A job that waits for its turn here comes even before its first round, as `entrusting.rs`
+//! says. Those of the same requester go on in the order that it wants. One may need what
+//! another one leaves, as `awaited.rs` says, and then it begins when the other is done.
+//!
+//! The rules of our owner stay the same. For each round the job waits for its turn
 //! like any other unit, and only while this machine is lent. Our owner also says for how
 //! long it may go on alone.
 
@@ -29,8 +33,9 @@ use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 
 use crate::availability::time_since;
-use crate::best::{BestRound, Search};
-use crate::job::{Needs, UnitFile, WorkUnit};
+use crate::awaited::{self, AwaitedInput};
+use crate::best::{BestRound, Outlook, Search};
+use crate::job::{MOST_UNITS, Needs, UnitFile, WorkUnit};
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
 use crate::metrics;
@@ -40,8 +45,9 @@ use crate::notebook::{Note, Notebook};
 use crate::quantity::Alone;
 use crate::runner::{MachineInfo, Outcome, Took};
 use crate::running::{End, Run};
+use crate::saving::{self, BEST, LAST};
 use crate::store::{FileHash, Reservation, Store};
-use crate::units;
+use crate::units::{self, files_for};
 use crate::worker;
 
 /// Far more than a requester has use for.
@@ -64,17 +70,29 @@ const TIME_BETWEEN_USES: Duration = Duration::from_secs(5 * 60);
 /// What to call the file with what a round has printed.
 const PRINTED: &str = "printed";
 
-/// How a training goes on without its requester. They come with each of its rounds.
+/// How a job goes on without its requester. They come with each of its rounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Instructions {
-    /// How many rounds the training has in all.
+    /// How many rounds the job has in all.
     pub rounds: u32,
-    /// The result that holds the state, from which the next round starts.
-    pub state: String,
+    /// The result that holds the state, from which the next round starts. Missing if they
+    /// are independent units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     /// Which of the states to keep, and when to stop before the last round, if the job
     /// says it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Search>,
+    /// The state of the best round so far, if another job waits for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best: Option<UnitFile>,
+    /// The inputs of which each independent unit gets only a part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub divide: Vec<String>,
+    /// The inputs that other jobs of the same requester make here. Until they are done, this
+    /// one has to wait.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaited: Vec<AwaitedInput>,
 }
 
 /// A round that is done, for a requester that may not have it yet.
@@ -125,6 +143,8 @@ struct State {
     done: Vec<RoundDone>,
     /// Keeps their files in the store.
     _kept: Option<Reservation>,
+    /// Keeps those that other jobs may take.
+    _left_kept: Option<Reservation>,
 }
 
 /// What the notebook has to say about it, besides the rounds that are done.
@@ -147,6 +167,12 @@ pub struct Progress {
     alone_since: Option<DateTime<Utc>>,
     /// Of the trainings of the same requester, those with a lesser one come first.
     place: u32,
+    /// What other jobs may take from this one, at the place that it has among the results.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    left: Vec<UnitFile>,
+    /// What this job has taken from the others. Missing if it has not done so yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken: Option<Arc<[UnitFile]>>,
 }
 
 /// What the notebook knows of a training.
@@ -188,10 +214,26 @@ pub fn go_on(node: &Arc<Node>) {
 }
 
 impl Instructions {
-    /// Missing if the job has no rounds.
-    pub fn of(job: &Job) -> Option<Instructions> {
-        let (rounds, state) = (job.manifest.rounds(), job.manifest.state()?.to_owned());
-        Some(Instructions { rounds, state, search: Search::of(job) })
+    /// For a job that a single machine does. Others may wait for this `best` state.
+    pub fn of(job: &Job, best: Option<UnitFile>) -> Instructions {
+        let state = job.manifest.state().map(str::to_owned);
+        let divide = job.manifest.divide().to_vec();
+        let (rounds, search) = (job.manifest.parts(), Search::of(job));
+        Instructions { rounds, state, search, best, divide, awaited: Vec::new() }
+    }
+
+    /// Fails if they make no sense for this unit.
+    fn check(&self, unit: &WorkUnit) -> Result<()> {
+        let units = if self.state.is_some() { 1 } else { self.rounds };
+        let is_possible = unit.round < self.rounds && unit.unit == 0 && unit.units == units;
+        ensure!(is_possible && units <= MOST_UNITS, "it does not say how to go on");
+        self.awaited.iter().try_for_each(AwaitedInput::check)
+    }
+
+    /// What its requester calls one of its parts.
+    fn describe(&self, round: u32) -> String {
+        let kind = if self.state.is_some() { "round" } else { "unit" };
+        format!("{kind} {round}")
     }
 }
 
@@ -215,8 +257,8 @@ impl Errands {
 
     /// Fails if a training cannot go on here without its requester, from this unit on.
     pub fn check(&self, node: &Node, requester: NodeId, unit: &WorkUnit) -> Result<Instructions> {
-        let instructions = unit.errand.clone().filter(|errand| unit.round < errand.rounds);
-        let instructions = instructions.context("it does not say how to go on")?;
+        let instructions = unit.errand.clone().context("it does not say how to go on")?;
+        instructions.check(unit)?;
         ensure!(node.queue.lent().alone != Alone::Never, "its owner does not let it go on alone");
         let others = self.names_of(requester).into_iter().filter(|name| *name != unit.job);
         ensure!(others.count() < MOST_ERRANDS, "it keeps {MOST_ERRANDS} of our jobs already");
@@ -394,7 +436,8 @@ impl Errand {
         let written = done.iter().map(|done| (done.round, done.results.len())).collect();
         let kept = store.reserve(&files_of(&done));
         let _kept = kept.inspect_err(|error| warn!("cannot keep {}: {error:#}", unit.job)).ok();
-        let state = State { progress, run: None, done, _kept };
+        let _left_kept = store.reserve(&progress.left).ok();
+        let state = State { progress, run: None, done, _kept, _left_kept };
         let written = Written::Rounds(written).into();
         Some(Errand { written, ..Errand::new(requester, unit, instructions, state) })
     }
@@ -422,13 +465,82 @@ impl Errand {
                 return;
             }
             node.network.wait_until_lost(self.requester).await;
-            if !node.errands.may_ask_for_a_turn(self, node) {
+            if !self.take_from_others(node).await || !node.errands.may_ask_for_a_turn(self, node) {
                 sleep(TIME_TO_LET_OTHERS_GO).await;
             } else if let Err(reason) = self.do_next_round(node).await {
                 debug!("cannot go on with the training {}: {reason:#}", self.name);
                 sleep(TIME_TO_TRY_AGAIN).await;
             }
         }
+    }
+
+    /// Takes the inputs that other jobs make here, if it has not done so yet. Returns false
+    /// if they are not ready.
+    async fn take_from_others(&self, node: &Node) -> bool {
+        if self.has_all_inputs() {
+            return true;
+        }
+        if !self.can_take_from_others(node) {
+            return false;
+        }
+        let mut taken = Vec::new();
+        for awaited in &self.instructions.awaited {
+            let other = node.errands.find(self.requester, &awaited.made_by);
+            let files = other.map(|other| awaited.find_in(&other.state.borrow().progress.left));
+            match files {
+                Some(files) if !files.is_empty() => taken.extend(files),
+                _ => {
+                    let (input, wanted) = (&awaited.input, &awaited.wanted);
+                    self.stop(format!("in/{input} is missing: nobody has left {wanted}"));
+                    return false;
+                }
+            }
+        }
+        // The other job may be forgotten before this one is done.
+        let hashes = taken.iter().map(|file| file.hash).collect();
+        if let Err(error) = node.store.put_on_disk(hashes).await {
+            debug!("cannot keep the inputs of {}: {error:#}", self.name);
+            return false;
+        }
+        self.state.send_modify(|state| state.progress.taken = Some(taken.into()));
+        if let Err(error) = self.files_for_round(0) {
+            self.stop(format!("{error:#}"));
+        }
+        self.write_down(&node.errands.notebook, &node.store).await;
+        !self.is_over()
+    }
+
+    fn has_all_inputs(&self) -> bool {
+        self.instructions.awaited.is_empty() || self.state.borrow().progress.taken.is_some()
+    }
+
+    /// Whether all the jobs that make its inputs are done, and have gone well.
+    fn can_take_from_others(&self, node: &Node) -> bool {
+        self.instructions.awaited.iter().all(|awaited| {
+            let other = node.errands.find(self.requester, &awaited.made_by);
+            other.is_some_and(|other| other.has_gone_well())
+        })
+    }
+
+    fn has_gone_well(&self) -> bool {
+        let progress = &self.state.borrow().progress;
+        progress.is_over && progress.problem.is_none()
+    }
+
+    /// What the job began with: its files, and those that it has taken from others.
+    fn first_files(&self) -> Vec<UnitFile> {
+        let taken = self.state.borrow().progress.taken.clone();
+        [&*self.unit.files, taken.as_deref().unwrap_or_default()].concat()
+    }
+
+    /// Fails if the job has gone on here with other files than these. Then its requester has
+    /// no use for what it has done.
+    pub fn check_first_files(&self, fingerprint: FileHash) -> Result<()> {
+        ensure!(
+            !self.has_all_inputs() || awaited::fingerprint(&self.first_files()) == fingerprint,
+            "its scripts or inputs are no longer those that it began with"
+        );
+        Ok(())
     }
 
     /// Starts the next round, unless the requester is back before this machine has time.
@@ -444,8 +556,9 @@ impl Errand {
             turn = worker::give_turn(node, self.requester, &unit.needs) => turn?,
             () = node.network.wait_until_connected(self.requester) => return Ok(()),
         };
-        let (name, round) = (node.name_of(self.requester), unit.round);
-        info!("{name} is away: doing round {round} of its training without it");
+        let name = node.name_of(self.requester);
+        let what = self.instructions.describe(self.rounds_done());
+        info!("{name} is away: doing {what} of {} without it", self.name);
         let run = Run::start(node, self.requester, &unit, turn, files);
         self.state.send_modify(|state| state.run = Some(run));
         Ok(())
@@ -480,17 +593,28 @@ impl Errand {
     /// round at the moment, others need not wait for it.
     fn wants_a_turn(&self, node: &Node) -> bool {
         let is_possible = || worker::machine_for(node, self.requester, &self.unit.needs).is_ok();
-        !self.is_over() && !self.is_running() && is_possible()
+        let has_inputs = || self.has_all_inputs() || self.can_take_from_others(node);
+        !self.is_over() && !self.is_running() && has_inputs() && is_possible()
     }
 
     /// The round that comes next.
     fn next_unit(&self) -> WorkUnit {
-        let state = self.state.borrow();
-        let unit = WorkUnit { round: state.progress.round, errand: None, ..self.unit.clone() };
-        let Some(start) = &state.progress.state else { return unit };
-        let files = units::with_state(&unit.files, &self.instructions.state, start);
-        let needs = Needs { files: units::room_for(&files), ..unit.needs };
-        WorkUnit { needs, files: files.into(), ..unit }
+        let next = self.rounds_done();
+        // Without all its inputs, nobody can divide them yet.
+        let files = self.files_for_round(next).unwrap_or_else(|_| self.first_files());
+        let needs = Needs { files: units::room_for(&files), ..self.unit.needs.clone() };
+        let (round, unit) = if self.instructions.state.is_some() { (next, 0) } else { (0, next) };
+        WorkUnit { round, unit, needs, files: files.into(), errand: None, ..self.unit.clone() }
+    }
+
+    fn files_for_round(&self, round: u32) -> Result<Vec<UnitFile>> {
+        let Instructions { rounds, state, divide, .. } = &self.instructions;
+        let files = self.first_files();
+        let Some(name) = state else { return files_for(round, *rounds, divide, files) };
+        Ok(match &self.state.borrow().progress.state {
+            Some(start) => units::with_state(&files, name, start),
+            None => files,
+        })
     }
 
     /// Takes note of how a round has ended.
@@ -509,7 +633,8 @@ impl Errand {
             };
             let progress = &mut state.progress;
             if let Err(error) = result {
-                progress.problem = Some(format!("round {} went wrong: {error:#}", progress.round));
+                let what = self.instructions.describe(progress.round);
+                progress.problem = Some(format!("{what} went wrong: {error:#}"));
                 progress.failures += 1;
                 progress.is_over = progress.failures >= MOST_FAILURES;
             }
@@ -677,8 +802,10 @@ impl State {
             is_over: false,
             alone_since: None,
             place,
+            left: awaited::placed_in(BEST, &instructions.best).collect(),
+            taken: None,
         };
-        State { progress, run, done: Vec::new(), _kept: None }
+        State { progress, run, done: Vec::new(), _kept: None, _left_kept: None }
     }
 
     /// One more round is done. Keeps what it has left, and gets the next one ready.
@@ -690,14 +817,18 @@ impl State {
         took: Took,
         store: &Store,
     ) -> Result<()> {
-        let (round, name) = (self.progress.round, &instructions.state);
+        let round = self.progress.round;
         let find = |name: &str| results.iter().find(|file| file.path == name);
-        let state = find(name).with_context(|| format!("it did not write its state, {name}"))?;
-        let state = Some(state.clone());
+        let find_state = |name: &String| {
+            find(name).cloned().with_context(|| format!("it did not write its state, {name}"))
+        };
+        let state = instructions.state.as_ref().map(find_state).transpose()?;
         let metrics = find(metrics::FILE).map(|file| store.path(file.hash));
         let mut search = self.progress.search.clone();
-        let goes_on =
-            search.as_mut().is_none_or(|search| search.goes_on_after(round, metrics.as_deref()));
+        let outlook = search
+            .as_mut()
+            .map_or(Outlook::GoesOn, |search| search.outlook_after(round, metrics.as_deref()));
+        let goes_on = outlook == Outlook::GoesOn;
 
         let mut done = self.done.clone();
         let best = search.as_ref().and_then(Search::best).map(|best| best.round);
@@ -705,29 +836,57 @@ impl State {
             // If this round has gone wrong, the one before it was the last good one.
             let is_last_good = !goes_on && earlier.round + 1 == round;
             if best != Some(earlier.round) && !is_last_good {
-                earlier.results.retain(|file| file.path != *name);
+                earlier.results.retain(|file| Some(&file.path) != instructions.state.as_ref());
             }
         }
         let (printed, _) = run.screen.after(0);
         let (hash, size) = store.add(serde_json::to_vec(&printed)?.as_slice())?;
         let printed = UnitFile { path: PRINTED.into(), hash, size };
         let machine = run.machine.clone();
+        let left = self.left_after(round, state.as_ref(), best == Some(round), &results);
         done.push(RoundDone { round, machine, results, took, printed });
 
         let kept = store.reserve(&files_of(&done))?;
+        self._left_kept = Some(store.reserve(&left)?);
         (self.done, self._kept) = (done, Some(kept));
         let too_many = files_of(&self.done).len() > MOST_FILES;
+        let problem = if outlook == Outlook::HasGoneWrong {
+            Some(format!("it has gone wrong in {}", instructions.describe(round)))
+        } else {
+            too_many.then(|| "its results are too many files to keep more of them".into())
+        };
         self.progress = Progress {
             round: round + 1,
             state,
             search,
             failures: 0,
-            problem: too_many.then(|| "its results are too many files to keep more of them".into()),
+            problem,
+            left,
             is_over: !goes_on || round + 1 >= instructions.rounds || too_many,
             ..self.progress.clone()
         };
         self.leave_out_what_is_known();
         Ok(())
+    }
+
+    /// What other jobs may take from this one after a round, which has left these results.
+    fn left_after(
+        &self,
+        round: u32,
+        state: Option<&UnitFile>,
+        is_best: bool,
+        results: &[UnitFile],
+    ) -> Vec<UnitFile> {
+        let mut left = self.progress.left.clone();
+        let Some(state) = state else {
+            left.extend(awaited::placed_in(&saving::folder_of_unit(round), results));
+            return left;
+        };
+        for folder in [Some(LAST), is_best.then_some(BEST)].into_iter().flatten() {
+            left.retain(|file| !file.path.starts_with(&format!("{folder}/")));
+            left.extend(awaited::placed_in(folder, [state]));
+        }
+        left
     }
 
     fn leave_out_what_is_known(&mut self) {

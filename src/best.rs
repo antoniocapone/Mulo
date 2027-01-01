@@ -56,6 +56,16 @@ pub struct Search {
     best: Option<BestRound>,
 }
 
+/// What a round that is over means for those that follow.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outlook {
+    GoesOn,
+    /// The training does not get better any more, so it has come to its end.
+    Ends,
+    /// What the round has left is of no use.
+    HasGoneWrong,
+}
+
 /// Compares a round that is over with the best one so far, and keeps its state if
 /// it is better. Returns what to add to "round 3 is done".
 pub fn compare(job: &Job, results: &ResultsFolder, round: u32, state: &UnitFile) -> Result<String> {
@@ -130,13 +140,21 @@ impl Search {
 
     /// Takes note of a round, and of the file with its metrics if it has left one. Returns
     /// whether the training goes on.
-    pub fn goes_on_after(&mut self, round: u32, metrics: Option<&Path>) -> bool {
+    pub fn outlook_after(&mut self, round: u32, metrics: Option<&Path>) -> Outlook {
         // A number that is missing says nothing about the network.
         let value = metrics.and_then(|file| metrics::number_in(file, &self.goal.name));
         if let Some(value) = value {
             self.hear(round, value);
         }
-        !self.has_gone_wrong(value.unwrap_or_default()) && !self.is_out_of_patience(round + 1)
+        if self.has_gone_wrong(value.unwrap_or_default()) {
+            return Outlook::HasGoneWrong;
+        }
+        match self.is_out_of_patience(round + 1) {
+            false => Outlook::GoesOn,
+            true if self.best.is_some() => Outlook::Ends,
+            // Nobody can tell whether it has got better at all.
+            true => Outlook::HasGoneWrong,
+        }
     }
 
     /// Takes note of a round whose metrics are in the folder of the job. Returns what to add
@@ -300,24 +318,26 @@ pub mod tests {
     /// It has only the files of each round, not the job.
     #[test]
     fn whoever_does_the_rounds_knows_when_to_stop() {
+        use Outlook::{Ends, GoesOn, HasGoneWrong};
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("metrics.json");
-        let goes_on = |patience, losses: &[&str]| -> Vec<bool> {
+        let outlook = |patience, losses: &[&str]| -> Vec<Outlook> {
             let mut search = Search { goal: goal("lowest loss"), patience, since: 0, best: None };
             let mut hear = |(round, loss): (u32, &&str)| {
                 fs::write(&file, format!("{{\"loss\": {loss}}}")).unwrap();
                 let metrics = (!loss.is_empty()).then_some(file.as_path());
-                search.goes_on_after(round, metrics)
+                search.outlook_after(round, metrics)
             };
             (0..).zip(losses).map(&mut hear).collect()
         };
         let losses = ["0.5", "0.4", "0.45", "0.6"];
-        assert_eq!(goes_on(Some(2), &losses), [true, true, true, false]);
-        assert_eq!(goes_on(Some(3), &losses), [true; 4]);
-        assert_eq!(goes_on(None, &losses), [true; 4], "it does all of its rounds");
-        assert_eq!(goes_on(Some(3), &["0.5", "NaN"]), [true, false], "it has gone wrong");
-        assert_eq!(goes_on(None, &["0.5", "NaN"]), [true, true], "nobody said that this matters");
-        assert_eq!(goes_on(Some(2), &["0.5", "", ""]), [true, true, false], "nothing was measured");
+        assert_eq!(outlook(Some(2), &losses), [GoesOn, GoesOn, GoesOn, Ends]);
+        assert_eq!(outlook(Some(3), &losses), [GoesOn; 4]);
+        assert_eq!(outlook(None, &losses), [GoesOn; 4], "it does all of its rounds");
+        assert_eq!(outlook(Some(3), &["0.5", "NaN"]), [GoesOn, HasGoneWrong]);
+        assert_eq!(outlook(None, &["0.5", "NaN"]), [GoesOn; 2], "nobody said that this matters");
+        assert_eq!(outlook(Some(2), &["0.5", "", ""]), [GoesOn, GoesOn, Ends]);
+        assert_eq!(outlook(Some(2), &["", ""]), [GoesOn, HasGoneWrong], "nothing was measured");
     }
 
     #[test]

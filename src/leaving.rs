@@ -1,7 +1,7 @@
 //! Tells our owner what becomes of their jobs if they switch this machine off.
 //!
-//! A whole training that runs on another machine goes on there by itself, and one that waits
-//! for its turn there begins by itself. All the others stop, and go on when this machine is
+//! A whole job that runs on another machine goes on there by itself, and one that waits for
+//! its turn there begins by itself, even if it needs what the first one makes. All the others stop, and go on when this machine is
 //! back.
 
 use std::collections::BTreeMap;

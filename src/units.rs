@@ -35,15 +35,8 @@ pub struct Division<'a> {
 impl Units {
     /// The units of a round of this job, which others know by this `name`.
     pub fn new(job: &Manifest, name: &str, round: u32, files: Vec<UnitFile>) -> Result<Units> {
-        let division = Division::of(job, files.iter().map(|file| file.path.as_str()))?;
         let units = job.units_per_round();
-        let (mut for_all, mut parts) = (Vec::new(), vec![Vec::new(); units as usize]);
-        for file in files {
-            match division.unit_for(&file.path) {
-                Some(unit) => parts[unit as usize].push(file),
-                None => for_all.push(file),
-            }
-        }
+        let (for_all, parts) = divide(files, job.divide(), units)?;
         // A machine says whether it accepts a unit before it knows which one it
         // gets. So all of them need as much room as the largest.
         let largest = parts.iter().max_by_key(|part| total_size(*part)).cloned();
@@ -103,6 +96,36 @@ impl Units {
     }
 }
 
+/// Splits files into those that all units get, and those that only one of them gets.
+fn divide(
+    files: Vec<UnitFile>,
+    patterns: &[String],
+    units: u32,
+) -> Result<(Vec<UnitFile>, Vec<Vec<UnitFile>>)> {
+    let paths = files.iter().map(|file| file.path.as_str());
+    let division = Division::among(units, patterns, paths)?;
+    let (mut for_all, mut parts) = (Vec::new(), vec![Vec::new(); units as usize]);
+    for file in files {
+        match division.unit_for(&file.path) {
+            Some(unit) => parts[unit as usize].push(file),
+            None => for_all.push(file),
+        }
+    }
+    Ok((for_all, parts))
+}
+
+/// The files of a single unit, for whoever does one after the other.
+pub fn files_for(
+    unit: u32,
+    units: u32,
+    patterns: &[String],
+    files: Vec<UnitFile>,
+) -> Result<Vec<UnitFile>> {
+    let (for_all, mut parts) = divide(files, patterns, units)?;
+    ensure!(unit < units, "there is no unit {unit}");
+    Ok([for_all, parts.swap_remove(unit as usize)].concat())
+}
+
 /// What the other machines call a job. This changes whenever it goes on, so that two
 /// receipts for the same unit do not look like copies.
 pub fn new_name(job: &Manifest) -> String {
@@ -128,7 +151,14 @@ impl<'a> Division<'a> {
         job: &'a Manifest,
         paths: impl IntoIterator<Item = &'b str>,
     ) -> Result<Division<'a>> {
-        let (patterns, units) = (job.divide(), job.units_per_round());
+        Division::among(job.units_per_round(), job.divide(), paths)
+    }
+
+    fn among<'b>(
+        units: u32,
+        patterns: &'a [String],
+        paths: impl IntoIterator<Item = &'b str>,
+    ) -> Result<Division<'a>> {
         let paths: Vec<&str> = paths.into_iter().collect();
         for pattern in patterns {
             let finds_something = paths.iter().any(|path| item_in(path, pattern).is_some());

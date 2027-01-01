@@ -1,10 +1,11 @@
-//! Brings back what a machine has done of a training while its requester was away.
+//! Brings back what a machine has done of a job while its requester was away.
 //!
 //! `errands.rs` is how that machine goes on by itself. When the two meet again, the
 //! requester asks for all the rounds that it does not have, and follows the one that is
 //! still running. The machine keeps them until the requester says that they are good, and
 //! by then it has them on its own disk. So whatever happens in between, nothing is lost.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind};
 use std::slice;
 use std::sync::Arc;
@@ -27,23 +28,24 @@ use crate::requester::{self, DELAYS, News};
 use crate::runner::Took;
 use crate::saving::ResultsFolder;
 use crate::screen::Update;
-use crate::store::OverTheLimit;
+use crate::store::{FileHash, OverTheLimit};
 use crate::text::printable;
 use crate::worker;
 
 /// Far more than a screen can hold, however strange its letters are.
 const MOST_PRINTED: u64 = 16 << 20;
 
-/// Gives a requester that is back all that was done here of its training, from this round
-/// on.
+/// Gives a requester that is back all that was done here of its job, from this round on. If
+/// it names the files that the job has to begin with, others are of no use to it.
 pub async fn give(
     node: &Node,
     requester: NodeId,
     job: &str,
     from: u32,
+    files: Option<FileHash>,
     mut conversation: Conversation,
 ) -> Result<()> {
-    let result = give_rounds(node, requester, job, from, &mut conversation).await;
+    let result = give_rounds(node, requester, job, from, files, &mut conversation).await;
     if let Err(error) = &result {
         // The requester may be gone again, and then there is nobody to tell.
         let _ = conversation.say(&Message::Refuse { reason: format!("{error:#}") }).await;
@@ -56,9 +58,11 @@ async fn give_rounds(
     requester: NodeId,
     job: &str,
     from: u32,
+    files: Option<FileHash>,
     conversation: &mut Conversation,
 ) -> Result<()> {
     let errand = node.errands.find(requester, job).context("it no longer has this job")?;
+    files.map(|files| errand.check_first_files(files)).transpose()?;
     // Whoever asks for this round has all those before it.
     errand.is_known_until(from, node).await;
     let (rounds, problem) = loop {
@@ -96,18 +100,21 @@ async fn give_rounds(
     Ok(())
 }
 
-/// Collects a training from the machine that keeps it.
+/// Collects a job from the machine that keeps it.
 pub struct Collector<'a> {
     pub node: &'a Arc<Node>,
     pub job: &'a Arc<Job>,
     pub keeper: &'a Keeper,
     pub results: &'a ResultsFolder,
+    /// Says which files the job has begun with.
+    pub first_files: FileHash,
     /// The report on a round that is running there, or was when we lost sight of it.
     pub halfway: &'a mut Option<Reporter>,
 }
 
 /// The rounds that a machine has done by itself. What they have left is in the folder of
-/// the job, but nobody has said yet that it is good.
+/// the job, or still in the store if they are independent units. But nobody has said yet
+/// that it is good.
 pub struct Collected {
     /// One after the other, with the number of each.
     pub rounds: Vec<(u32, Opinion)>,
@@ -123,7 +130,8 @@ impl Collector<'_> {
         mut conversation: Conversation,
     ) -> Result<Option<Collected>> {
         let job = self.keeper.name.clone();
-        conversation.say(&Message::Collect { job, from }).await?;
+        let files = self.keeper.makes_inputs.then_some(self.first_files);
+        conversation.say(&Message::Collect { job, from, files }).await?;
         let limits = &self.job.manifest.limits;
         let time = limits.timeout.as_duration() + DELAYS;
         let (done, problem) = timeout(time, self.follow(from, &mut conversation))
@@ -137,7 +145,7 @@ impl Collector<'_> {
             self.node.jobs.keepers.has_stopped(self.job.number);
         }
 
-        let in_order = (from..self.job.manifest.rounds()).take(done.len());
+        let in_order = (from..self.job.manifest.parts()).take(done.len());
         ensure!(
             done.iter().map(|round| round.round).eq(in_order),
             "it says that it has done other rounds than those that are missing"
@@ -161,7 +169,7 @@ impl Collector<'_> {
         from: u32,
         conversation: &mut Conversation,
     ) -> Result<(Vec<RoundDone>, Option<String>)> {
-        let missing = from..self.job.manifest.rounds();
+        let missing = from..self.job.manifest.parts();
         loop {
             match conversation.hear().await? {
                 Message::StillRunning { round, machine } => {
@@ -169,7 +177,7 @@ impl Collector<'_> {
                     let mut reporter = self.reporter(round, machine.device, "still running");
                     reporter.hear(News::Started);
                     *self.halfway = Some(reporter);
-                    self.show_as_running(round);
+                    self.show_as_running(round)?;
                     self.node.jobs.keepers.is_ready(self.job.number);
                 }
                 // The worker may be anyone: never trust what it wants to show.
@@ -194,7 +202,7 @@ impl Collector<'_> {
         let RoundDone { round, machine, results, took, printed } = done;
         machine.check()?;
         ensure!(printed.size <= MOST_PRINTED, "it says that a round has printed too much");
-        self.show_as_running(round);
+        self.show_as_running(round)?;
         let mut reporter = self.reporter(round, machine.device, "done without us");
         reporter.hear(News::Started);
 
@@ -209,6 +217,10 @@ impl Collector<'_> {
 
         let has_state = self.job.manifest.state().is_some_and(|name| delivery.find(name).is_some());
         let mut opinion = Opinion { worker: self.keeper.worker, delivery };
+        if !self.job.manifest.has_rounds() {
+            // The diary would say at once that it is done.
+            return Ok((round, opinion));
+        }
         self.results.save(round, 0, &opinion)?;
         if !has_state {
             // There may be hundreds of rounds, and the store needs no second copy of them.
@@ -220,15 +232,30 @@ impl Collector<'_> {
     /// The report on this round goes on where it was, if we have seen a part of it.
     fn reporter(&mut self, round: u32, device: Device, what: &str) -> Reporter {
         let worker = self.keeper.worker;
-        let halfway = self.halfway.take().filter(|reporter| reporter.is_about(round, worker));
+        let unit = if self.job.manifest.has_rounds() { (round, 0) } else { (0, round) };
+        let halfway = self.halfway.take().filter(|reporter| reporter.is_about(unit, worker));
         halfway.unwrap_or_else(|| {
-            Reporter::new(self.node, self.job.clone(), (round, 0), (worker, device), what)
+            Reporter::new(self.node, self.job.clone(), unit, (worker, device), what)
         })
     }
 
-    fn show_as_running(&self, round: u32) {
-        self.job.progress.show_units(round, vec![UnitState::RunningOn(self.keeper.worker)]);
+    fn show_as_running(&self, round: u32) -> Result<()> {
+        let running = UnitState::RunningOn(self.keeper.worker);
+        if self.job.manifest.has_rounds() {
+            self.job.progress.show_units(round, vec![running]);
+        } else {
+            let mut units = states_of_units(self.job, &self.results.units_done()?);
+            units[round as usize] = running;
+            self.job.progress.show_units(0, units);
+        }
+        Ok(())
     }
+}
+
+/// How the independent units of a job are going, if nobody is working on them.
+pub fn states_of_units(job: &Job, done_by: &BTreeMap<u32, NodeId>) -> Vec<UnitState> {
+    let state = |unit| done_by.get(&unit).map_or(UnitState::ToDo, |who| UnitState::DoneBy(*who));
+    (0..job.manifest.units_per_round()).map(state).collect()
 }
 
 impl Collected {

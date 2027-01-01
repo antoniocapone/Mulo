@@ -346,6 +346,11 @@ impl Jobs {
         Ok(list[place_of(number, &list)?].clone())
     }
 
+    /// Whether another job waits for the results of this one.
+    pub fn is_awaited(&self, number: u32) -> bool {
+        self.list().iter().any(|job| !job.has_ended() && job.waits_for.contains(&number))
+    }
+
     /// Only the last one may still be running, because the others had to end
     /// before it could have their folder.
     fn last_with_results_in(&self, folder: &Path) -> Option<Arc<Job>> {

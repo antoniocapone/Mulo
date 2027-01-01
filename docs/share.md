@@ -107,7 +107,7 @@ it.
 
 ## Switch your machine off
 
-A training that runs on another machine goes on there without yours, and those that wait
+A training that runs on another machine goes on there without yours, and the jobs that wait
 for their turn there follow. `mulo jobs` and the page say when you can leave:
 
     You can switch this machine off: pc goes on with jobs 12 and 13 by itself.
@@ -117,9 +117,15 @@ out of the house. When it is back, it collects all the rounds that were done in 
 meantime, with their metrics and what the scripts have printed. Of the networks it
 only gets the last one and the best one.
 
-- **This is for trainings that one machine at a time does.** Those that are split stop
-  until you are back, and so do those that run on your own machine, or that wait for the
-  results of another job.
+- **This is for jobs that one machine at a time does.** Those that are split stop until you
+  are back, and so do those that run on your own machine.
+- **A whole chain of jobs can go on there.** One may make the data, the next one train on
+  them, and a third one [try the network](manifest.md#what-other-jobs-have-made). The other
+  machine takes what it needs from the jobs that it has done itself. So all of them have to
+  be there, and a job can only wait for the `state` or the `best` of a training, or for a
+  unit such as `unit-0`. When the one in front does not end well, those behind it do not
+  begin. The last one can have several units: while you are away, that machine does one
+  after the other.
 - **Those that wait are done one after the other**, in the same order as if you were
   there. Their files travel in advance, which takes a moment after you send them. If the
   other machine has no room for them, Mulo tells you.
@@ -133,6 +139,8 @@ only gets the last one and the best one.
   back. If it refuses it, the training goes on from the last round that you had.
   Nobody else has repeated those rounds, so without such a check there is only the
   word of that machine.
+- **A chain has to hold here too.** If you refuse what the first job has made, or have
+  changed the scripts of the next one in the meantime, what comes after that is done again.
 - **That machine can start again in the meantime.** Only the round that was running is
   done again.
 - **Until you are back, those rounds are only there.** They wait for you for a month. If

@@ -9,11 +9,13 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use tokio::sync::mpsc;
 
+use crate::chains;
 use crate::dispatcher;
 use crate::inputs;
-use crate::job::{UnitFile, Work};
+use crate::job::{Manifest, UnitFile, Work};
 use crate::jobs::Job;
 use crate::libraries;
+use crate::mapping;
 use crate::node::Node;
 use crate::quantity::count;
 use crate::recipe;
@@ -21,7 +23,7 @@ use crate::saving::{BEST, ResultsFolder};
 use crate::scheduler::Scheduler;
 use crate::store::Reservation;
 use crate::training;
-use crate::units::{self, Division, Units};
+use crate::units::Division;
 
 /// Runs a job, or what is left of it. Dropping the future stops it.
 pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
@@ -30,7 +32,11 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     let results = ResultsFolder::open(&job, node.store.clone(), node.jobs.diary.clone())?;
     // If the job goes on after a stop, it has what it needs from the others.
     if node.jobs.diary.files_of(job.number)?.is_none() {
-        inputs::wait_for_others(&node, &job).await?;
+        tokio::select! {
+            result = inputs::wait_for_others(&node, &job) => result?,
+            () = chains::leave_behind_the_others(&node, &job) => {}
+        }
+        chains::check_keeper(&node, &job)?;
     }
     let started = Instant::now();
     let (files, _kept) = find_files(&node, &job).await?;
@@ -45,7 +51,7 @@ pub async fn run_job(node: Arc<Node>, job: Arc<Job>) -> Result<()> {
     }
     let mut scheduler = Scheduler::new(node.clone(), job.clone(), results);
     match &job.manifest.work {
-        Work::Map { .. } => run_units(&job, files, &division, &mut scheduler).await?,
+        Work::Map { .. } => mapping::run(&node, &job, files, &division, &mut scheduler).await?,
         Work::Rounds { state, .. } => {
             training::run(node.clone(), job.clone(), files, state, &mut scheduler).await?;
         }
@@ -80,21 +86,29 @@ async fn find_files(node: &Arc<Node>, job: &Arc<Job>) -> Result<(Vec<UnitFile>, 
             "some files of this job are lost or damaged in the store: reading them again".into(),
         );
     }
-    let mut files = {
-        let (node, job) = (node.clone(), job.clone());
-        tokio::task::spawn_blocking(move || job.manifest.collect_files(&node.store)).await??
-    };
+    let files = collect_files(node, job, job.manifest.clone()).await?;
     for input in recipe::changed_inputs(&job.manifest, &files)? {
         job.progress.tell(format!(
             "in/{input} has changed since this recipe was written, so the results may be different"
         ));
     }
-    // Getting the libraries takes a while, and other jobs need room too.
-    let _kept_so_far = node.store.reserve(&files)?;
-    files.extend(get_libraries(node, job).await?);
     let kept = node.store.reserve(&files)?;
     node.jobs.diary.remember_files(job.number, &files)?;
     Ok((files, kept))
+}
+
+/// Brings into the store all files that this manifest of a job asks for.
+pub async fn collect_files(
+    node: &Arc<Node>,
+    job: &Job,
+    manifest: Manifest,
+) -> Result<Vec<UnitFile>> {
+    let store = node.store.clone();
+    let mut files = tokio::task::spawn_blocking(move || manifest.collect_files(&store)).await??;
+    // Getting the libraries takes a while, and other jobs need room too.
+    let _kept_so_far = node.store.reserve(&files)?;
+    files.extend(get_libraries(node, job).await?);
+    Ok(files)
 }
 
 /// Leaves the recipe of a job next to its results. If this cannot be done, the job
@@ -121,6 +135,11 @@ async fn get_libraries(node: &Node, job: &Job) -> Result<Vec<UnitFile>> {
     if program.libraries.is_empty() {
         return Ok(Vec::new());
     }
+    if let Some(files) = node.jobs.diary.libraries_of(job.number)?
+        && node.store.find_missing(&files).await?.is_empty()
+    {
+        return Ok(files);
+    }
     job.progress.tell(format!("getting the libraries {}", program.libraries.join(" and ")));
     let (output, mut lines) = mpsc::channel(100);
     let show_lines = async {
@@ -137,19 +156,4 @@ async fn get_libraries(node: &Node, job: &Job) -> Result<Vec<UnitFile>> {
         versions => format!("this job brings {}", versions.join(", ")),
     });
     Ok(files)
-}
-
-/// Runs the units that are left of a job without rounds. `training.rs` does the others.
-async fn run_units(
-    job: &Job,
-    files: Vec<UnitFile>,
-    division: &Division<'_>,
-    scheduler: &mut Scheduler,
-) -> Result<()> {
-    scheduler.results.check_division(division)?;
-    let done_by = scheduler.results.units_done()?;
-    job.tell_what_is_done(done_by.len() as u32, job.manifest.units_per_round(), "unit");
-    let units = Units::new(&job.manifest, &units::new_name(&job.manifest), 0, files)?;
-    scheduler.run_round(units, &done_by).await?;
-    Ok(())
 }

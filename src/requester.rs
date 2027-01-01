@@ -124,7 +124,8 @@ impl GrantedTurn {
         let started = Instant::now();
         let traffic = self.conversation.traffic.clone();
         self.conversation.say(&Message::Run(Box::new(unit.clone()))).await?;
-        let send = self.conversation.hand_over(&unit.files, store);
+        let files = unit.files_to_bring();
+        let send = self.conversation.hand_over(&files, store);
         follow(send, "sending files", &traffic.sending, &mut tell).await?;
         match self.conversation.hear_soon().await? {
             Message::Started => tell(News::Started),

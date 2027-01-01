@@ -7,6 +7,7 @@ mod backups;
 mod batteries;
 mod best;
 mod candidates;
+mod chains;
 mod cheaters;
 mod choosing;
 mod credits;

@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::slice;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -218,7 +219,8 @@ async fn a_worker_is_ready_for_the_next_unit_whatever_a_requester_says() {
 
 /// The requester's side of a conversation about all that was done without it.
 fn collect(name: &str, from: u32) -> Vec<Step> {
-    let mut script = vec![say(Message::Collect { job: name.into(), from }), Step::Listen];
+    let mut script =
+        vec![say(Message::Collect { job: name.into(), from, files: None }), Step::Listen];
     // For each round its results, and then what it has printed.
     script.extend((0..2 * (ROUNDS - from)).map(|_| say(Message::SendFiles(Vec::new()))));
     script.push(say(Message::Accept { credits: 1.0 }));
@@ -271,7 +273,8 @@ async fn a_machine_that_goes_on_alone_survives_whatever_its_requester_says() {
     pc.node.errands.keep_only_those_of(&[]).await;
     let hash = "0".repeat(64).parse().unwrap();
     let largest = UnitFile { path: "in/all".into(), hash, size: Size::gigabytes(1).0 };
-    assert!(pc.node.store.reserve(&[largest]).is_ok(), "something is still reserved");
+    let has_room = || pc.node.store.reserve(slice::from_ref(&largest)).is_ok();
+    wait_until("all files to be of no use", has_room).await;
 }
 
 /// Each of them takes a little memory, and may fill the disk.
@@ -445,6 +448,7 @@ async fn only_rounds_that_make_sense_are_collected_whatever_a_worker_says() {
         worker,
         name: "training".into(),
         since: Utc::now() - Duration::from_secs(3600),
+        makes_inputs: false,
         is_ready: true,
         known_at: None,
         is_given_up: false,
@@ -457,6 +461,7 @@ async fn only_rounds_that_make_sense_are_collected_whatever_a_worker_says() {
             job: &job,
             keeper: &keeper,
             results: &results,
+            first_files: FileHash::of(b""),
             halfway: &mut halfway,
         };
         tokio::join!(collector.collect(1, ours), play(script, theirs, Duration::ZERO)).0

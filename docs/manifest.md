@@ -129,6 +129,9 @@ send a whole series of jobs in the evening, and find them done in the morning:
 
     mulo submit draw.toml train.toml infer.toml
 
+If another machine does the first of them, it can [do them all](share.md#switch-your-machine-off)
+while yours is switched off.
+
 - **If you train again**, the jobs that you send after that use the new network.
 - **To use an earlier attempt**, write where its results are, for example
   `"results/unet-train/best"`. A path like this one means what is there at this

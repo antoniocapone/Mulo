@@ -129,7 +129,11 @@ pub async fn wait_for_others(node: &Node, job: &Job) -> Result<()> {
             std::future::pending::<()>().await;
         }
         job.progress.show_waiting_for(None);
-        ensure!(end == End::Done, "it needs the results of {}", describe(&other));
+        if end != End::Done {
+            // What another machine may have made of them is of no use either.
+            node.jobs.keepers.dismiss(job.number)?;
+            bail!("it needs the results of {}", describe(&other));
+        }
     }
     Ok(())
 }

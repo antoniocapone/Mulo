@@ -9,7 +9,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
 
@@ -23,7 +23,7 @@ use crate::store::{Reservation, Store};
 use crate::units::Division;
 
 /// The folder with the state that the last round has left.
-const LAST: &str = "state";
+pub const LAST: &str = "state";
 /// The folder with the state of the best round, if the job looks for it.
 pub const BEST: &str = "best";
 
@@ -36,6 +36,8 @@ pub struct ResultsFolder {
     job: u32,
     /// The result that holds the state, if this job has rounds.
     state: Option<String>,
+    /// The best state, once we have saved it or looked for it.
+    best: Mutex<Option<(UnitFile, Reservation)>>,
 }
 
 /// Creates the folder of a new job. Returns false if it is already there.
@@ -67,7 +69,7 @@ impl ResultsFolder {
         fs::create_dir_all(&path)
             .with_context(|| format!("cannot create the folder {}", path.display()))?;
         let state = job.manifest.state().map(str::to_owned);
-        Ok(ResultsFolder { path, store, diary, job: job.number, state })
+        Ok(ResultsFolder { path, store, diary, job: job.number, state, best: Mutex::default() })
     }
 
     /// How many rounds are over.
@@ -143,7 +145,7 @@ impl ResultsFolder {
         best: Option<(&BestRound, &UnitFile)>,
     ) -> Result<()> {
         if let Some((_, state)) = best {
-            self.store.copy_out(state, &self.place_of_state(BEST, state)?)?;
+            self.copy_best(state)?;
         }
         self.store.copy_out(state, &self.place_of_state(LAST, state)?)?;
         let units = rounds.iter().map(|(round, opinion)| {
@@ -174,8 +176,31 @@ impl ResultsFolder {
 
     /// Saves the state of the best round so far, in place of the previous one.
     pub fn save_best(&self, best: &BestRound, state: &UnitFile) -> Result<()> {
-        self.store.copy_out(state, &self.place_of_state(BEST, state)?)?;
+        self.copy_best(state)?;
         self.diary.remember_best(self.job, best)
+    }
+
+    fn copy_best(&self, state: &UnitFile) -> Result<()> {
+        *self.best.lock().unwrap() = None;
+        self.store.copy_out(state, &self.place_of_state(BEST, state)?)
+    }
+
+    /// The best state so far, protected in the store for whoever goes on without us. It is
+    /// there as long as this folder is open.
+    pub fn best_state(&self) -> Result<Option<UnitFile>> {
+        let Some(name) = &self.state else { return Ok(None) };
+        let mut best = self.best.lock().unwrap();
+        if best.is_none() {
+            let place = self.path.join(BEST).join(name);
+            if !place.exists() {
+                return Ok(None);
+            }
+            let (hash, size) = self.store.add_file(&place)?;
+            let state = UnitFile { path: name.clone(), hash, size };
+            let kept = self.store.reserve(slice::from_ref(&state))?;
+            *best = Some((state, kept));
+        }
+        Ok(best.as_ref().map(|(state, _)| state.clone()))
     }
 
     /// Whether there still is a best state. Any other state of the same job has
@@ -197,7 +222,12 @@ impl ResultsFolder {
 /// units have no round.
 pub fn folder_of(results: &Path, round: Option<u32>, unit: u32) -> PathBuf {
     let folder = round.map_or_else(|| results.to_owned(), |round| folder_of_round(results, round));
-    folder.join(format!("unit-{unit}"))
+    folder.join(folder_of_unit(unit))
+}
+
+/// What the folder with the results of a unit is called.
+pub fn folder_of_unit(unit: u32) -> String {
+    format!("unit-{unit}")
 }
 
 pub fn folder_of_round(results: &Path, round: u32) -> PathBuf {

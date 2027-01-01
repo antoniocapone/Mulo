@@ -84,8 +84,7 @@ pub struct Rest {
 /// A machine that could do the rest of a job.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
-    /// Missing if its version of Mulo is too old to say what it could do.
-    pub offer: Option<Offer>,
+    pub offer: Offer,
     /// The round that is to do has already gone wrong there.
     pub has_failed: bool,
     /// How much work a round has taken there, if it has done one. This says more
@@ -534,10 +533,11 @@ impl Plan<'_> {
     /// one that is running, and then for all the others, if nothing else runs there.
     fn seconds_on(&self, machine: NodeId, job: &WholeJob) -> (f64, f64) {
         let (rest, choice) = (&job.rest, &job.rest.choices[&machine]);
-        let Some(offer) = choice.offer.as_ref().filter(|offer| offer.share > 0.0) else {
-            // Nobody knows, or it has no time for us. So it comes after all others.
+        let offer = &choice.offer;
+        if offer.share == 0.0 {
+            // It has no time for us, so it comes after all others.
             return (f64::INFINITY, 0.0);
-        };
+        }
         let usual_work = self.usual_work / f64::from(rest.rounds);
         let work = rest.work_on(machine).unwrap_or(usual_work);
         let round = work / (offer.machine.speed * offer.share) + choice.seconds_per_round;
@@ -549,7 +549,7 @@ impl Plan<'_> {
 }
 
 fn offer_to(job: &WholeJob, machine: NodeId) -> Option<&Offer> {
-    job.rest.choices.get(&machine)?.offer.as_ref()
+    Some(&job.rest.choices.get(&machine)?.offer)
 }
 
 fn uses_gpu(job: &WholeJob, machine: NodeId) -> bool {
@@ -562,9 +562,9 @@ fn usual_work(jobs: &BTreeMap<u32, WholeJob>) -> f64 {
     let known: Vec<f64> =
         rests().filter_map(|rest| Some(rest.work? * f64::from(rest.rounds))).collect();
     if known.is_empty() {
-        let offers =
-            rests().flat_map(|rest| rest.choices.values()).filter_map(|c| c.offer.as_ref());
-        return offers.map(|offer| offer.machine.speed).fold(0.0, f64::max) * USUAL_SECONDS;
+        let choices = rests().flat_map(|rest| rest.choices.values());
+        return choices.map(|choice| choice.offer.machine.speed).fold(0.0, f64::max)
+            * USUAL_SECONDS;
     }
     known.iter().sum::<f64>() / known.len() as f64
 }
@@ -590,7 +590,7 @@ mod tests {
 
     fn choice(offer: Offer) -> Choice {
         let (seconds_to_begin, seconds_per_round) = (0.0, 0.0);
-        let (offer, has_failed, work) = (Some(offer), false, None);
+        let (has_failed, work) = (false, None);
         Choice { offer, has_failed, work, seconds_to_begin, seconds_per_round }
     }
 
@@ -664,7 +664,7 @@ mod tests {
     /// The same job, but the pc has a GPU for it.
     fn on_gpu(mut job: WholeJob) -> WholeJob {
         let choice = job.rest.choices.get_mut(&someone(PC)).unwrap();
-        choice.offer.as_mut().unwrap().machine.device = Device::Cuda;
+        choice.offer.machine.device = Device::Cuda;
         job
     }
 
@@ -850,23 +850,9 @@ mod tests {
         for (share, goes_to) in [(1.0, PC), (0.5, PC), (0.2, LAPTOP), (0.0, LAPTOP)] {
             let mut job = training(None, &[(LAPTOP, 1.0), (PC, 4.0)]);
             let choice = job.rest.choices.get_mut(&someone(PC)).unwrap();
-            choice.offer.as_mut().unwrap().share = share;
+            choice.offer.share = share;
             assert_eq!(plan(vec![job]), [(goes_to, None)], "{share}");
         }
-    }
-
-    #[test]
-    fn a_machine_that_cannot_say_what_it_could_do_comes_last() {
-        let mut job = training(None, &[(LAPTOP, 0.001), (PC, 1.0), (TABLET, 1.0)]);
-        let choices = &mut job.rest.choices;
-        [PC, TABLET].iter().for_each(|old| choices.get_mut(&someone(*old)).unwrap().offer = None);
-        assert_eq!(plan(vec![job.clone()]), [(LAPTOP, None)]);
-
-        job.rest.choices.remove(&someone(LAPTOP));
-        let places = plan(vec![job.clone(), job.clone(), job]);
-        assert_ne!(places[0].0, places[1].0, "each of them gets one: {places:?}");
-        assert!(places[0].1.is_none() && places[1].1.is_none(), "{places:?}");
-        assert!(places[2].1.is_some(), "nobody knows if there is room for two: {places:?}");
     }
 
     #[test]

@@ -57,19 +57,7 @@ pub type NodeId = iroh::PublicKey;
 pub const DEFAULT_PORT: u16 = 47600;
 /// Nodes only connect if this text is the same. Its number has to grow when a
 /// message changes so much that earlier versions would not understand it.
-pub const PROTOCOL: &[u8] = b"mulo/4";
-/// This one grows when there is something new to say, which earlier versions would not
-/// understand. A node says its own when it introduces itself, so that others know.
-const REVISION: u32 = WITH_ERRANDS;
-/// Since this revision, nodes answer questions about how they are, what they could do for
-/// a unit, and how fast the line to them is.
-const WITH_QUESTIONS: u32 = 1;
-/// Since this one, they pass on all that a unit shows on its screen.
-pub const WITH_SCREENS: u32 = 2;
-/// Since this one, they can go on with a training while its requester is away.
-const WITH_ERRANDS: u32 = 3;
-/// Since this one, a job can say how much memory of the GPU it needs.
-pub const WITH_GPU_MEMORY: u32 = 3;
+pub const PROTOCOL: &[u8] = b"mulo/5";
 const TIME_BETWEEN_ATTEMPTS: Duration = Duration::from_secs(2);
 const TIME_TO_CONNECT: Duration = Duration::from_secs(5);
 /// With each node. There is one about its receipts, and one for every unit that
@@ -148,8 +136,6 @@ struct NotConnected;
 struct Said {
     /// Until when the machine is lent.
     availability: Availability,
-    /// The `REVISION` of the node.
-    revision: u32,
     /// For how long it goes on with a training of ours while we are away.
     alone: Alone,
 }
@@ -250,24 +236,6 @@ impl Network {
     /// Until when another machine is lent, as far as we know.
     pub fn availability_of(&self, node: NodeId) -> Availability {
         self.what_said(node).availability
-    }
-
-    /// Whether a node that is connected can answer all that we may ask.
-    pub async fn knows_our_questions(&self, node: NodeId) -> bool {
-        self.knows(node, WITH_QUESTIONS).await
-    }
-
-    /// Whether a node that is connected knows this revision. If it has only just arrived,
-    /// this waits until it has introduced itself.
-    pub async fn knows(&self, node: NodeId, revision: u32) -> bool {
-        let has_introduced_itself = |_: &()| self.said.lock().unwrap().contains_key(&node);
-        let _ = self.changes().wait_for(has_introduced_itself).await;
-        self.revision_of(node) >= revision
-    }
-
-    /// The last revision that a node knows, or 0 until it has introduced itself.
-    pub fn revision_of(&self, node: NodeId) -> u32 {
-        self.what_said(node).revision
     }
 
     fn what_said(&self, node: NodeId) -> Said {

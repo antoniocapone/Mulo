@@ -16,12 +16,11 @@ use crate::gpu_memory;
 use crate::job::{Needs, UnitFile, WorkUnit};
 use crate::libraries;
 use crate::net::protocol::{Conversation, Message};
-use crate::net::{self, NodeId, WITH_SCREENS};
+use crate::net::{self, NodeId};
 use crate::node::Node;
 use crate::queue::Turn;
 use crate::runner::{MachineInfo, Outcome};
 use crate::running::{End, Run};
-use crate::screen::Update;
 use crate::store::{OverTheLimit, Reservation};
 use crate::text::printable;
 
@@ -180,7 +179,7 @@ async fn follow(
     conversation: &mut Conversation,
 ) -> Result<Verdict> {
     conversation.say(&Message::Started).await?;
-    let outcome = match show_until_the_end(node, requester, run, conversation).await? {
+    let outcome = match show_until_the_end(run, conversation).await? {
         Some(End::Over(outcome)) => outcome,
         Some(End::TakenBack) => {
             info!("stopped {}: this machine is no longer lent", unit.describe());
@@ -208,42 +207,19 @@ async fn follow(
 
 /// Passes on what a unit prints, until it ends. Returns nothing if the requester leaves
 /// before.
-pub async fn show_until_the_end(
-    node: &Node,
-    requester: NodeId,
-    run: &Run,
-    conversation: &mut Conversation,
-) -> Result<Option<End>> {
+pub async fn show_until_the_end(run: &Run, conversation: &mut Conversation) -> Result<Option<End>> {
     let mut reader = run.screen.read();
     let end = loop {
         tokio::select! {
             end = run.wait_for_the_end() => break end,
-            update = reader.next() => pass_on(node, requester, update, conversation).await?,
+            update = reader.next() => conversation.say(&Message::Screen(update)).await?,
             left = conversation.other_side_left() => return left.map(|()| None),
         }
     };
     if let Some(update) = reader.rest() {
-        pass_on(node, requester, update, conversation).await?;
+        conversation.say(&Message::Screen(update)).await?;
     }
     Ok(Some(end))
-}
-
-/// Tells the requester what is new on the screen of its unit.
-async fn pass_on(
-    node: &Node,
-    requester: NodeId,
-    update: Update,
-    conversation: &mut Conversation,
-) -> Result<()> {
-    if requester == node.id || node.network.revision_of(requester) >= WITH_SCREENS {
-        return conversation.say(&Message::Screen(update)).await;
-    }
-    // Earlier versions only know lines that have ended, one at a time.
-    let lines = update.lines.iter().map(|line| printable(line));
-    for line in lines.filter(|line| !line.is_empty()) {
-        conversation.say(&Message::Output(line)).await?;
-    }
-    Ok(())
 }
 
 /// Waits until the requester says whether the results are good. It takes a

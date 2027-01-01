@@ -2,26 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::sync::Arc;
 
 use mulo::control;
 use mulo::jobs;
 use mulo::log;
 use mulo::net;
-use mulo::net::protocol::{Conversation, Message};
-use mulo::quantity::Size;
-use mulo::requester::{self, Answer, Failure, News};
-use mulo::runner::Outcome;
 use mulo::screen::{Update, note};
-use mulo::store::Store;
 use mulo::terminal::Tab;
 use mulo::text::printable;
 use serde_json::json;
 
 use crate::page::Browser;
-use crate::simulation::{
-    Job, Machine, SimulatedNode, done_so_far, introduce, unit_with, wait_until, your_turn,
-};
+use crate::simulation::{Job, Machine, SimulatedNode, done_so_far, introduce, wait_until};
 
 /// Its script fills a progress bar, in a tenth of a second for each round.
 const TRAINING: Job = Job {
@@ -205,65 +197,6 @@ async fn whoever_watches_too_late_hears_where_to_look() {
     let error = watch(&laptop, &job, None).await.unwrap_err();
     let place = log::place(&job.results).display().to_string();
     assert!(error.contains("no script of job 1 has run since") && error.ends_with(&place));
-}
-
-/// Earlier versions of Mulo would take a message that they do not know for a mistake.
-#[tokio::test]
-async fn a_requester_with_an_old_version_gets_only_lines_that_have_ended() {
-    let pc = Machine::named("pc").start_alone().await;
-    let stranger = iroh::SecretKey::generate().public();
-    let (mut ours, theirs) = Conversation::within_this_node();
-    let mut unit = unit_with(&[]);
-    unit.run = ["draw", "2000"].map(String::from).into();
-    let ask = async move {
-        ours.say(&Message::AskForTurn(unit.needs.clone())).await.unwrap();
-        assert!(matches!(ours.hear().await.unwrap(), Message::YourTurn(_)));
-        ours.say(&Message::Run(Box::new(unit.clone()))).await.unwrap();
-        let mut lines = Vec::new();
-        loop {
-            match ours.hear().await.unwrap() {
-                Message::SendFiles(_) | Message::Started => {}
-                Message::Output(line) => lines.push(line),
-                Message::Ended(_) => return lines,
-                other => panic!("it does not know {other:?}"),
-            }
-        }
-    };
-    let (_, lines) = tokio::join!(net::answer(&pc.node, stranger, theirs), ask);
-    assert_eq!(lines, ["draw: 2000 steps", FULL]);
-}
-
-#[tokio::test]
-async fn the_lines_of_a_worker_with_an_old_version_are_shown_too() {
-    let (mut old, ours) = Conversation::within_this_node();
-    let work = async move {
-        assert!(matches!(old.hear().await.unwrap(), Message::AskForTurn(_)));
-        old.say(&your_turn(100.0)).await.unwrap();
-        assert!(matches!(old.hear().await.unwrap(), Message::Run(_)));
-        let end = Message::Ended(Outcome::failed("no luck"));
-        let output = ["step 1", "\x1b[2Jstep 2"].map(|line| Message::Output(line.into()));
-        let [one, two] = output;
-        for message in [Message::SendFiles(Vec::new()), Message::Started, one, two, end] {
-            old.say(&message).await.unwrap();
-        }
-    };
-    let folder = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(folder.path().into(), Size::gigabytes(1)).unwrap());
-    let (unit, friend) = (unit_with(&[]), iroh::SecretKey::generate().public());
-    let mut shown = Vec::new();
-    let show = |news| {
-        if let News::Printed(update) = news {
-            shown.push(update);
-        }
-    };
-    let ask = async {
-        let turn = requester::ask_for_turn(friend, ours, &unit.needs).await;
-        let Ok(Answer::Yes(mut turn)) = turn else { panic!("it was refused a turn") };
-        turn.run(&unit, &store, show).await
-    };
-    let (result, ()) = tokio::join!(ask, work);
-    assert!(matches!(result, Err(Failure::Unit(reason)) if reason == "no luck"));
-    assert_eq!(plain(&shown), ["step 1", "step 2"]);
 }
 
 #[tokio::test]

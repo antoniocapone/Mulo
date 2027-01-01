@@ -358,8 +358,7 @@ async fn leave_with_a_friend(
     laptop: &SimulatedNode,
     connection: &Connection,
 ) -> (Arc<jobs::Job>, Conversation) {
-    say(connection, br#"{"name": "friend", "lent_for": null, "alone": "24h", "revision": 3}"#)
-        .await;
+    say(connection, br#"{"name": "friend", "lent_for": null, "alone": "24h"}"#).await;
     let is_connected = || !laptop.node.workers().is_subset(&[laptop.node.id].into());
     wait_until("the friend to be there", is_connected).await;
     let job = laptop.start_job(TRAINING);

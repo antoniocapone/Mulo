@@ -79,13 +79,7 @@ pub async fn test_all(node: &Node, machines: BTreeSet<NodeId>) -> Vec<TestedLine
 async fn test_one(node: &Node, machine: NodeId) -> Result<Duration> {
     ensure!(machine != node.id, "there is no line to this machine itself");
     ensure!(node.network.connected().contains(&machine), "it cannot be reached now");
-    let test = async {
-        ensure!(
-            node.network.knows_our_questions(machine).await,
-            "it has an older version of Mulo, which cannot test lines: update it"
-        );
-        test(&mut node.network.talk_to(machine).await?).await
-    };
+    let test = async { test(&mut node.network.talk_to(machine).await?).await };
     let (line, answers_in) = tokio::select! {
         biased;
         () = wait_for_real_files(node) => {

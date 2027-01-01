@@ -6,7 +6,7 @@ Nodes connect with QUIC, through the `iroh` library. A node is known by its
 public key, and the connection proves that whoever answers has the secret key
 that goes with it. All traffic is encrypted.
 
-Both must speak the same version of the protocol, which is now `mulo/4`. If they
+Both must speak the same version of the protocol, which is now `mulo/5`. If they
 do not, they cannot connect, and `mulo peers` says to update them.
 
 1. Both nodes call each other, from the same UDP port where they listen (47600
@@ -24,11 +24,11 @@ Each conversation has a stream of its own, so many go on at the same time.
 ## An introduction
 
 It says what the node is called, for how long its machine is still lent, how to
-wake it, what it does while others are away, and which questions it can answer:
+wake it, and what it does while others are away:
 
     {"name": "office pc", "lent_for": "10m",
      "waking": {"cards": ["3c:7c:3f:10:ab:01"], "hours": "22-8"},
-     "alone": "24h", "revision": 3}
+     "alone": "24h"}
 
 `lent_for` is `null` if no end is in sight, and `"0s"` if the machine is not
 lent now. It is not a time of the day, because the clocks of two machines may
@@ -43,18 +43,8 @@ which every machine on the same network can see anyway. The code is in
 [waking.rs](../src/net/waking.rs).
 
 `alone` is for how long the machine goes on with [a training whose requester is
-away](#going-on-without-the-requester). If it is `"never"`, or missing, it gets no
-instructions for that.
-
-`revision` grows whenever there is something new to say. A node only says what
-the other one can understand, so machines with different versions of Mulo go on
-working together. Version 0.1.0 says nothing about it, which counts as 0:
-
-| Revision | What is new |
-|---|---|
-| 1 | [What could your machine do for this?](#asking-what-a-machine-could-do) [How is it?](#asking-how-a-machine-is) [How fast is our line?](#testing-the-line) |
-| 2 | [What is on the screen of a unit](#what-a-unit-prints), and not only the lines that have ended |
-| 3 | [A training that goes on without its requester](#going-on-without-the-requester), and how much memory of the GPU a unit needs |
+away](#going-on-without-the-requester). If it is `"never"`, it gets no instructions for
+that.
 
 ## A whole conversation
 
@@ -103,9 +93,6 @@ show, and says what is new there a few times a second:
 the others, so they replace the ones of before. The worker remembers the last
 1000 lines. If a unit prints more in the meantime, the first ones never arrive,
 and `lost` says how many they were.
-
-A requester whose revision is lower than 2 gets `Output "loss 0.5"` for each
-line that has ended.
 
 ### Other endings
 

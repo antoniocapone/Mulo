@@ -21,7 +21,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 
-use crate::names::{OLD_VERSION, connect_again, connect_to, say};
+use crate::names::{connect_again, connect_to, say};
 use crate::notices::{wait_for_question, wait_to_be_asked};
 use crate::page::Browser;
 use crate::simulation::{
@@ -264,8 +264,7 @@ async fn a_training_goes_on_without_rounds_that_make_no_sense() {
         let laptop = laptop.fall_asleep().wake_up().await;
 
         let connection = connect_again(&us, &laptop).await;
-        say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h", "revision": 3}"#)
-            .await;
+        say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h"}"#).await;
         let is_the_question = |message: &Message| matches!(message, Message::Collect { job, from: 0 } if job == "measure-1");
         let mut conversation = wait_for_question(&connection, is_the_question).await;
         conversation.say(&serde_json::from_value(answer).unwrap()).await.unwrap();
@@ -311,20 +310,6 @@ async fn nobody_else_can_take_or_stop_a_training() {
 
     laptop.wait_for(job.number).await.unwrap();
     assert_eq!(pc.units_begun(), 8);
-}
-
-/// It could not understand them, so it stops as soon as we leave.
-#[tokio::test]
-async fn a_machine_with_an_older_version_gets_no_instructions() {
-    let laptop = Machine::named("laptop").start().await;
-    let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, OLD_VERSION).await;
-    let job = laptop.start_job_on(&["friend"], TRAINING).await;
-    let mut conversation = wait_to_be_asked(&connection).await;
-    conversation.say(&your_turn(1000.0)).await.unwrap();
-    let Message::Run(unit) = conversation.hear().await.unwrap() else { panic!("not a unit") };
-    assert_eq!(unit.errand, None);
-    assert_eq!(laptop.node.jobs.keepers.of(job.number), None);
 }
 
 /// Our owner chooses other machines for a job, or any if there are none.
@@ -500,8 +485,7 @@ async fn nobody_goes_on_with_a_training_before_having_its_files() {
     let laptop = Machine::named("laptop").start().await;
     let browser = Browser::open(&laptop).await;
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h", "revision": 3}"#)
-        .await;
+    say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "24h"}"#).await;
     let job = laptop.start_job_on(&["friend"], TRAINING).await;
     let is_this = |message: &Message| matches!(message, Message::AskForOffer(_));
     let mut question = wait_for_question(&connection, is_this).await;

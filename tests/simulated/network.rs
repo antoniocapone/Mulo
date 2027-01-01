@@ -14,7 +14,7 @@ use mulo::status::{self, PeerState};
 use tokio::runtime::Runtime;
 use tokio::time::Instant;
 
-use crate::names::{OLD_VERSION, connect_again, connect_to, say};
+use crate::names::{INTRODUCTION, connect_again, connect_to, say};
 use crate::notices::wait_to_be_asked;
 use crate::simulation::{Job, Machine, has_said, introduce, unit_with, wait_until};
 
@@ -306,17 +306,17 @@ async fn a_node_that_is_no_longer_trusted_is_cut_off() {
 
 /// Otherwise a training would lose its machine whenever the two meet again.
 #[tokio::test]
-async fn whoever_has_said_nothing_yet_is_not_taken_for_an_old_version() {
+async fn whoever_has_said_nothing_yet_does_not_seem_to_refuse_to_go_on_alone() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     let network = &laptop.node.network;
-    let seems_old = || network.time_alone_on(us.id()) == Some(Alone::Never);
+    let seems_to_refuse = || network.time_alone_on(us.id()) == Some(Alone::Never);
     wait_until("the laptop to know us", || network.connected().contains(&us.id())).await;
-    assert!(!seems_old());
-    say(&connection, OLD_VERSION).await;
-    wait_until("the laptop to hear it", seems_old).await;
+    assert!(!seems_to_refuse());
+    say(&connection, INTRODUCTION).await;
+    wait_until("the laptop to hear it", seems_to_refuse).await;
 
     connection.close(0_u32.into(), b"");
     wait_until("the laptop to notice", || network.connected().is_empty()).await;
-    assert!(!seems_old(), "it may come back with another version");
+    assert!(!seems_to_refuse(), "its owner may have changed this by then");
 }

@@ -10,7 +10,6 @@ use mulo::net::protocol::Message;
 use mulo::settings::Changes;
 use serde_json::{Value, json};
 
-use crate::names::{connect_to, say};
 use crate::page::Browser;
 use crate::simulation::{Job, Machine, SimulatedNode, introduce, wait_until};
 use crate::taking_back::share;
@@ -153,16 +152,4 @@ async fn the_page_asks_the_machines_only_when_it_shows_them() {
     assert_eq!(page.status().await["lending"]["hidden"], json!(["units"]));
     let ours = page.ask("/machine").await;
     assert!(!ours[1].as_str().unwrap().contains("running"), "{ours}");
-}
-
-/// It could not answer, and it would write in its log that it does not understand.
-#[tokio::test]
-async fn an_older_machine_is_not_asked_what_it_does_not_know() {
-    let laptop = Machine::named("laptop").start().await;
-    let (us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "old pc", "lent_for": null}"#).await;
-    let has_heard_us = || laptop.node.name_of(us.id()) == "old pc";
-    wait_until("the laptop to hear our name", has_heard_us).await;
-    let shown = seen_below("old pc ", &laptop).await;
-    assert_eq!(shown, ["it has an older version of Mulo, which says no more: update it"]);
 }

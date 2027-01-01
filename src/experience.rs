@@ -79,7 +79,7 @@ impl Experience {
     pub fn expect_of(
         &self,
         machine: NodeId,
-        offer: Option<Offer>,
+        offer: Offer,
         line: Line,
         state: u64,
         files: u64,

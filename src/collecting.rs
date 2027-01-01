@@ -67,7 +67,7 @@ async fn give_rounds(
             Found::Running(round, run) => {
                 let machine = run.machine.clone();
                 conversation.say(&Message::StillRunning { round, machine }).await?;
-                let end = worker::show_until_the_end(node, requester, &run, conversation).await?;
+                let end = worker::show_until_the_end(&run, conversation).await?;
                 if end.is_none() {
                     return Ok(());
                 }

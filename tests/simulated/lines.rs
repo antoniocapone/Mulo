@@ -59,7 +59,7 @@ async fn friend_with_a_line(
     megabytes: usize,
 ) -> (iroh::Endpoint, JoinHandle<(Instant, Instant)>) {
     let (us, connection) = connect_to(laptop).await;
-    let introduction = format!(r#"{{"name": "{name}", "lent_for": null, "revision": 1}}"#);
+    let introduction = format!(r#"{{"name": "{name}", "lent_for": null, "alone": "never"}}"#);
     say(&connection, introduction.as_bytes()).await;
     let node = &laptop.node;
     let is_known = || node.network.connected().contains(&us.id()) && node.name_of(us.id()) == name;
@@ -207,16 +207,10 @@ async fn a_line_that_cannot_be_tested_says_why() {
     let nobody = laptop.command(Request::TestLines { machines: Vec::new() }).await.unwrap_err();
     assert!(nobody.contains("no other machine can be reached"), "{nobody}");
 
-    // This one says nothing about its revision, as in the first version of Mulo.
-    let (us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "old pc", "lent_for": null}"#).await;
-    let is_known = || laptop.node.name_of(us.id()) == "old pc";
-    wait_until("the laptop to hear our name", is_known).await;
     let gone = iroh::SecretKey::generate().public();
     laptop.node.ledger.trust(gone, "tablet", None).unwrap();
     for (machine, reason) in [
         ("laptop", "there is no line to this machine itself"),
-        ("old pc", "it has an older version of Mulo, which cannot test lines: update it"),
         ("tablet", "it cannot be reached now"),
     ] {
         assert_eq!(test_lines(&laptop, &[machine]).await, format!("{machine:<20} {reason}"));

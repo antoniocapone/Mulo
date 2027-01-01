@@ -11,7 +11,6 @@ use iroh::endpoint::Connection;
 use tokio::time::sleep;
 use tracing::{debug, info};
 
-use super::WITH_ERRANDS;
 use super::protocol::{Conversation, Message};
 use crate::net::NodeId;
 use crate::node::Node;
@@ -24,9 +23,6 @@ const TIME_TO_TRY_AGAIN: Duration = Duration::from_secs(10);
 pub async fn tell_ours(node: &Node, connection: &Connection) {
     let other = connection.remote_id();
     let tell = async {
-        if !node.network.knows(other, WITH_ERRANDS).await {
-            return;
-        }
         let mut changes = node.jobs.keepers.changes();
         loop {
             changes.mark_unchanged();

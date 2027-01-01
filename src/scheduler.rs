@@ -273,7 +273,7 @@ impl Scheduler {
             }
         } else if !current.round.is_over() {
             self.team.ask_for_offers(current.units.needs());
-            let choice = |(worker, offer): (NodeId, Option<&Offer>)| {
+            let choice = |(worker, offer): (NodeId, &Offer)| {
                 let has_failed = current.failed_on.contains(&worker);
                 (worker, Choice { has_failed, ..self.choice_of(worker, offer, &current.units) })
             };
@@ -294,7 +294,7 @@ impl Scheduler {
         let answer = offers::ask(&self.node, worker, units.needs()).await;
         let Ok(Answer::Yes(offer)) = answer else { return };
         self.known_units.entry(worker).or_default().insert(0);
-        let choice = self.choice_of(worker, offer.as_ref(), units);
+        let choice = self.choice_of(worker, &offer, units);
         self.seat.look_for_a_place(self.what_is_left(units, BTreeMap::from([(worker, choice)])));
         self.seat.has_started_on(worker, Instant::now());
     }
@@ -319,12 +319,12 @@ impl Scheduler {
     }
 
     /// What it would take to do the rest of a whole job on this machine.
-    fn choice_of(&self, worker: NodeId, offer: Option<&Offer>, units: &Units) -> Choice {
+    fn choice_of(&self, worker: NodeId, offer: &Offer, units: &Units) -> Choice {
         let (state, the_others) = units.sizes();
         let line = self.node.network.traffic_with(worker).line();
         let has_files = self.known_units.get(&worker).is_some_and(|units| !units.is_empty());
         let files = if has_files { 0 } else { the_others };
-        self.tally.experience.expect_of(worker, offer.cloned(), line, state, files)
+        self.tally.experience.expect_of(worker, offer.clone(), line, state, files)
     }
 
     /// Whether a whole job has to hear from some machines before it can choose.

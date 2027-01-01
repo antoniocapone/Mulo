@@ -13,7 +13,6 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::availability::{Availability, on_the_clock};
-use crate::gpu_memory;
 use crate::job::Needs;
 use crate::jobs::Job;
 use crate::ledger::TrustedNode;
@@ -49,7 +48,7 @@ pub struct Team {
     /// The turns that we are waiting for.
     turns: Questions<GrantedTurn>,
     /// The offers that we are waiting for. Only whole jobs need them.
-    offers: Questions<Option<Offer>>,
+    offers: Questions<Offer>,
     /// Reports when nodes arrive, leave, or are lent in another way.
     changes: watch::Receiver<()>,
     /// Those that were away when the job began, or when our owner chose other machines
@@ -90,8 +89,7 @@ struct Member {
 }
 
 struct Said {
-    /// Missing if its version of Mulo is too old to say.
-    offer: Option<Offer>,
+    offer: Offer,
     ask_again: Instant,
 }
 
@@ -134,10 +132,6 @@ impl Team {
             let (node, needs, asked_at) = (self.node.clone(), needs.clone(), Instant::now());
             self.turns.spawn(async move {
                 let ask = async {
-                    let limits = &needs.limits;
-                    if let Some(why) = gpu_memory::is_not_understood(&node, worker, limits).await {
-                        return Ok(Answer::No(why));
-                    }
                     let conversation = node.talk_to(worker).await?;
                     requester::ask_for_turn(worker, conversation, &needs).await
                 };
@@ -257,18 +251,11 @@ impl Team {
         Some(turn)
     }
 
-    fn hear_offer(
-        &mut self,
-        worker: NodeId,
-        asked_at: Instant,
-        answer: Result<Answer<Option<Offer>>>,
-    ) {
+    fn hear_offer(&mut self, worker: NodeId, asked_at: Instant, answer: Result<Answer<Offer>>) {
         self.members.entry(worker).or_default().asked_for_offer = false;
         if let Some(offer) = self.what_it_grants(worker, asked_at, answer) {
             let member = self.members.entry(worker).or_default();
-            if let Some(offer) = &offer {
-                member.machine = Some(offer.machine.clone());
-            }
+            member.machine = Some(offer.machine.clone());
             let ask_again = Instant::now() + TIME_TO_ASK_AGAIN;
             member.said = Some(Said { offer, ask_again });
         }
@@ -392,11 +379,10 @@ impl Team {
         })
     }
 
-    /// The workers that could run a unit, with what they offer. This is missing if
-    /// their version of Mulo is too old to say.
-    pub fn offers(&self) -> impl Iterator<Item = (NodeId, Option<&Offer>)> {
+    /// The workers that could run a unit, with what they offer.
+    pub fn offers(&self) -> impl Iterator<Item = (NodeId, &Offer)> {
         let welcome = self.members.iter().filter(|(worker, _)| self.is_welcome(**worker));
-        welcome.filter_map(|(worker, member)| Some((*worker, member.said.as_ref()?.offer.as_ref())))
+        welcome.filter_map(|(worker, member)| Some((*worker, &member.said.as_ref()?.offer)))
     }
 
     pub fn is_waiting_for_offers(&self) -> bool {

@@ -8,7 +8,6 @@ use mulo::commands::Request;
 use mulo::quantity::Size;
 use tokio::time::{Instant, sleep};
 
-use crate::names::{OLD_VERSION, connect_to, say};
 use crate::simulation::{Job, Machine, has_said, introduce, wait_to_hear, wait_until};
 
 /// It takes about twenty seconds.
@@ -93,19 +92,6 @@ async fn a_job_says_how_much_gpu_memory_it_took() {
     }
     let job = laptop.wait_for(job.number).await.unwrap();
     assert!(job.has_shown(", nor more than 5 GB of the GPU's, of 6GB"), "{:?}", job.lines);
-}
-
-/// It would not even understand what the job needs.
-#[tokio::test]
-async fn a_machine_with_an_earlier_version_is_told_to_update() {
-    let laptop = Machine::named("laptop").start().await;
-    let (old, connection) = connect_to(&laptop).await;
-    laptop.node.ledger.trust(old.id(), "old", None).unwrap();
-    laptop.node.network.trust_has_changed();
-    say(&connection, OLD_VERSION).await;
-    let job = laptop.start_job(SHORT);
-    wait_to_hear(&job, "its version of Mulo does not know \"gpu_memory\" yet").await;
-    job.cancel();
 }
 
 /// This also works between two machines.

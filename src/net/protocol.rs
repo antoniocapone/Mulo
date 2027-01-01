@@ -52,9 +52,6 @@ pub enum Message {
     SendFiles(Vec<FileHash>),
     /// Worker: I have all the files, so the unit starts now.
     Started,
-    /// Worker: the unit printed this line. This is for requesters that do not know the
-    /// next message, because their version of Mulo is older.
-    Output(String),
     /// Worker: this is new on the screen of the unit.
     Screen(Update),
     /// Worker: the unit ended, and this is how.
@@ -379,10 +376,9 @@ mod tests {
             json!({"Run": round_of_another}),
             json!({"SendFiles": [hash]}),
             json!("Started"),
-            json!({"Output": "loss 0.5"}),
             json!({"Screen": {"lost": 0, "lines": ["loss 0.5"], "unfinished": [" 20%|##  |"]}}),
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "memory": "1GB"}}}),
-            // The first nodes did not measure the memory, and do not mind if others do.
+            // Nobody may have been able to measure the memory.
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5}}}),
             json!({"Ended": {"Finished": {"results": [file], "seconds": 31.5, "gpu_memory": "6GB"}}}),
             json!({"Ended": {"Failed": {"reason": "it used too much memory"}}}),
@@ -483,7 +479,7 @@ mod tests {
             let (mut one, mut other) = Conversation::within_this_node();
             one.say(&goodbye).await.unwrap();
             drop(one);
-            let error = other.say(&Message::Output("hello".into())).await.unwrap_err();
+            let error = other.say(&Message::Started).await.unwrap_err();
             assert_eq!(error.to_string(), expected);
         }
     }
@@ -491,7 +487,7 @@ mod tests {
     #[tokio::test]
     async fn nothing_is_said_after_a_message_that_was_left_halfway() {
         let (mut one, mut other) = Conversation::within_this_node();
-        let long = Message::Output("blah ".repeat(100_000));
+        let long = Message::Refuse { reason: "blah ".repeat(100_000) };
         let attempt = timeout(Duration::from_millis(10), one.say(&long)).await;
         assert!(attempt.is_err(), "nobody was listening");
         tokio::select! {
@@ -505,7 +501,7 @@ mod tests {
         let (mut one, _other) = Conversation::within_this_node();
         let speak = async {
             loop {
-                one.say(&Message::Output("blah ".repeat(100))).await?;
+                one.say(&Message::Refuse { reason: "blah ".repeat(100) }).await?;
             }
         };
         let error: anyhow::Error = Result::<()>::unwrap_err(speak.await);

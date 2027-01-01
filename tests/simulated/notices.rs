@@ -15,8 +15,8 @@ use tokio::time::timeout;
 
 use crate::names::{connect_to, say};
 use crate::simulation::{
-    FinishedJob, Job, Machine, SimulatedNode, done_so_far, has_said, introduce, wait_until,
-    wait_until_seen,
+    FinishedJob, Job, Machine, SimulatedNode, an_offer, done_so_far, has_said, introduce,
+    wait_until, wait_until_seen,
 };
 use crate::taking_back::{lend_again, share, take_back};
 
@@ -129,8 +129,8 @@ pub async fn wait_to_be_asked(connection: &Connection) -> Conversation {
     wait_for_question(connection, |message| matches!(message, Message::AskForTurn(_))).await
 }
 
-/// Waits until a machine asks us this. It has other questions too, but we do not
-/// answer them.
+/// Waits until a machine asks us this. It has other questions too, and we only answer
+/// what we could do for a unit.
 pub async fn wait_for_question(
     connection: &Connection,
     is_this: impl Fn(&Message) -> bool,
@@ -139,8 +139,12 @@ pub async fn wait_for_question(
         loop {
             let (to, from) = connection.accept_bi().await.unwrap();
             let mut conversation = Conversation::new(from, to, Arc::default());
-            if is_this(&conversation.hear().await.unwrap()) {
+            let question = conversation.hear().await.unwrap();
+            if is_this(&question) {
                 return conversation;
+            }
+            if matches!(question, Message::AskForOffer(_)) {
+                conversation.say(&an_offer(1000.0)).await.unwrap();
             }
         }
     };
@@ -154,12 +158,12 @@ async fn a_refusal_that_arrives_after_better_news_does_not_count() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
     let heard = || laptop.node.network.availability_of(us.id());
-    say(&connection, br#"{"name": "friend", "lent_for": "0s"}"#).await;
+    say(&connection, br#"{"name": "friend", "lent_for": "0s", "alone": "never"}"#).await;
     wait_until("the notice", || heard() == Availability::NotNow).await;
 
     let _job = laptop.start_job_on(&["friend"], JOB).await;
     let mut question = wait_to_be_asked(&connection).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null}"#).await;
+    say(&connection, br#"{"name": "friend", "lent_for": null, "alone": "never"}"#).await;
     wait_until("the better news", || heard() == Availability::Always).await;
     question.say(&Message::Refuse { reason: "not now".into() }).await.unwrap();
     wait_to_be_asked(&connection).await;
@@ -176,12 +180,12 @@ async fn an_absurd_notice_does_no_harm() {
     let absurd = ["\"soon\"", "\"-5m\"", "\"99999999999999999999h\"", "600", "[]", "{}"];
     let far_away = [r#""18446744073709551615s""#, r#""25h""#];
     for lent_for in absurd.iter().chain(&far_away) {
-        say(&connection, br#"{"name": "pc", "lent_for": "0s"}"#).await;
+        say(&connection, br#"{"name": "pc", "lent_for": "0s", "alone": "never"}"#).await;
         has_heard(Availability::NotNow).await;
-        let notice = format!(r#"{{"name": "pc", "lent_for": {lent_for}}}"#);
+        let notice = format!(r#"{{"name": "pc", "lent_for": {lent_for}, "alone": "never"}}"#);
         say(&connection, notice.as_bytes()).await;
         if absurd.contains(lent_for) {
-            say(&connection, br#"{"name": "pc", "lent_for": null}"#).await;
+            say(&connection, br#"{"name": "pc", "lent_for": null, "alone": "never"}"#).await;
         }
         has_heard(Availability::Always).await;
     }

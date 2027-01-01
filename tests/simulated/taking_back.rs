@@ -175,7 +175,7 @@ async fn take_back_every_unit(connection: Connection) -> u32 {
             stopped += 1;
             conversation.say(&Message::TakenBack).await.unwrap();
             for lent_for in ["\"0s\"", "null"] {
-                let news = format!(r#"{{"name": "pc", "lent_for": {lent_for}}}"#);
+                let news = format!(r#"{{"name": "pc", "lent_for": {lent_for}, "alone": "never"}}"#);
                 say(&connection, news.as_bytes()).await;
             }
         }

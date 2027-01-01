@@ -182,8 +182,7 @@ elsewhere from its last whole round. If a round goes wrong there, another machin
 tries, as long as one is free.
 
 A machine that has a whole job to do gives no second opinions, unless we have to find
-out who is wrong. One with version 0.1.0 of Mulo cannot say what it could do, so it
-gets a whole job only if nobody else can do it.
+out who is wrong.
 
 **Showing it before.** Our owner may want to know all this before sending a job, with
 `mulo where` or in the page. [candidates.rs](../src/candidates.rs) then asks the

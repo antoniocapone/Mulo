@@ -15,7 +15,7 @@ use mulo::quantity::Hours;
 use mulo::store::FileHash;
 
 use crate::libraries::WITH_TIMM;
-use crate::names::{OLD_VERSION, connect_to, say};
+use crate::names::{INTRODUCTION, connect_to, say};
 use crate::series::write_next_to;
 use crate::simulation::{Job, Machine, SimulatedNode, edit, has_said, introduce, wait_until};
 use crate::taking_back::take_back;
@@ -262,7 +262,7 @@ async fn an_owner_also_sees_the_machines_that_cannot_be_used_now() {
     let stranger = Machine::named("stranger").start().await;
     laptop.trust(&stranger);
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, OLD_VERSION).await;
+    say(&connection, INTRODUCTION).await;
     let has_answered = || {
         let problem = laptop.node.network.problem_with(stranger.node.id);
         problem.is_some() && !laptop.node.network.connected().is_empty()
@@ -276,9 +276,8 @@ async fn an_owner_also_sees_the_machines_that_cannot_be_used_now() {
     laptop.node.ledger.remember_waking(asleep, Some(&waking)).unwrap();
 
     let seen = candidates(&laptop, &laptop.write_manifest(TRAINING), None).await;
-    let too_old = "its version of Mulo is too old to say how fast it is";
-    assert!(seen[0] == "laptop free" && seen[1].ends_with(too_old), "{seen:?}");
-    let has = |start: &str| seen[2..].iter().any(|line| line.starts_with(start));
+    assert_eq!(seen[0], "laptop free");
+    let has = |start: &str| seen[1..].iter().any(|line| line.starts_with(start));
     assert!(has("stranger it does not trust this node yet: run \"mulo trust "), "{seen:?}");
     assert!(has("attic not around, but a job wakes it if it is asleep"), "{seen:?}");
 }

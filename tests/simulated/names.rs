@@ -167,9 +167,8 @@ pub async fn connect_again(us: &Endpoint, machine: &SimulatedNode) -> Connection
     us.connect(address, PROTOCOL).await.unwrap()
 }
 
-/// How a machine with the first version of Mulo introduces itself. It does not answer
-/// the questions that came later, such as what it could do for a unit.
-pub const OLD_VERSION: &[u8] = br#"{"name": "friend", "lent_for": null}"#;
+/// How a friend introduces itself whose machine does nothing without us.
+pub const INTRODUCTION: &[u8] = br#"{"name": "friend", "lent_for": null, "alone": "never"}"#;
 
 /// Says something on a stream that goes one way, as machines do to introduce
 /// themselves.
@@ -194,50 +193,14 @@ async fn a_machine_says_welcome_and_then_introduces_itself() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
     assert_eq!(hear(&connection).await, "welcome");
-    assert_eq!(
-        hear(&connection).await,
-        r#"{"name":"laptop","lent_for":null,"alone":"1h","revision":3}"#
-    );
+    assert_eq!(hear(&connection).await, r#"{"name":"laptop","lent_for":null,"alone":"1h"}"#);
     rename(&laptop, "old laptop").await.unwrap();
-    assert_eq!(
-        hear(&connection).await,
-        r#"{"name":"old laptop","lent_for":null,"alone":"1h","revision":3}"#
-    );
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":null,"alone":"1h"}"#);
     take_back(&laptop, "0s").await;
-    assert_eq!(
-        hear(&connection).await,
-        r#"{"name":"old laptop","lent_for":"0s","alone":"1h","revision":3}"#
-    );
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","alone":"1h"}"#);
     let changes = Changes { alone: Some(Alone::Never), ..Changes::default() };
     laptop.command(Request::Share(changes)).await.unwrap();
-    assert_eq!(
-        hear(&connection).await,
-        r#"{"name":"old laptop","lent_for":"0s","alone":"never","revision":3}"#
-    );
-}
-
-/// Its introduction arrives a moment after the connection.
-#[tokio::test]
-async fn a_machine_that_has_just_arrived_is_not_taken_for_an_old_one() {
-    let laptop = Machine::named("laptop").start().await;
-    let (us, first) = connect_to(&laptop).await;
-    let network = &laptop.node.network;
-    let is_here = || network.connected().contains(&us.id());
-    wait_until("the connection", is_here).await;
-    say(&first, br#"{"name": "friend", "lent_for": null}"#).await;
-    assert!(!network.knows_our_questions(us.id()).await);
-
-    // It comes back after an update.
-    first.close(0_u32.into(), b"");
-    wait_until("it to be gone", || !is_here()).await;
-    let second = connect_again(&us, &laptop).await;
-    wait_until("it to be back", is_here).await;
-    let introduce_us = async {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        say(&second, br#"{"name": "friend", "lent_for": null, "revision": 1}"#).await;
-    };
-    let (knows, ()) = tokio::join!(network.knows_our_questions(us.id()), introduce_us);
-    assert!(knows);
+    assert_eq!(hear(&connection).await, r#"{"name":"old laptop","lent_for":"0s","alone":"never"}"#);
 }
 
 #[tokio::test]
@@ -256,7 +219,7 @@ async fn a_strange_name_does_no_harm() {
         for text in nonsense {
             say(&connection, text).await;
         }
-        say(&connection, json!({"name": name}).to_string().as_bytes()).await;
+        say(&connection, json!({"name": name, "alone": "never"}).to_string().as_bytes()).await;
         let is_known = || laptop.node.name_of(us.id()) == expected;
         wait_until("the name to be known", is_known).await;
     }

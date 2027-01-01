@@ -15,11 +15,10 @@ use mulo::runner::MachineInfo;
 use mulo::runner::fake::Behaviour;
 use tokio::time::{Instant, sleep};
 
-use crate::names::{OLD_VERSION, connect_to, say};
-use crate::notices::{wait_for_question, wait_to_be_asked};
+use crate::names::{INTRODUCTION, connect_to, say};
+use crate::notices::wait_for_question;
 use crate::simulation::{
     FinishedJob, Job, Machine, SimulatedNode, done_so_far, has_said, introduce, wait_until,
-    your_turn,
 };
 
 /// Each round takes a fifth of a second on a common machine, and all of it.
@@ -341,22 +340,6 @@ async fn a_machine_that_others_use_counts_only_for_our_part() {
     assert_eq!(laptop.submit(TRAINING).await.unwrap().units_started_on("laptop"), 5);
 }
 
-#[tokio::test]
-async fn a_machine_with_an_old_version_is_used_only_if_nobody_else_can() {
-    let laptop = Machine::named("laptop").start().await;
-    let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, OLD_VERSION).await;
-    wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
-    let job = laptop.submit(TRAINING).await.unwrap();
-    assert_eq!(job.units_started_on("laptop"), 5, "{:?}", job.lines);
-
-    let job = laptop.start_job(Job { limits: "cpus = 16", ..TRAINING });
-    let mut question = wait_to_be_asked(&connection).await;
-    question.say(&your_turn(1000.0)).await.unwrap();
-    assert!(matches!(question.hear().await.unwrap(), Message::Run(_)));
-    assert!(has_said(&job, "not using laptop: it lends 4 CPUs, but the job needs 16"));
-}
-
 /// Keeps the laptop busy with short rounds, so that others could come in between.
 async fn keep_busy(laptop: &SimulatedNode) -> Arc<jobs::Job> {
     let work = TRAINING.work.replace("rounds = 5", "rounds = 1000");
@@ -480,7 +463,7 @@ async fn after_a_restart_trainings_go_on_in_the_same_order() {
 async fn a_training_waits_a_moment_for_the_choice_of_an_earlier_one() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null, "revision": 1}"#).await;
+    say(&connection, INTRODUCTION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
 
     let first = laptop.start_job(ENDLESS);
@@ -497,7 +480,7 @@ async fn a_training_waits_a_moment_for_the_choice_of_an_earlier_one() {
 async fn a_machine_that_offers_nonsense_is_not_used() {
     let laptop = Machine::named("laptop").start().await;
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null, "revision": 1}"#).await;
+    say(&connection, INTRODUCTION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
 
     let job = laptop.start_job(ENDLESS);

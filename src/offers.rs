@@ -71,26 +71,15 @@ async fn offer(node: &Node, requester: NodeId, needs: &Needs) -> Result<Offer> {
     Ok(Offer { machine, share, cpus: lent.cpus, memory: lent.memory })
 }
 
-/// Asks a machine what it could do for a unit that needs this. If its version of Mulo
-/// is too old to say, there is no offer.
-pub async fn ask(
-    node: &Arc<Node>,
-    machine: NodeId,
-    needs: &Needs,
-) -> Result<Answer<Option<Offer>>> {
+/// Asks a machine what it could do for a unit that needs this.
+pub async fn ask(node: &Arc<Node>, machine: NodeId, needs: &Needs) -> Result<Answer<Offer>> {
     let ask = async {
-        if machine != node.id && !node.network.knows_our_questions(machine).await {
-            return Ok(Answer::Yes(None));
-        }
-        if let Some(why) = gpu_memory::is_not_understood(node, machine, &needs.limits).await {
-            return Ok(Answer::No(why));
-        }
         let mut conversation = node.talk_to(machine).await?;
         conversation.say(&Message::AskForOffer(needs.clone())).await?;
         match conversation.hear().await? {
             Message::Offer(offer) => {
                 offer.check()?;
-                Ok(Answer::Yes(Some(offer)))
+                Ok(Answer::Yes(offer))
             }
             Message::Refuse { reason } => Ok(Answer::No(printable(&reason))),
             other => Err(instead_of_an_answer(other)),

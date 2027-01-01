@@ -24,6 +24,7 @@ use mulo::machine::{self, Device, Gpu};
 use mulo::net::protocol::{Conversation, Message};
 use mulo::net::{self, Network, NetworkOptions};
 use mulo::node::{self, Node};
+use mulo::offers::Offer;
 use mulo::own_command;
 use mulo::page::{
     self,
@@ -590,6 +591,12 @@ pub async fn wait_to_hear(job: &jobs::Job, news: &str) {
 /// What a machine as fast as this says when it is ready for a unit.
 pub fn your_turn(speed: f64) -> Message {
     Message::YourTurn(MachineInfo { device: Device::Cpu, kind: "pc".into(), speed })
+}
+
+/// What a machine offers that has room for everything.
+pub fn an_offer(speed: f64) -> Message {
+    let machine = MachineInfo { device: Device::Cpu, kind: "pc".into(), speed };
+    Message::Offer(Offer { machine, share: 1.0, cpus: 64, memory: Size::gigabytes(64) })
 }
 
 /// A unit to send by hand, without a job.

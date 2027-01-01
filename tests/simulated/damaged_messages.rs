@@ -346,7 +346,6 @@ fn do_a_unit(elsewhere: &SimulatedNode, input: &UnitFile, case: u64) -> Vec<Step
         say(Message::SendFiles(vec![input.hash])),
         Step::Receive(input.size as usize),
         say(Message::Started),
-        say(Message::Output("a line".into())),
         say(Message::Screen(update)),
         say(Message::Ended(Outcome::Finished {
             results,
@@ -497,7 +496,7 @@ async fn introductions_that_make_no_sense_change_nothing_else() {
     let (us, connection) = connect_to(&laptop).await;
     for case in 0..CASES {
         let mut damage = Damage::new(case);
-        let mut introduction = json!({"name": "tablet", "lent_for": "10m"});
+        let mut introduction = json!({"name": "tablet", "lent_for": "10m", "alone": "never"});
         damage.spoil_json(&mut introduction);
         let mut text = introduction.to_string().into_bytes();
         if damage.happens(0.5) {
@@ -505,7 +504,8 @@ async fn introductions_that_make_no_sense_change_nothing_else() {
         }
         introduce_as(&connection, &text).await;
     }
-    introduce_as(&connection, br#"{"name": "office pc", "lent_for": null}"#).await;
+    introduce_as(&connection, br#"{"name": "office pc", "lent_for": null, "alone": "never"}"#)
+        .await;
     wait_until("the last name", || laptop.node.name_of(us.id()) == "office pc").await;
     let shown = laptop.command(Request::ShowPeers).await.unwrap();
     let machines = shown.lines().filter(|line| !line.starts_with(' '));
@@ -516,9 +516,10 @@ async fn introductions_that_make_no_sense_change_nothing_else() {
 async fn a_damaged_description_can_always_be_shown() {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
-    introduce_as(&connection, br#"{"name": "pc", "lent_for": null, "revision": 1}"#).await;
-    assert!(laptop.node.network.knows_our_questions(us.id()).await);
+    introduce_as(&connection, br#"{"name": "pc", "lent_for": null, "alone": "never"}"#).await;
+    wait_until("its name", || laptop.node.name_of(us.id()) == "pc").await;
     let _about_receipts = connection.accept_bi().await.unwrap();
+    let _about_errands = connection.accept_bi().await.unwrap();
     let description = json!({"Description": {
         "processor": "a fast one", "gpu": "a faster one", "cpus": 12, "memory": "32GB",
         "lent_cpus": 8, "lent_memory": "16GB", "lends_gpu": true,

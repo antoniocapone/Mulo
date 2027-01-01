@@ -191,7 +191,7 @@ impl Question {
         &self,
         node: &Node,
         measures: &Measures,
-        offers: BTreeMap<NodeId, Option<Offer>>,
+        offers: BTreeMap<NodeId, Offer>,
     ) -> Rest {
         let Measures { needs, sizes: (state, files), experience } = measures;
         let choice = |(machine, offer)| {
@@ -216,7 +216,7 @@ impl Question {
     /// Whether a machine has nothing else of ours, or of its owner, to do before the job.
     fn has_time_now(&self, place: &Place, rest: &Rest) -> bool {
         let offer = &rest.choices[&place.machine].offer;
-        let has_time_for_us = offer.as_ref().is_none_or(|offer| offer.share > 0.0);
+        let has_time_for_us = offer.share > 0.0;
         // The units of a job that is split take turns with those of our other jobs.
         has_time_for_us && (place.after.is_none() || !self.is_whole())
     }
@@ -224,9 +224,7 @@ impl Question {
     /// When a machine would do the job, and how long this would take.
     fn describe(&self, node: &Node, place: &Place, rest: &Rest) -> String {
         let machine = place.machine;
-        let Some(offer) = &rest.choices[&machine].offer else {
-            return "its version of Mulo is too old to say how fast it is".into();
-        };
+        let offer = &rest.choices[&machine].offer;
         if offer.share == 0.0 {
             return "busy with the jobs of its owner".into();
         }
@@ -311,7 +309,7 @@ async fn hear_from(
     node: &Arc<Node>,
     machines: &BTreeSet<NodeId>,
     needs: &Needs,
-) -> (BTreeMap<NodeId, Option<Offer>>, Vec<Candidate>) {
+) -> (BTreeMap<NodeId, Offer>, Vec<Candidate>) {
     let ask = async |machine| (machine, offers::ask(node, machine, needs).await);
     let (mut offers, mut others) = (BTreeMap::new(), Vec::new());
     for (machine, answer) in join_all(machines.iter().copied().map(ask)).await {
@@ -356,9 +354,7 @@ fn describe_end(node: &Node, place: &Place) -> Option<String> {
 /// the slowest of those that can.
 fn compare_speeds(node: &Node, machine: NodeId, rest: &Rest) -> Option<String> {
     let speed_for_us = |offer: &Offer| offer.machine.speed * offer.share;
-    let offers = rest.choices.iter();
-    let speeds =
-        offers.filter_map(|(id, choice)| Some((*id, speed_for_us(choice.offer.as_ref()?))));
+    let speeds = rest.choices.iter().map(|(id, choice)| (*id, speed_for_us(&choice.offer)));
     let speeds: BTreeMap<NodeId, f64> = speeds.filter(|(_, speed)| *speed > 0.0).collect();
     let slowest = || speeds.iter().min_by(|a, b| a.1.total_cmp(b.1)).map(|(id, _)| *id);
     let other = Some(node.id).filter(|us| speeds.contains_key(us)).or_else(slowest)?;

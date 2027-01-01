@@ -14,8 +14,10 @@ use safetensors::{Dtype, tensor::TensorView};
 use tokio::task::JoinHandle;
 
 use crate::cheaters::TRAINING;
-use crate::names::{OLD_VERSION, connect_to, say};
-use crate::simulation::{FinishedJob, Job, Machine, SimulatedNode, wait_until, your_turn};
+use crate::names::{INTRODUCTION, connect_to, say};
+use crate::simulation::{
+    FinishedJob, Job, Machine, SimulatedNode, an_offer, wait_until, your_turn,
+};
 
 const UNITS: Job = Job {
     run: r#"["train", "200"]"#,
@@ -45,9 +47,13 @@ async fn end_every_unit(connection: Connection, mut end: impl FnMut(&Store) -> O
     let store = Arc::new(Store::open(folder.path().into(), Size::gigabytes(1)).unwrap());
     while let Ok((to, from)) = connection.accept_bi().await {
         let mut conversation = Conversation::new(from, to, Arc::default());
-        let Ok(Message::AskForTurn(_)) = conversation.hear().await else { continue };
         // So fast that it is always the first to get a unit.
-        let Ok(()) = conversation.say(&your_turn(100_000.0)).await else { continue };
+        let answer = match conversation.hear().await {
+            Ok(Message::AskForOffer(_)) => an_offer(100_000.0),
+            Ok(Message::AskForTurn(_)) => your_turn(100_000.0),
+            _ => continue,
+        };
+        let Ok(()) = conversation.say(&answer).await else { continue };
         let Ok(Message::Run(_)) = conversation.hear().await else { continue };
         let end = end(&store);
         let ended = Message::Ended(end.clone());
@@ -71,7 +77,7 @@ pub async fn laptop_with_a_saboteur(
 ) -> (SimulatedNode, JoinHandle<()>) {
     let laptop = Machine::named("laptop").start().await;
     let (us, connection) = connect_to(&laptop).await;
-    say(&connection, OLD_VERSION).await;
+    say(&connection, INTRODUCTION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
     let saboteur = async move {
         end_every_unit(connection, end).await;

@@ -13,8 +13,6 @@ use tokio::time::{Instant, sleep};
 use crate::job::Limits;
 use crate::load::Gauges;
 use crate::machine::Device;
-use crate::net::{NodeId, WITH_GPU_MEMORY};
-use crate::node::Node;
 use crate::quantity::Size;
 use crate::runner::Outcome;
 
@@ -37,16 +35,6 @@ pub async fn check(gauges: &Gauges, limits: &Limits, device: Device) -> Result<(
         sleep(TIME_TO_LOOK_AGAIN).await;
     }
     Ok(())
-}
-
-/// Why a machine with an earlier version cannot get a unit with these limits, if it has one.
-/// It would not understand them.
-pub async fn is_not_understood(node: &Node, worker: NodeId, limits: &Limits) -> Option<String> {
-    let is_new = limits.gpu_memory.is_some() && worker != node.id;
-    if !is_new || node.network.knows(worker, WITH_GPU_MEMORY).await {
-        return None;
-    }
-    Some("its version of Mulo does not know \"gpu_memory\" yet: update it there".into())
 }
 
 /// Lets a unit run on the GPU, and finds out how much of its memory was taken meanwhile.

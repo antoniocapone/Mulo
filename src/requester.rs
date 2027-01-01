@@ -165,11 +165,6 @@ impl GrantedTurn {
             match self.conversation.hear().await? {
                 // The worker may be anyone: never trust what it wants to show.
                 Message::Screen(update) => tell(News::Printed(update.made_safe())),
-                // Earlier versions only pass on the lines that have ended.
-                Message::Output(line) => {
-                    let update = Update { lines: vec![line], ..Default::default() };
-                    tell(News::Printed(update.made_safe()));
-                }
                 Message::Ended(outcome) => return Ok(outcome),
                 other => return Err(instead_of_an_answer(other)),
             }

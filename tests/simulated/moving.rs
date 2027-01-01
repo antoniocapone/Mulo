@@ -13,7 +13,7 @@ use mulo::quantity::Size;
 use mulo::runner::MachineInfo;
 use mulo::team::Team;
 
-use crate::names::{OLD_VERSION, connect_to, say};
+use crate::names::{INTRODUCTION, connect_to, say};
 use crate::notices::{wait_for_question, wait_to_be_asked};
 use crate::simulation::{
     Job, Machine, SimulatedNode, done_so_far, has_said, introduce, wait_until,
@@ -187,22 +187,6 @@ async fn units_that_are_independent_move_without_another_question() {
     assert_eq!(job.units_started_on("pc"), 2, "{:?}", job.lines);
 }
 
-/// It does not say whether it is busy, so our owner has to know.
-#[tokio::test]
-async fn a_training_can_move_to_a_machine_with_an_old_version() {
-    let laptop = Machine::named("laptop").start().await;
-    let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, OLD_VERSION).await;
-    let is_known = || laptop.node.network.connected().first().copied();
-    wait_until("the connection", || is_known().is_some()).await;
-    let name = laptop.node.name_of(is_known().unwrap());
-    let job = laptop.start_job_on(&["laptop"], ENDLESS).await;
-    wait_until("it to start", || has_said(&job, "on laptop: started")).await;
-    move_to(&laptop, &[&name], &job).await.unwrap();
-    wait_to_be_asked(&connection).await;
-    assert!(has_said(&job, STOPPED));
-}
-
 /// Each of the three machines has one unit, for a second.
 #[tokio::test]
 async fn units_on_machines_that_may_stay_are_not_disturbed() {
@@ -245,7 +229,7 @@ async fn a_training_that_has_waited_for_long_goes_to_the_best_of_its_new_machine
     let tablet = Machine::named("tablet").start().await;
     laptop.trust(&tablet);
     let (_us, connection) = connect_to(&laptop).await;
-    say(&connection, br#"{"name": "friend", "lent_for": null, "revision": 1}"#).await;
+    say(&connection, INTRODUCTION).await;
     wait_until("the connection", || !laptop.node.network.connected().is_empty()).await;
     let job = laptop.start_job_on(&["tablet"], ENDLESS).await;
     wait_until("it to wait", || has_said(&job, "waiting for tablet")).await;
